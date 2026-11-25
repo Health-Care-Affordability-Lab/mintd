@@ -347,7 +347,7 @@ jobs:
           - CI (test.yml) on this tag: passed
           $install_line
 
-          A prerelease: \`releases/latest\` skips it. It becomes the latest release only when the maintainer approves this run's \`release\` environment (RELEASING.md)."
+          A prerelease: \`releases/latest\` skips it. It becomes the latest release only when the maintainer approves this run's \`release\` environment (RELEASING.md). Promoting it also makes it the mintd the catalog job runs."
           else
             # A rerun: keep what people have written; replace only the install
             # line, and a changelog that couldn't be written last time.
