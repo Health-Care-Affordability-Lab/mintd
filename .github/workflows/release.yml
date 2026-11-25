@@ -132,7 +132,11 @@ jobs:
           files=(dist/*)
           [ ${#files[@]} -gt 0 ] || { echo "::error::dist/ is empty: there is nothing to release"; exit 1; }
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          notes="The release gate is running: $run_url. The \`evidence\` job replaces this note with its results."
+          # The "A prerelease: " line is there from the start: mintd --version reads it
+          # to tell a prerelease not yet promoted from a withdrawn one.
+          notes="The release gate is running: $run_url. The \`evidence\` job replaces this note with its results.
+
+          A prerelease: \`releases/latest\` skips it. It becomes the latest release only when the maintainer approves this run's \`release\` environment (RELEASING.md)."
           # Every release for the tag, drafts included: one line each, across
           # every page. Captured with out=$(...), so a failed listing fails the step.
           releases() {
