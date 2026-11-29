@@ -86,16 +86,10 @@ def _check_unknown_keys(data: dict) -> None:
     unknown = sorted(set(data) - known)
     if not unknown:
         return
-    looks_v1 = bool(set(unknown) & _V1_KEYS)
     msg = f"unknown config keys: {unknown}"
-    if looks_v1:
-        msg += (
-            "\nhint: this looks like a v1 mintd config. v2 stores fewer "
-            "fields (registry_url, cache_dir, dvc_timeout, git_timeout, "
-            "aws_profile_name). Run `mintd config setup` (no flags) for "
-            "an interactive walkthrough, or use --set to seed v2 fields "
-            "directly, or translate the v1 file: `mintd config setup --migrate-v1 FILE`."
-        )
+    if set(unknown) & _V1_KEYS:
+        raise ConfigError(msg, hint="this looks like a v1 mintd config\nto translate it: mintd config setup --migrate-v1 FILE\n"
+                          "or answer the questions: mintd config setup")
     raise ConfigError(msg)
 
 

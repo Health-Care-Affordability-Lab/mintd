@@ -1352,6 +1352,17 @@ def test_version_works_with_a_broken_config(release_cache, capsys, config: bytes
     assert (out, err) == (f"mintd {__version__}\n", "")
 
 
+def test_the_verbose_and_quiet_help_say_what_each_shows() -> None:
+    """-v's help promised a -vvv trace level and -q's "errors only". -v shows
+    debug lines; -q hides info lines and progress, and warnings, errors and
+    results still show.
+
+    Mutation: either old help text back -> red."""
+    helps = {a.dest: a.help for a in cli._build_parser()._actions}
+    assert helps["verbose"] == "Also show debug lines"
+    assert helps["quiet"] == "Hide info lines and progress; warnings, errors and results still show"
+
+
 def test_publishs_version_argument_is_not_the_version_flag() -> None:
     """`--version` stores into `show_version`: publish's positional `version`
     shares the namespace, and `mintd publish 1.2.3` must still publish."""

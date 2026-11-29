@@ -79,14 +79,23 @@ def test_apply_set_rejects_unknown_key(tmp_path: Path) -> None:
         apply_set_updates(p, [("bogus", "1")])
 
 
-def test_a_v1_config_points_at_migrate_v1() -> None:
-    """The hint promised v1 migration in a later release; config setup --migrate-v1 does it."""
+def test_a_v1_config_points_at_migrate_v1_and_names_only_real_keys() -> None:
+    """The hint promised v1 migration in a later release, and listed keys v2
+    doesn't have (dvc_timeout, git_timeout, aws_profile_name). It now names
+    config setup --migrate-v1, and any config key it names is a Config field.
+
+    Mutations: the old sentence back, or a key Config lacks in the hint -> red."""
+    import re
+
+    from mintd._config import Config
     from mintd.config_ops import _check_unknown_keys
 
     with pytest.raises(ConfigError) as ei:
         _check_unknown_keys({"storage": {}})
-    assert "mintd config setup --migrate-v1 FILE" in str(ei.value)
-    assert "slice" not in str(ei.value)
+    hint = ei.value.hint or ""
+    assert "to translate it: mintd config setup --migrate-v1 FILE" in hint.splitlines()
+    named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", hint))
+    assert named <= set(Config.model_fields), named - set(Config.model_fields)
 
 
 def test_apply_set_multiple_pairs_including_url(tmp_path: Path) -> None:
@@ -429,10 +438,10 @@ def test_apply_from_file_v1_config_surfaces_migration_hint(tmp_path: Path) -> No
         "storage:\n  bucket_prefix: foo\n"
         "tools:\n  stata:\n    executable: ''\n"
     )
-    with pytest.raises(ConfigError, match="v1") as exc:
+    with pytest.raises(ConfigError, match="unknown config keys") as exc:
         apply_from_file(target, str(v1))
-    # The hint should mention the v2 fields the user can seed via --set.
-    assert "registry_url" in str(exc.value)
+    assert "this looks like a v1 mintd config" in (exc.value.hint or "")
+    assert "mintd config setup --migrate-v1 FILE" in (exc.value.hint or "")
 
 
 def _scripted_prompt(*values: str):
