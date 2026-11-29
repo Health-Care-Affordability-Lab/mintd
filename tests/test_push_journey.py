@@ -24,6 +24,8 @@ from tests._harness.dvc import real_dvc  # noqa: F401  (fixture)
 from tests._harness.git import _git
 from tests._harness.s3 import BUCKET
 
+pytestmark = pytest.mark.journey
+
 
 @pytest.fixture
 def producer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc, s3_server):  # noqa: F811

@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 SH = (REPO / "install.sh").read_text(encoding="utf-8")
@@ -30,6 +31,50 @@ def test_both_scripts_install_the_same_pinned_uv() -> None:
     assert sh_pin[1] == ps1_pin[1]
     assert 'curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh' in SH
     assert 'irm "https://astral.sh/uv/$UvVersion/install.ps1" | iex' in PS1
+
+
+def test_every_copy_of_the_uv_and_python_pins_agrees() -> None:
+    """CI tests the uv and the Python a fresh install gets, so every copy of those pins equals install.sh's: the
+    other installer, README, RELEASING.md's constraints command, and each workflow's setup-uv steps and Python in
+    a job name. Each matrix runs that Python and may add only pyproject's floor; some matrix must run the floor, and
+    README states it. A bump that misses a copy fails here, naming the copy.
+    Mutations: another uv version in stories.yml, another --python in install.ps1, 3.12 for Ubuntu's newest in
+    test.yml, or a floor no workflow runs -> red."""
+    readme, releasing = ((REPO / name).read_text(encoding="utf-8") for name in ("README.md", "RELEASING.md"))
+    pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    uv = {"install.sh": re.findall(r'^UV_VERSION="(.*)"$', SH, re.M),
+          "install.ps1": re.findall(r'^\$UvVersion = "(.*)"$', PS1, re.M),
+          "README.md": re.findall(r"install `uv` (\S+)", readme)}
+    newest = {"install.sh": re.findall(r"--python (\d\S*)", SH), "install.ps1": re.findall(r"--python (\d\S*)", PS1),
+              "README.md": re.findall(r"--python (\d\S*)", readme),
+              "RELEASING.md": re.findall(r"--python-version (\d\S*)", releasing)}
+    floor = {"pyproject.toml": re.findall(r'^requires-python = ">=(.*)"$', pyproject, re.M),
+             "README.md": re.findall(r"Python (\d+\.\d+)\+", readme)}
+    assert all([*uv.values(), *newest.values(), *floor.values()]), (uv, newest, floor)
+    matrices: dict[str, list[str]] = {}
+    for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+        for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+            where = f"{path.name} {name}"
+            matrix = job.get("strategy", {}).get("matrix", {})
+            listed = [str(v) for v in matrix.get("python", [])]
+            listed += [str(entry["python"]) for entry in matrix.get("include", []) if "python" in entry]
+            newest[f"{where} name"] = re.findall(r"\((\d+\.\d+)\)$", job.get("name", ""))
+            for step in job.get("steps", []):
+                if step.get("uses", "").startswith("astral-sh/setup-uv@"):
+                    uv.setdefault(where, []).append(str(step["with"].get("version")))
+                    if (python := str(step["with"].get("python-version"))) == "${{ matrix.python }}":
+                        matrices[where] = listed
+                    else:
+                        newest.setdefault(where, []).append(python)
+    assert len(uv) > 3 and matrices, "no workflow sets up uv with a matrix of Pythons"
+    py, oldest = newest["install.sh"][0], floor["pyproject.toml"][0]
+    wrong = [f"uv {where}: {v}" for where, vs in uv.items() for v in vs if v != uv["install.sh"][0]]
+    wrong += [f"Python {where}: {v}" for where, vs in newest.items() for v in vs if v != py]
+    wrong += [f"floor {where}: {v}" for where, vs in floor.items() for v in vs if v != oldest]
+    wrong += [f"matrix {where}: {vs}" for where, vs in matrices.items() if py not in vs or set(vs) - {py, oldest}]
+    if not any(oldest in vs for vs in matrices.values()):
+        wrong.append(f"no workflow runs the floor, Python {oldest}")
+    assert not wrong, wrong
 
 
 @pytest.mark.skipif(os.name == "nt", reason="install.sh is the POSIX installer")

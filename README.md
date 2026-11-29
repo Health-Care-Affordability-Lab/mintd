@@ -512,6 +512,9 @@ Conventions:
 - A known, unfixed defect is a `pytest.mark.xfail(strict=True)` test whose
   docstring is the spec. `grep -rn 'strict=True' tests/` lists them, and one
   that starts passing turns CI red, so the list cannot go stale.
+- A test file whose every test builds a real git and DVC project is marked
+  `pytestmark = pytest.mark.journey`. `uv run pytest -q -n auto -m 'not journey'`
+  skips those files for a fast local loop; CI runs every test.
 - Plans live in pull request descriptions.
 - `notes/` is gitignored scratch. Nothing tracked may reference it —
   `tests/test_docs.py` enforces that.
