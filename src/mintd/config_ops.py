@@ -94,7 +94,7 @@ def _check_unknown_keys(data: dict) -> None:
             "fields (registry_url, cache_dir, dvc_timeout, git_timeout, "
             "aws_profile_name). Run `mintd config setup` (no flags) for "
             "an interactive walkthrough, or use --set to seed v2 fields "
-            "directly. Full v1→v2 migration ships in a follow-up slice."
+            "directly, or translate the v1 file: `mintd config setup --migrate-v1 FILE`."
         )
     raise ConfigError(msg)
 

@@ -79,6 +79,16 @@ def test_apply_set_rejects_unknown_key(tmp_path: Path) -> None:
         apply_set_updates(p, [("bogus", "1")])
 
 
+def test_a_v1_config_points_at_migrate_v1() -> None:
+    """The hint promised v1 migration in a later release; config setup --migrate-v1 does it."""
+    from mintd.config_ops import _check_unknown_keys
+
+    with pytest.raises(ConfigError) as ei:
+        _check_unknown_keys({"storage": {}})
+    assert "mintd config setup --migrate-v1 FILE" in str(ei.value)
+    assert "slice" not in str(ei.value)
+
+
 def test_apply_set_multiple_pairs_including_url(tmp_path: Path) -> None:
     """Pins the ``split('=', 1)`` behavior — URL values with `:` and `/` survive."""
     p = tmp_path / "cfg.yaml"
