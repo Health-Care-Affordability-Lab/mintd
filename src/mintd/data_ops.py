@@ -1249,14 +1249,6 @@ class PointerCommit:
     note: str | None = None
 
 
-def _sha256_text(path: Path) -> str | None:
-    """sha256 of the file's text with CRLF read as LF, as git stores it."""
-    try:
-        return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-    except OSError:
-        return None
-
-
 def _last_line(exc: GitOpError) -> str:
     lines = [ln.strip() for ln in exc.stderr.splitlines() if ln.strip()]
     return lines[-1] if lines else "git printed no reason"
@@ -1377,7 +1369,8 @@ def commit_pushed_pointers(
         return left(f"git could not answer: {_last_line(exc)}")
 
     if frozen is not None:
-        drifted = [p for p in sorted({*pts, *frozen}) if _sha256_text(root / p) != frozen.get(p)]
+        from ._push_verify import _sha256
+        drifted = [p for p in sorted({*pts, *frozen}) if _sha256(root / p) != frozen.get(p)]
         if drifted:
             return left(f"{abbreviate(drifted)} changed after the push was checked")
     try:

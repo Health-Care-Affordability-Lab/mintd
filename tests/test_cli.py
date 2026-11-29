@@ -5746,11 +5746,14 @@ def test_init_with_a_missing_dvc_exits_2_with_the_install_hint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str], patched_init_ops,
 ) -> None:
-    """`mintd init` raises its own `DvcNotInstalled`, so it needs the same code
-    and hint as the DVC verbs'.
+    """`mintd init` raises the same `DvcNotInstalled` as the DVC verbs, so it
+    exits 2 with the same hint.
 
-    Mutation: drop `exit_code = 2` from `_init_ops.DvcNotInstalled` -> rc 1, red."""
+    Mutation: give `_init_ops` its own `DvcNotInstalled` again -> red."""
+    from mintd import _dvc_ops
     from mintd._init_ops import DvcNotInstalled
+
+    assert DvcNotInstalled is _dvc_ops.DvcNotInstalled
 
     def _missing(target_dir: Path) -> None:
         raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.")
