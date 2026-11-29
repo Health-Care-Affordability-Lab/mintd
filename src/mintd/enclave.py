@@ -568,7 +568,8 @@ def enclave_pull(
     def _save_downloaded() -> None:
         # Saves downloaded[] so far. Safe to repeat: pull never changes
         # transferred[], the only part save guards. Reads new_downloaded at call
-        # time, so it sees the rebinds below.
+        # time, so it sees the rebinds below; moved to module level, it must take
+        # new_downloaded as an argument.
         manifest.model_copy(update={"downloaded": new_downloaded}).save(manifest_path)
 
     for i, ap in enumerate(targets, 1):
@@ -1091,7 +1092,8 @@ def enclave_verify(
         # (a) `repo` is a single name, checked even for rows already landed and
         # before any file is touched: not empty, no `/` (the collision check (f)
         # compares leaf folders), and as a recorded path, not `.`, `..`,
-        # absolute, a drive or with a `\\`.
+        # absolute, a drive or with a `\\`. An absolute `repo` would discard the
+        # left side of `/`: `extracted_dir / "/etc"` is `/etc`.
         if (
             not content.repo
             or "/" in content.repo
@@ -1100,7 +1102,8 @@ def enclave_verify(
             raise PathTraversalDetected(
                 f"{content.repo}/{content.version_folder}", drive=reads_as_a_drive(content.repo)
             )
-        # (b) The same for `version_folder`.
+        # (b) The same for `version_folder`, as strings: a `..` under the repo folder
+        # resolves back inside `extracted_dir`, so the resolve check (d) would pass it.
         if (
             not content.version_folder
             or "/" in content.version_folder

@@ -346,6 +346,8 @@ def init_project(
     # `dvc init` stages .dvc/config, and setting cache.type and the remote
     # rewrites it: restage it, so a commit takes the config with the remote. A
     # failed restage only warns: failing a healthy init would make the rerun refuse.
+    # Gated on the project type, not on storage: cache.type is set even with no
+    # classification.
     if project_type in _DVC_INIT_TYPES:
         try:
             ops.git_add(project_path, [".dvc/config"])
