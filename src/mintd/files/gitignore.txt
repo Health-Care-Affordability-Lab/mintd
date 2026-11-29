@@ -146,11 +146,11 @@ renv/python/
 !/transfers/received/**
 /incoming/
 
-# Results (let DVC handle these)
+# Results: running the project's pipeline regenerates them, so they are kept
+# out of git and out of DVC. Only the folders (and any .gitkeep) are kept.
 /results/**
 !/results/**/
 !/results/**/.gitkeep
-!/results/**/*.dvc
 
 # OS files
 .DS_Store
