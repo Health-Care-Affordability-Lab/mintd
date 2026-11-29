@@ -37,9 +37,10 @@ def test_every_copy_of_the_uv_and_python_pins_agrees() -> None:
     """CI tests the uv and the Python a fresh install gets, so every copy of those pins equals install.sh's: the
     other installer, README, RELEASING.md's constraints command, and each workflow's setup-uv steps and Python in
     a job name. Each matrix runs that Python and may add only pyproject's floor; some matrix must run the floor, and
-    README states it. A bump that misses a copy fails here, naming the copy.
+    every "Python X.Y+" in the docs and the package (README, enclave.py's hint, the enclave README template) states
+    it. A bump that misses a copy fails here, naming the copy.
     Mutations: another uv version in stories.yml, another --python in install.ps1, 3.12 for Ubuntu's newest in
-    test.yml, or a floor no workflow runs -> red."""
+    test.yml, a floor no workflow runs, or "Python 3.10+" in enclave.py -> red."""
     readme, releasing = ((REPO / name).read_text(encoding="utf-8") for name in ("README.md", "RELEASING.md"))
     pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
     uv = {"install.sh": re.findall(r'^UV_VERSION="(.*)"$', SH, re.M),
@@ -48,9 +49,12 @@ def test_every_copy_of_the_uv_and_python_pins_agrees() -> None:
     newest = {"install.sh": re.findall(r"--python (\d\S*)", SH), "install.ps1": re.findall(r"--python (\d\S*)", PS1),
               "README.md": re.findall(r"--python (\d\S*)", readme),
               "RELEASING.md": re.findall(r"--python-version (\d\S*)", releasing)}
-    floor = {"pyproject.toml": re.findall(r'^requires-python = ">=(.*)"$', pyproject, re.M),
-             "README.md": re.findall(r"Python (\d+\.\d+)\+", readme)}
-    assert all([*uv.values(), *newest.values(), *floor.values()]), (uv, newest, floor)
+    floor = {"pyproject.toml": re.findall(r'^requires-python = ">=(.*)"$', pyproject, re.M)}
+    package = (p for p in sorted((REPO / "src" / "mintd").rglob("*")) if p.suffix in {".py", ".j2", ".md", ".txt"})
+    for path in (REPO / "README.md", REPO / "RELEASING.md", REPO / "vocab.md", *package):
+        if stated := re.findall(r"Python (\d+\.\d+)\+", path.read_text(encoding="utf-8")):
+            floor[path.relative_to(REPO).as_posix()] = stated
+    assert all([*uv.values(), *newest.values(), *floor.values()]) and len(floor) > 1, (uv, newest, floor)
     matrices: dict[str, list[str]] = {}
     for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
         for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
