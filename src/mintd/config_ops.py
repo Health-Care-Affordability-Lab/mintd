@@ -171,8 +171,9 @@ def apply_set_updates(
     try:
         config = _validate_data(data)
     except ConfigError as e:
-        if any(key == "timeouts" for key, _ in updates):
-            raise ConfigError(str(e), hint="set its parts: --set timeouts.fast=… or --set timeouts.transfer=…") from e
+        if any(key == "timeouts" for key, _ in updates):  # keep the error's own hint (a v1 file's) above this one
+            parts = "set its parts: --set timeouts.fast=… or --set timeouts.transfer=…"
+            raise ConfigError(str(e), hint="\n".join(h for h in (e.hint, parts) if h)) from e
         raise
     if write:
         _atomic_write_yaml(path, render_config(config))

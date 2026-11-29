@@ -942,6 +942,20 @@ def test_set_of_timeouts_alone_gets_the_plain_error_and_names_its_parts(tmp_path
     assert "--set timeouts.fast=" in ei.value.hint
 
 
+def test_set_of_timeouts_on_a_v1_file_keeps_both_hints(tmp_path: Path) -> None:
+    """--set timeouts=5 on a v1 file printed only the timeouts hint: the
+    re-raise dropped the v1 advice.
+
+    Mutation: the re-raise back to the timeouts hint alone -> red."""
+    p = tmp_path / "cfg.yaml"
+    p.write_text("storage:\n  bucket_prefix: foo\n")
+    with pytest.raises(ConfigError) as ei:
+        apply_set_updates(p, [("timeouts", "5")])
+    hint = (ei.value.hint or "").splitlines()
+    assert "this looks like a v1 mintd config" in hint
+    assert "set its parts: --set timeouts.fast=… or --set timeouts.transfer=…" in hint
+
+
 def test_from_a_file_with_a_bad_value_gets_the_plain_error(tmp_path: Path) -> None:
     source = tmp_path / "source.yaml"
     source.write_text("timeouts:\n  fast: oranges\n")
