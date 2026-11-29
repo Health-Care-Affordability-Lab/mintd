@@ -53,7 +53,7 @@ jobs:
       - name: Type-check
         run: mypy src/mintd
       - name: Test
-        run: pytest -q -n auto
+        run: pytest -q -n auto --durations=25
       - name: Smoke install
         # Verifies the INSTALLED mintd binary launches on every matrix
         # entry. Test suite covers logic; smoke covers the binary +
@@ -135,7 +135,7 @@ jobs:
       - name: Test
         env:
           SHARD: ${{ matrix.shard }}
-        run: .venv\Scripts\pytest.exe -q -n auto --test-shard "$env:SHARD/3"
+        run: .venv\Scripts\pytest.exe -q -n auto --durations=25 --test-shard "$env:SHARD/3"
       - name: Smoke install
         if: matrix.shard == 1
         # Mirrors the POSIX smoke step: confirms the mintd console-script,
