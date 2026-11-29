@@ -1041,7 +1041,8 @@ def test_every_template_file_ships_in_the_wheel() -> None:
     as setuptools reads them (`glob`, so `*` skips a dotfile), and so is in the wheel: the
     wheel smoke run renders only `init enclave`, and the other template tests read the source tree.
 
-    Mutations: drop `files/.Rprofile.j2` from the globs -> red; add `files/x.yaml` -> red."""
+    Mutations: drop `files/.Rprofile.j2` from the globs -> red; add `files/x.yaml` -> red;
+    add `files/partials/x.j2`, which `files/*.j2` doesn't reach -> red."""
     import glob
     import tomllib
 
@@ -1049,7 +1050,7 @@ def test_every_template_file_ships_in_the_wheel() -> None:
     package = root / "src" / "mintd"
     globs = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]
     shipped = {Path(f).as_posix() for g in globs["mintd"] for f in glob.glob(g, root_dir=package)}
-    on_disk = {p.relative_to(package).as_posix() for p in (package / "files").iterdir() if p.is_file()}
+    on_disk = {p.relative_to(package).as_posix() for p in (package / "files").rglob("*") if p.is_file()}
     assert sorted(on_disk - shipped) == []
 
 
