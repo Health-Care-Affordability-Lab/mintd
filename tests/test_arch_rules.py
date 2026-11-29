@@ -102,11 +102,11 @@ def _imports() -> dict[tuple[str, str], bool]:
     return edges
 
 
-#: Types and errors every layer may import.
-CORE = {"errors", "model", "catalog"}
+#: Leaf modules, which every layer may import: types, errors, and `imports`, which imports no mintd module.
+CORE = {"errors", "model", "catalog", "imports"}
 #: Imports that point up a layer: the CLI imported by anything but `__main__`, or a boundary (underscore) module
 #: importing an operations module.
-LAYER_CROSSINGS = {("_cache_ops", "cli"), ("_dvc_ops", "imports"), ("_import_rescue_ops", "imports")}
+LAYER_CROSSINGS = {("_cache_ops", "cli")}
 
 
 def test_imports_point_down_the_layers() -> None:
