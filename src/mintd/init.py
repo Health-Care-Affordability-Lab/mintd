@@ -1,9 +1,9 @@
 """Project scaffolding — `mintd init`.
 
-Renders the legacy `mintd create <type>` file set through the vendored
-Jinja templates in `src/mintd/files/`, runs `git init`, and (for
-non-enclave types) `dvc init`. Returns the project path and the list of
-rendered files so the CLI can print per-file output.
+Renders the scaffold through the vendored Jinja templates in
+`src/mintd/files/`, runs `git init`, and (for non-enclave types) `dvc init`.
+Returns the project path and the list of rendered files so the CLI can print
+per-file output.
 """
 
 from __future__ import annotations
@@ -55,16 +55,11 @@ class InitDestinationExists(MintdError):
 
 
 def _resuming(sentinel: Path, metadata_path: Path, full_name: str) -> bool:
-    """True iff a previous ``init_project`` crashed here, on THIS project.
+    """True iff a previous ``init_project`` crashed here, on this project.
 
-    The sentinel is what proves the state is init's own output. Inferring it
-    from the metadata's shape instead (scaffold present, ``storage`` null,
-    name matches) would also match a hand-authored or half-migrated
-    metadata.json, and silently wire lab storage into someone else's file.
-
-    Any read/parse/shape failure is a non-match, never an exception: a
-    corrupt metadata.json must make init refuse, not raise JSONDecodeError
-    out of the CLI.
+    The sentinel proves it: the metadata's shape alone would also match a
+    hand-written metadata.json and wire lab storage into it. A metadata.json
+    that can't be read or parsed is no match, so init refuses rather than raising.
     """
     if not sentinel.is_file():
         return False
@@ -157,9 +152,8 @@ def init_project(
     reporter: Reporter | None = None,
 ) -> tuple[Path, list[Path]]:
     """Initialize a fresh mintd project with storage configuration."""
-    # Preflight: validate, then refuse, then write. Nothing below this block
-    # touches the filesystem until every reason to refuse has been checked --
-    # a failed init must not leave a half-made project behind.
+    # Preflight: validate, then refuse, then write. Nothing touches the disk until
+    # every refusal is checked, so a refused init leaves nothing behind.
     validate_project_name(name)
     full_name = project_full_name(project_type, name)
     project_path = target_dir if use_current_repo else target_dir / full_name
@@ -167,10 +161,7 @@ def init_project(
 
     wants_storage = classification is not None and project_type in _DVC_INIT_TYPES
     if wants_storage and not bucket:
-        # Hoisted from the storage block below, where it used to raise after
-        # the scaffold, `git init` and `dvc init` had all run -- and *outside*
-        # the rollback boundary, so nothing was undone and the rerun then hit
-        # the destination guard. Raised here it leaves nothing behind at all.
+        # Here, with the other refusals, not in the storage block after the writes.
         raise InitOpError(
             f"storage_bucket_prefix is not set in {_default_config_path()}",
             hint="to set it: mintd config setup\nor: mintd config setup --set storage_bucket_prefix=<bucket>\n"
@@ -180,11 +171,6 @@ def init_project(
     # needs no second check. Truthy iff storage is wanted and configured.
     storage_bucket: str = bucket if wants_storage and bucket else ""
 
-    # An init that crashed here already wrote the scaffold, so every target
-    # "collides" with itself. Resume re-runs only the storage wiring and
-    # leaves the tree alone -- including anything the user edited after the
-    # failed run. Ceiling: a crash *mid-render* leaves a partial tree that
-    # resume will not repair; --force re-renders it.
     # lexists, not exists: a broken symlink is still something the user put
     # there, and write_text would follow it out of the project.
     targets = scaffold_targets(
@@ -194,11 +180,10 @@ def init_project(
         rel for rel in targets if os.path.lexists(project_path / rel)
     )
 
-    # Resume only over a COMPLETE tree. A crash *mid-render* also leaves the
-    # sentinel and a matching metadata.json (it is written 2nd), but
-    # resuming there would skip the render and report success over a scaffold
-    # missing .gitignore and dvc.yaml. Partial trees fall through to the
-    # refusal below, where --force re-renders and completes them.
+    # After a crash here, resume redoes only the storage wiring and leaves the
+    # tree, user edits included. Only over a complete tree: a crash mid-render
+    # also leaves the sentinel and metadata.json, so a partial tree is refused
+    # below, where --force re-renders it.
     sentinel = project_path / _SENTINEL_NAME
     resuming = (
         not force
@@ -231,11 +216,8 @@ def init_project(
 
     ops = ops or SubprocessInitOps()
 
-    # Storage identity, and the one reason storage wiring can refuse, are both
-    # knowable before any write -- so they belong here, with the other
-    # refusals. Checked after the render instead, a refusal lands on a user
-    # whose files have already been replaced, which is exactly what the
-    # comment at the top of this block promises does not happen.
+    # Storage's names, and its one refusal, are known before any write, so they
+    # are settled here with the other refusals.
     prefix = remote_name = remote_url = ""
     existing_remote: str | None = None
     if storage_bucket:
@@ -246,11 +228,8 @@ def init_project(
         )
         remote_name = full_name
         remote_url = f"s3://{storage_bucket}/{prefix}"
-        # `dvc init` is skipped when .dvc/ already exists, and that is exactly
-        # when an existing remote of this name can be one mintd never wrote.
-        # Whether it is ours is a question about the remote, not about how
-        # init got here: "crashed here once" and "--force" both say nothing
-        # about who put it there. Its URL does.
+        # An existing .dvc/ may hold a remote of this name that mintd never wrote;
+        # its URL, not --force or a resume, says whether it is ours.
         if (project_path / ".dvc").is_dir():
             existing_remote = ops.dvc_remote_url(project_path, remote_name)
         if existing_remote is not None and existing_remote != remote_url:
@@ -264,10 +243,8 @@ def init_project(
 
     try:
         project_path.mkdir(parents=True, exist_ok=True)
-        # unlink first, same reason as _write_file: the sentinel path is
-        # not a scaffold target, so the link check above never sees it, and
-        # write_text would follow a symlink there and truncate whatever
-        # it points at.
+        # Unlinked first, as in _write_file: the link check above skips the
+        # sentinel, and write_text would follow a link there.
         sentinel.unlink(missing_ok=True)
         sentinel.write_text("", encoding="utf-8")
         written = (
@@ -281,10 +258,8 @@ def init_project(
             )
         )
     except OSError as exc:
-        # mkdir raises FileExistsError / NotADirectoryError / PermissionError
-        # for a --path that is a regular file or unwritable. `cli.main` renders
-        # InitOpError (a `MintdError`), not a bare OSError, so without this the
-        # user gets a traceback.
+        # A --path that is a file or unwritable: the CLI shows a MintdError, but
+        # a bare OSError as a traceback.
         raise InitOpError(f"cannot write to {project_path}: {exc}") from exc
 
     if resuming and reporter is not None:
@@ -293,19 +268,16 @@ def init_project(
         )
 
     ops.git_init(project_path)
-    # `dvc init` fails outright on an existing .dvc/ (needs -f), which a
-    # resume -- or --use-current-repo into an existing DVC repo -- would hit.
-    # The remote-add rollback rmtree's .dvc/, so a resume after *that*
-    # failure still gets a fresh init, which re-stages .dvc/* as before.
+    # `dvc init` fails on an existing .dvc/, as on a resume or --use-current-repo.
+    # The rollback below deletes the .dvc/ it made, so a resume after it inits again.
     dvc_initialized_here = False
     if project_type in _DVC_INIT_TYPES and not (project_path / ".dvc").is_dir():
         ops.dvc_init(project_path)
         dvc_initialized_here = True
 
     if storage_bucket:
-        # prefix / remote_name / remote_url / existing_remote were all
-        # computed in the preflight, along with the refusal for a remote
-        # pointing somewhere else.
+        # Names, and the refusal for a remote pointing elsewhere, are settled in
+        # the preflight.
         if existing_remote is None and not dvc_initialized_here and reporter is not None:
             # Adding into a .dvc/ mintd did not create: `-d` makes this the
             # default remote, which is a change to a file the user owns.
@@ -315,10 +287,9 @@ def init_project(
             )
 
         try:
-            # Always call it, even when the remote is already there: only its
-            # first step writes the URL, and the endpointurl / profile /
-            # version_aware steps after it are what a run interrupted
-            # mid-sequence still needs. `exists` skips just the add.
+            # Called even when the remote exists: a run cut short may still need
+            # its endpointurl, profile and version_aware steps; `exists` skips
+            # only the add.
             ops.dvc_remote_add(
                 project_path,
                 name=remote_name,
@@ -329,23 +300,16 @@ def init_project(
                 exists=existing_remote is not None,
             )
 
-            # Slice 30 defensive raw-dict pop:
-            # Don't call Metadata.model_validate_json on the file
-            # directly — if a template (current or future) emits a
-            # partial storage block, model_validate_json would crash
-            # before our patch can fix it. Read raw dict, drop any
-            # pre-existing storage key, then validate. The pop is a
-            # no-op in the standard v2 path (templates strip storage
-            # entirely) but survives template regressions.
+            # Any storage key is dropped before validating, so a template that
+            # writes a partial storage block can't fail validation before it is
+            # replaced. The templates write none.
             try:
                 raw = json.loads(metadata_path.read_text(encoding="utf-8"))
                 raw.pop("storage", None)
                 metadata = Metadata.model_validate(raw)
             except (ValueError, TypeError) as exc:
-                # On the resume path this file is one the user may have edited
-                # between the failed run and the rerun. pydantic's
-                # ValidationError is a ValueError; unmapped it reaches the CLI
-                # as a raw traceback.
+                # On a resume the user may have edited it. pydantic's
+                # ValidationError is a ValueError; uncaught, it is a traceback.
                 raise InitOpError(
                     f"{metadata_path} is not valid mintd metadata: {exc}"
                 ) from exc
@@ -363,21 +327,10 @@ def init_project(
                 + "\n",
             )
         except Exception:
-            # Rollback boundary: remove .dvc/ on remote-add or patch
-            # failure. metadata.json is left in place, and so is the
-            # `.mintd-init-incomplete` sentinel -- together they are what
-            # lets the identical `mintd init` command resume and re-apply
-            # just the storage block, instead of refusing on the scaffold
-            # it wrote itself.
-            # `dvc init` staged `.dvc/*` in git's index before it failed;
-            # unstage those entries too so a subsequent rerun/commit
-            # doesn't carry a phantom `.dvc/config` (best-effort, never
-            # raises — must not mask the original failure).
-            # ONLY when this call created it. Skipping `dvc init` over a
-            # pre-existing .dvc/ means the rollback can now reach one mintd
-            # never made -- whose config.local (credentials, gitignored) and
-            # cache (unpushed blobs) are not ours to delete and not always
-            # recoverable.
+            # Remove and unstage the .dvc/ this call made (the unstage is
+            # best-effort and never raises over the first error). metadata.json
+            # and the sentinel stay, so the same command resumes. A .dvc/ that was
+            # already there may hold credentials and unpushed cache: not ours.
             if dvc_initialized_here:
                 shutil.rmtree(project_path / ".dvc", ignore_errors=True)
                 ops.git_unstage(project_path, [".dvc"])
@@ -390,14 +343,9 @@ def init_project(
                 )
             raise
 
-    # `dvc init` stages `.dvc/config`, and the subsequent
-    # `dvc config cache.type` + any `dvc remote add` rewrite it — leaving
-    # an `AM` (staged-then-modified) index entry. Restage it once so a
-    # teammate's `git commit` captures the config *with* the remote, not a
-    # stale half-staged copy. Covers both index-dirtying sources (cache.type
-    # fires even when classification is None) in one place. A failed restage
-    # must not fail an otherwise-healthy init — rerunning would then hit
-    # InitDestinationExists — so warn and return success.
+    # `dvc init` stages .dvc/config, and setting cache.type and the remote
+    # rewrites it: restage it, so a commit takes the config with the remote. A
+    # failed restage only warns: failing a healthy init would make the rerun refuse.
     if project_type in _DVC_INIT_TYPES:
         try:
             ops.git_add(project_path, [".dvc/config"])
@@ -407,17 +355,9 @@ def init_project(
                     "could not restage .dvc/config; run: git add .dvc/config"
                 )
 
-    # `mintd check` reports an empty repository.github_url as an *error*
-    # (unit G), and publish refuses any error finding -- so when the render had
-    # no `registry_org` to derive from, init is handing back a project it
-    # already knows cannot pass check. Say so here, where the empty value gets
-    # written, rather than leaving the user to meet it on their next `check`.
-    #
-    # Read the value back out of the file instead of re-deriving it from
-    # config: this is the exact value `check` will read, so the warning cannot
-    # disagree with the error it is warning about. Best-effort like the restage
-    # above -- an unreadable metadata.json must not fail an otherwise healthy
-    # init, and `check` reports that case on its own anyway.
+    # `mintd check` errors on an empty repository.github_url, and publish refuses
+    # an error, so warn now. Read from the file, as `check` reads it, so the two
+    # agree; best-effort, since an unreadable file is `check`'s to report.
     if reporter is not None:
         try:
             meta_raw = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -425,18 +365,9 @@ def init_project(
         except (OSError, ValueError, KeyError, TypeError):
             url_missing = False
         if url_missing:
-            # Not gated on --use-current-repo: on the plain path `git init`
-            # just made a fresh repo, so this read returns None by itself --
-            # while `--force` into an existing clone arrives here with a real
-            # origin and no such flag. "The URL is empty" is the only gate
-            # that matters, and it is the branch we are already in.
-            # Best-effort, for the same reason as the restage and sentinel
-            # blocks below: this runs after an otherwise-healthy init, and a
-            # raise here would fail it. The seam maps a missing binary and a
-            # timeout to None itself, but not a PermissionError on cwd -- and
-            # an InitOps impl is free to raise anything. A suggestion is the
-            # most optional thing in this function; losing it must cost the
-            # user nothing more than the suggestion.
+            # Suggested whenever there is an origin: a fresh `git init` has none,
+            # but `--force` into a clone does. Best-effort: losing the suggestion
+            # must not fail a healthy init.
             try:
                 origin = ops.git_origin_url(project_path)
             except (OSError, InitOpError):
@@ -455,10 +386,8 @@ def init_project(
                 + suggestion
             )
 
-    # Last thing, and only on full success: from here the directory is a
-    # finished project, not init's half-finished output. Best-effort for the
-    # same reason as the restage above -- a raw OSError here would escape the
-    # CLI's except clause *after* an otherwise healthy init.
+    # Last, and only on full success: the project is finished. Best-effort, like
+    # the restage above.
     try:
         sentinel.unlink(missing_ok=True)
     except OSError:
