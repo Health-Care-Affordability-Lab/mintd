@@ -1,4 +1,4 @@
-"""Tests for ``mintd.cli`` — slice 10 minimal CLI scaffolding.
+"""Tests for ``mintd.cli``, the command-line entry point: parsing, the command handlers, output and exit codes.
 
 All tests call ``cli.main(argv=[...])`` in-process and monkeypatch
 the ``_resolve_*`` factories to inject fakes. One subprocess smoke test
