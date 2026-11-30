@@ -1,0 +1,100 @@
+name: dvc-newest
+# Weekly, and by hand: the unit suite and the stories against the newest dvc
+# and dvc-s3 on PyPI, not the pin in pyproject.toml. It runs on no push or pull
+# request and is not a required check, so a red run reports without blocking a
+# merge or a release. Widen pyproject.toml's dvc pin only after a green run on
+# the version it widens to.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+# Read-only, whatever the repository's default token permissions become: the
+# test job installs packages nobody pinned. Only the report job below writes.
+permissions:
+  contents: read
+jobs:
+  dvc-newest:
+    name: dvc-newest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Full history + tags so setuptools-scm derives a real version.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          # Keep equal to test.yml, install.sh and install.ps1.
+          version: "0.13.9"
+          python-version: "3.13"
+          activate-environment: true
+          # Nothing saved: what this job downloads is unpinned, and other workflows read the cache.
+          enable-cache: false
+      - name: Configure git identity
+        run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "CI"
+      - name: Install, then the newest DVC over the lock
+        id: install
+        # Only dvc and dvc-s3 move, with whatever a newer one requires, so a red
+        # run points at DVC; the summary shows each DVC library's locked and
+        # tested version. The steps after this call the environment's tools
+        # directly: `uv run` would sync the lock's DVC back.
+        run: |
+          uv sync --locked --extra dev
+          uv pip list > "$RUNNER_TEMP/locked.txt"
+          uv pip install --upgrade-package dvc --upgrade-package dvc-s3 dvc dvc-s3
+          uv pip list > "$RUNNER_TEMP/tested.txt"
+          v() { awk -v p="$1" '$1 == p { print $2 }' "$RUNNER_TEMP/$2.txt"; }
+          {
+            echo "| package | locked | tested |"
+            echo "|---|---|---|"
+            for p in dvc dvc-data dvc-s3 scmrepo s3fs; do echo "| $p | $(v "$p" locked) | $(v "$p" tested) |"; done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Unit tests
+        run: pytest -q -n auto
+      - name: Stories
+        # Against this environment's mintd, so they run the newest DVC too: after
+        # a unit failure as well, but not after a failed install.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          MINTD_BIN: ${{ github.workspace }}/.venv/bin/mintd
+        run: pytest tests/stories -q -rxX -m "not slow"
+  report:
+    # When the run above fails, opens one issue, or comments on it while it is
+    # open, so a red run reaches someone. It looks for an open issue with this
+    # title that this workflow's own bot opened: anyone can open one with the
+    # same title. A job of its own, holding the only token that can write: no
+    # code from PyPI or this repository runs here. To stop the reports, delete
+    # this job; nothing else refers to it.
+    name: report
+    needs: dvc-newest
+    if: ${{ failure() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: The weekly newest-DVC run failed
+          # The bot GITHUB_TOKEN acts as, spelled as the REST API spells it.
+          AUTHOR: github-actions[bot]
+          BODY: >-
+            The weekly run of the unit suite and the stories against the newest dvc and dvc-s3
+            failed. Its summary lists the versions it tested. Each failed run comments here while
+            this is open; close it once a run is green, and widen pyproject.toml's dvc pin only
+            after a green run on the version it widens to.
+        run: |
+          number=$(gh api -X GET "repos/$GH_REPO/issues" -f state=open -f per_page=100 --jq '
+            map(select(.pull_request == null and .title == env.TITLE and .user.login == env.AUTHOR))
+            | .[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "It failed again: $RUN_URL"
+          else
+            gh issue create --title "$TITLE" --body "$BODY Run: $RUN_URL"
+          fi
