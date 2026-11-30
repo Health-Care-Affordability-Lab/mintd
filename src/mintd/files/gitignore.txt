@@ -146,11 +146,8 @@ renv/python/
 !/transfers/received/**
 /incoming/
 
-# Results: the project's pipeline regenerates them. Don't commit them to git
-# or track them with DVC (no pointers, and no dvc.yaml outs under results/).
-/results/**
-!/results/**/
-!/results/**/.gitkeep
+# Results: committed to git. Don't track them with DVC.
+/results/**/*.dvc
 
 # OS files
 .DS_Store
