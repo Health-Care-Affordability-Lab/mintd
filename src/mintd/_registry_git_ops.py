@@ -721,7 +721,7 @@ class SubprocessRegistryGitOps:
         if shallow:
             argv.append("--depth=1")
         if branch:
-            argv.extend(["--branch", branch])
+            argv.append(f"--branch={branch}")  # one word, so a rev starting with `-` stays a rev
         argv.extend([url, str(dest)])
         require_github_access(url)
 

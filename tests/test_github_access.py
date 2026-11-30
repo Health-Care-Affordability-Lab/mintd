@@ -293,7 +293,7 @@ def test_a_local_git_call_never_asks_gh(github: GitHub, tmp_path: Path) -> None:
 def test_any_producer_git_call_is_checked(github: GitHub) -> None:
     """Refused as this seam's own error, which its callers already handle."""
     with pytest.raises(FetchError) as raised:
-        _producer_git_ops._run(["git", "ls-remote", _REPO, "HEAD"], timeout=5, repo=_REPO, pin="", binary_stdout=False)
+        _producer_git_ops._run(["git", "ls-remote", _REPO, "HEAD"], timeout=5, repo=_REPO, pin="HEAD", binary_stdout=False)
     assert raised.value.reason is FetchError.Reason.UNREACHABLE
     assert "isn't ready" in (raised.value.detail or "")
 
@@ -552,7 +552,7 @@ def test_a_catalog_url_git_would_read_as_an_option_never_reaches_git(
         elif command == "import":
             import_product(client, SubprocessDvcOps(timeouts=Timeouts()), "demo-map", cwd=tmp_path, dest_root=tmp_path)
         else:
-            _producer_git_ops._run(["git", "ls-remote", url, "HEAD"], timeout=5, repo=url, pin="", binary_stdout=False)
+            _producer_git_ops._run(["git", "ls-remote", url, "HEAD"], timeout=5, repo=url, pin="HEAD", binary_stdout=False)
 
     assert "can't be a repository: git would read it as an option" in str(raised.value)
     assert [c for c in calls.read_text().splitlines() if "pwned" in c] == []

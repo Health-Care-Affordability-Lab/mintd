@@ -772,6 +772,17 @@ def test_a_pin_that_isnt_a_plain_rev_is_refused(tmp_path: Path, pin: str) -> Non
     assert "isn't a plain rev" in raised.value.detail
 
 
+def test_an_empty_pin_is_refused_not_read_as_head(tmp_path: Path) -> None:
+    """`git fetch origin ""` fetches HEAD, so `checkout_at` with an empty pin
+    checked HEAD out in place of a pin. Mutation: let an empty pin past the
+    check in `_run` -> HEAD is checked out, red."""
+    with pytest.raises(FetchError) as raised:
+        GitArchiveFetcher().checkout_at(str(_committed_repo(tmp_path)), "", tmp_path / "tree")
+
+    assert raised.value.reason is FetchError.Reason.PIN_MISSING
+    assert "isn't a plain rev: it's empty" in raised.value.detail
+
+
 @pytest.mark.parametrize("pin", ["HEAD", "sha", "v1.0.0", "feature/x"])
 def test_a_plain_rev_still_reads(tmp_path: Path, pin: str) -> None:
     """A SHA, a tag and a branch holding `/` or `.` all pass the check."""
