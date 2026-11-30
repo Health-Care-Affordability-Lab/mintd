@@ -9,10 +9,18 @@ dependencies = [
     "boto3 ~= 1.34",
     "rich ~= 13.0",
     "jinja2 ~= 3.1",
-    "dvc >= 3.66, < 4.0",
+    # The DVC the suite runs. mintd reads DVC's own files (pointers, dvc.lock, its config and cache), which DVC
+    # doesn't promise to keep, so widen this only after the weekly newest-DVC run passes on the new version.
+    "dvc >= 3.67.1, < 3.68",
     "dvc-s3 >= 3.3, < 4",
     # dvc's own .dvcignore engine; mintd reads .dvcignore to compare a folder pointer's list with the folder.
     "pathspec >= 0.10.3, < 2",
+    # mintd imports these itself, though boto3, dvc and dvc-s3 install them too. The floors are the locked versions.
+    "botocore >= 1.43.0",
+    "configobj >= 5.0.9",
+    "ruamel.yaml >= 0.19.1",
+    "s3fs >= 2026.4.0",
+    "scmrepo >= 3.6.2",
 ]
 
 [project.optional-dependencies]
