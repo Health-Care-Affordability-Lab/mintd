@@ -154,10 +154,11 @@ def test_parse_ref_rejects_escapes_and_folder_refs(ref: str) -> None:
         parse_share_ref(ref)
 
 
-def test_parse_ref_folder_ref_hint_mentions_s5() -> None:
+def test_parse_ref_folder_ref_hint_says_share_get_takes_one_file() -> None:
+    """The hint promised folder refs in a later release; share get takes one file."""
     with pytest.raises(ShareError) as ei:
         parse_share_ref("alice/grant/")
-    assert "S5" in ei.value.hint
+    assert ei.value.hint == "share get takes one file: add the file's name after the '/'"
 
 
 # ---------- adversarial-QA regressions (red-team 2026-07-07) ----------
@@ -324,6 +325,7 @@ def test_share_put_directory_as_file_never_calls_s3(tmp_path: Path) -> None:
             s3_client_factory=_factory_never,
         )
     assert "not a file" in str(ei.value)
+    assert ei.value.hint == "share put takes one file: share each file in the folder"
 
 
 # ---------- moto round-trips through the orchestrators ----------

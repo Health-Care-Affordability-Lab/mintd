@@ -209,9 +209,9 @@ def _load_metadata_with_schema_hint(path: Path) -> Metadata:
 
 def _add_global_output_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-v", "--verbose", action="count", default=0,
-                        help="Increase verbosity (-v: info, -vv: debug, -vvv: trace)")
+                        help="Also show debug lines")
     parser.add_argument("-q", "--quiet", action="count", default=0,
-                        help="Reduce verbosity (-q: errors only)")
+                        help="Hide info lines and progress; warnings, errors and results still show")
     parser.add_argument("--json", dest="json_out", action="store_true",
                         help="Emit structured JSON to stdout (read-side commands)")
     parser.add_argument("--no-color", action="store_true",
