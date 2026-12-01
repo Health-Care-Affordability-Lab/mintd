@@ -1,4 +1,4 @@
-"""Tests for ``mintd.cli`` — slice 10 minimal CLI scaffolding.
+"""Tests for ``mintd.cli``, the command-line entry point: parsing, the command handlers, output and exit codes.
 
 All tests call ``cli.main(argv=[...])`` in-process and monkeypatch
 the ``_resolve_*`` factories to inject fakes. One subprocess smoke test
@@ -1357,6 +1357,17 @@ def test_version_works_with_a_broken_config(release_cache, capsys, config: bytes
     assert cli.main(["--version"]) == 0
     out, err = capsys.readouterr()
     assert (out, err) == (f"mintd {__version__}\n", "")
+
+
+def test_the_verbose_and_quiet_help_say_what_each_shows() -> None:
+    """-v's help promised a -vvv trace level and -q's "errors only". -v shows
+    debug lines; -q hides info lines and progress, and warnings, errors and
+    results still show.
+
+    Mutation: either old help text back -> red."""
+    helps = {a.dest: a.help for a in cli._build_parser()._actions}
+    assert helps["verbose"] == "Also show debug lines"
+    assert helps["quiet"] == "Hide info lines and progress; warnings, errors and results still show"
 
 
 def test_publishs_version_argument_is_not_the_version_flag() -> None:
@@ -5760,11 +5771,14 @@ def test_init_with_a_missing_dvc_exits_2_with_the_install_hint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str], patched_init_ops,
 ) -> None:
-    """`mintd init` raises its own `DvcNotInstalled`, so it needs the same code
-    and hint as the DVC verbs'.
+    """`mintd init` raises the same `DvcNotInstalled` as the DVC verbs, so it
+    exits 2 with the same hint.
 
-    Mutation: drop `exit_code = 2` from `_init_ops.DvcNotInstalled` -> rc 1, red."""
+    Mutation: give `_init_ops` its own `DvcNotInstalled` again -> red."""
+    from mintd import _dvc_ops
     from mintd._init_ops import DvcNotInstalled
+
+    assert DvcNotInstalled is _dvc_ops.DvcNotInstalled
 
     def _missing(target_dir: Path) -> None:
         raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.")

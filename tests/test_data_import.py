@@ -1752,3 +1752,30 @@ def test_import_refuses_an_output_whose_destination_is_a_link_out_of_the_import_
     with pytest.raises(UnknownProductPath):
         import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path)
     assert fake.calls == []
+
+
+@pytest.mark.parametrize("rev", ["--config=evil.cfg", "--no-exec", "-h", ""])
+def test_a_rev_dvc_would_read_as_a_flag_never_reaches_dvc(tmp_path: Path, monkeypatch, rev: str) -> None:
+    """`--path` with `--rev` skips the producer seam, so the rev reaches
+    `dvc import` as given. Its `--rev` takes an optional value, so a rev
+    starting with `-` was read as a flag of dvc's own, at producer HEAD:
+    `--config=<file>` went into the pointer, `--no-exec` imported nothing and
+    `-h` printed help and exited 0. An empty one passed no `--rev` at all.
+    Mutation: drop the check in `SubprocessDvcOps.import_` -> dvc runs, red."""
+    from mintd import _dvc_ops
+    from mintd._config import Timeouts
+
+    ran: list[list[str]] = []
+    monkeypatch.setattr(_dvc_ops, "run_streaming", lambda argv, **_: ran.append(argv) or SimpleNamespace(
+        returncode=0, stdout_lines=[], stderr_lines=[]))
+    client = InMemoryCatalogClient()
+    # A local producer, which needs no gh: the access check passes, so only the rev check can stop dvc.
+    _register(client, mutate=lambda d: d["repository"].update(github_url=str(tmp_path / "producer.git")))
+
+    with pytest.raises(_dvc_ops.DvcImportRevRefused) as raised:
+        import_product(client, _dvc_ops.SubprocessDvcOps(timeouts=Timeouts()), "demo_map",
+                       path="outputs/main.parquet", rev=rev, cwd=tmp_path, dest_root=tmp_path)
+
+    assert f"{rev!r} isn't a plain rev" in str(raised.value)
+    assert (raised.value.hint or "").endswith("mintd data import <name> --rev <rev>")
+    assert ran == []

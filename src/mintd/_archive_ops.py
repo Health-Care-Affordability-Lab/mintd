@@ -24,10 +24,6 @@ class ArchiveAlreadyExists(ArchiveError):
     hint = "remove it or pass --output <path>"
 
 
-class InvalidArchive(ArchiveError):
-    pass
-
-
 class UnsafeArchiveMember(ArchiveError):
     """Member would extract outside the target (CVE-2007-4559 family)."""
 

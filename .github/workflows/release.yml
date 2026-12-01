@@ -164,10 +164,19 @@ jobs:
           elif [ "$count" -eq 0 ]; then
             # A draft until every file is up: a published release's files are
             # final. Its tag is made at publish, on this commit.
-            gh release create "$TAG" --draft --prerelease --latest=false --target "$GITHUB_SHA" --title "$TAG" --notes "$notes"
-            out=$(releases)  # the new draft's id, for any stop below to name
+            made=$(gh release create "$TAG" --draft --prerelease --latest=false --target "$GITHUB_SHA" --title "$TAG" --notes "$notes")
+            # GitHub's release list can lag a new draft by seconds, so wait for it
+            # while the list is empty (at most 25 s). It must then be the one
+            # release for the tag, and the draft just made: the URL gh printed.
+            for try in 1 2 3 4 5 6; do
+              out=$(releases)  # the new draft's id, for any stop below to name
+              [ -z "$out" ] && [ "$try" -lt 6 ] || break
+              sleep 5
+            done
             [ -n "$out" ] && [ "$(grep -c '' <<< "$out")" -eq 1 ] \
               || { echo "::error::$TAG's new draft isn't listed as its only release; re-run (RELEASING.md, A failed run)"; exit 1; }
+            [ "${out##* }" = "$made" ] \
+              || { echo "::error::$TAG's one listed release is ${out##* }, not the draft this run made, $made: delete the extra draft by its id, ${out%% *}, then re-run (RELEASING.md, A failed run)"; exit 1; }
           fi
           read -r id draft prerelease target _ <<< "$out"
           # Every stop names which it is: a draft is deleted by its id and re-run;
@@ -347,7 +356,7 @@ jobs:
           - CI (test.yml) on this tag: passed
           $install_line
 
-          A prerelease: \`releases/latest\` skips it. It becomes the latest release only when the maintainer approves this run's \`release\` environment (RELEASING.md)."
+          A prerelease: \`releases/latest\` skips it. It becomes the latest release only when the maintainer approves this run's \`release\` environment (RELEASING.md). Promoting it also makes it the mintd the catalog job runs."
           else
             # A rerun: keep what people have written; replace only the install
             # line, and a changelog that couldn't be written last time.

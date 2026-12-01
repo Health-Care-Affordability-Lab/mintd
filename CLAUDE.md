@@ -4,9 +4,10 @@
 
 ## Commands
 
-- Set up with `uv sync --extra dev`.
-- Before calling a change done, run what CI runs: `uv run ruff check src tests`,
-  `uv run mypy src/mintd`, `uv run pytest`.
+- Set up with `uv sync --locked --extra dev`.
+- Before calling a change done, run what CI runs: `uv run ruff check src tests scripts`,
+  `uv run ruff check src --ignore-noqa --select TID251,TID253`, `uv run mypy src/mintd`,
+  `uv run pytest -q -n auto`.
 - When a PR changes `tests/stories/`, `tests/_harness/`, `tests/conftest.py`,
   `pyproject.toml` or `uv.lock`, run `uv run pytest tests/stories -rxX` locally, from
   a clean commit, and put its summary line in the PR's Reviewer notes.

@@ -1,12 +1,9 @@
-"""`mintd data` family — thin pass-throughs over DvcOps with fast_sync hook.
+"""The `mintd data` commands on the project's own DVC-tracked data: `data pull`, `data push`, `data add`,
+`data verify` and `data remove`.
 
-Distinct module from slice-7's `data.py` (which holds `import_product`
-and `bump_import`). The naming asymmetry is deliberate: `data.py` is the
-*catalog-aware* family (uses CatalogClient + DvcOps), while `data_ops.py`
-is the *project-local* family (the user's own data): DVC, plus the git
-commit and push of the pointer files `data push` rewrites
-(`commit_pushed_pointers`, through `RegistryGitOps`). They could share a module
-in a slice-19 cleanup; for now, the rename would touch slice 7-12 tests.
+`data_pull` fetches through fast-sync and falls back to `dvc pull` for what fast-sync can't fetch. `data_push`
+runs `dvc push`, and `commit_pushed_pointers` then commits and pushes the pointer files that push rewrote, when
+that is safe. Bringing in another data product (`import`, `clone`) is in `data.py`.
 
 ``data_pull``'s degraded-path behavior (checkout-before-pull ordering, the
 fallback/blocked/incomplete routing, the scoped catch-all) implements the
@@ -1249,14 +1246,6 @@ class PointerCommit:
     note: str | None = None
 
 
-def _sha256_text(path: Path) -> str | None:
-    """sha256 of the file's text with CRLF read as LF, as git stores it."""
-    try:
-        return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-    except OSError:
-        return None
-
-
 def _last_line(exc: GitOpError) -> str:
     lines = [ln.strip() for ln in exc.stderr.splitlines() if ln.strip()]
     return lines[-1] if lines else "git printed no reason"
@@ -1343,8 +1332,8 @@ def commit_pushed_pointers(
         except GitOpError:
             return left("the repository has no commit yet")
         head = {p: git_ops.head_text(root, p) for p in pts}
-        # `storage.dvc_refused` can't be set here: with config.local overriding the value, the
-        # redirect check refused above; without, push's `prepare` refused the same value first.
+        # The default remote's own refusal can't reach here (the redirect check, or push's `prepare`,
+        # refused it first); another remote's can, and leaves the default's `dvc_version_aware` as read.
         judged = judge_pointers(
             root, pts, head=head, remote_name=default,
             version_aware=storage.dvc_version_aware, selection=selection,
@@ -1377,7 +1366,8 @@ def commit_pushed_pointers(
         return left(f"git could not answer: {_last_line(exc)}")
 
     if frozen is not None:
-        drifted = [p for p in sorted({*pts, *frozen}) if _sha256_text(root / p) != frozen.get(p)]
+        from ._push_verify import _sha256
+        drifted = [p for p in sorted({*pts, *frozen}) if _sha256(root / p) != frozen.get(p)]
         if drifted:
             return left(f"{abbreviate(drifted)} changed after the push was checked")
     try:

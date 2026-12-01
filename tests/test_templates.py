@@ -27,7 +27,6 @@ from mintd.publish import _resolve_version
 from mintd.schema_ops import parse_published_schema
 
 from tests._fakes.init_ops import _FakeInitOps
-from tests._harness.dvc import real_dvc  # noqa: F401  (fixture)
 from tests._harness.git import _git
 from tests.scaffold_contract import is_ignored
 
@@ -465,7 +464,7 @@ def test_validate_step_schema_describes_the_checked_data(tmp_path: Path, languag
 
 
 def test_fresh_data_scaffold_commits_its_schema_where_the_catalog_entry_points(
-    tmp_path: Path, real_dvc  # noqa: F811
+    tmp_path: Path, real_dvc
 ) -> None:
     """After `dvc repro`, a fresh data scaffold's column schema is a file git
     keeps (not ignored, not in DVC's cache), its catalog entry names where it
@@ -1037,10 +1036,31 @@ def test_scaffolds_write_no_commit_hooks(tmp_path: Path, project_type: str) -> N
     assert not rel & hooks
 
 
+def test_every_template_file_ships_in_the_wheel() -> None:
+    """Each file under `src/mintd/files` matches a package-data glob in pyproject.toml, read
+    as setuptools reads them (`glob`, so `*` skips a dotfile), and so is in the wheel: the
+    wheel smoke run renders only `init enclave`, and the other template tests read the source tree.
+
+    Mutations: drop `files/.Rprofile.j2` from the globs -> red; add `files/x.yaml` -> red;
+    add `files/partials/x.j2`, which `files/*.j2` doesn't reach -> red."""
+    import glob
+    import tomllib
+
+    root = Path(__file__).resolve().parents[1]
+    package = root / "src" / "mintd"
+    globs = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]
+    shipped = {Path(f).as_posix() for g in globs["mintd"] for f in glob.glob(g, root_dir=package)}
+    on_disk = {p.relative_to(package).as_posix() for p in (package / "files").rglob("*") if p.is_file()}
+    assert sorted(on_disk - shipped) == []
+
+
 def test_scaffold_template_names_resolve_to_vendored_files() -> None:
-    """Every template_name returned by every scaffold must exist on disk."""
+    """Every template_name returned by every scaffold must exist on disk,
+    except metadata.json's, which the Metadata model builds."""
     from importlib.resources import files
-    available = {p.name for p in (files("mintd") / "files").iterdir()}
+
+    from mintd._templates.scaffolds import METADATA
+    available = {p.name for p in (files("mintd") / "files").iterdir()} | {METADATA}
     for project_type in ("data", "project", "code", "enclave"):
         for language in ("python", "r", "stata"):
             _, file_list = dispatch(project_type)(language, "foo", f"{project_type}_foo")

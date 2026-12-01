@@ -64,7 +64,7 @@ def run_streaming(
     cb_stdout = on_stdout or _default_stdout
     cb_stderr = on_stderr or _default_stderr
 
-    # Observability: -vv must show exactly which subprocess ran (the silent
+    # Observability: -v must show exactly which subprocess ran (the silent
     # dvc-checkout hunt was blind without this). One line, debug level.
     logger.debug(
         "subprocess argv: %s (cwd=%s)", shlex.join(argv), cwd or Path.cwd(),

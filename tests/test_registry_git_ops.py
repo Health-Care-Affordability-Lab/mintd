@@ -437,6 +437,23 @@ def test_every_parsed_git_spawn_actually_passes_git_env(
     assert seen[0].get("LANGUAGE") == "", f"{spawn} inherited LANGUAGE: {seen[0]}"
 
 
+def test_a_clone_passes_its_branch_as_one_word(monkeypatch, tmp_path: Path) -> None:
+    """`--branch=<rev>`, one word, as `dvc import --rev=<rev>` is. git's
+    `--branch` takes the next word whatever it is (git 2.48.1 reads
+    `--branch --upload-pack=<cmd>` as a branch it can't find), so this is the
+    second line of defence, not the first. Mutation: `["--branch", branch]` -> red."""
+    from types import SimpleNamespace
+
+    from mintd import _subprocess
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(_subprocess, "run_streaming", lambda argv, **_: seen.append(argv) or SimpleNamespace(
+        returncode=0, stdout_lines=[], stderr_lines=[]))
+    SubprocessRegistryGitOps().clone(str(tmp_path / "producer.git"), tmp_path / "dst", branch="-x")
+
+    assert "--branch=-x" in seen[0]
+
+
 def test_restore_index_puts_back_what_the_index_held_before(tmp_path: Path) -> None:
     """What `dvc import` under `core.autostage` leaves (a committed pointer
     re-staged, a new pointer and `.gitignore` staged) is undone in git's index
