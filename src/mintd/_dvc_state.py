@@ -925,10 +925,9 @@ def normalize_target(target: str) -> str:
     """Normalize a catalog-supplied target into the posix-relative form
     that the ``.dvc`` lookup (classify_targets / data_pull) expects.
 
-    The no-flag clone path discovers targets via ``discover_all_outs``,
-    which already emits ``rel.as_posix()`` strings. ``--primary`` is the
-    only caller that turns a hand-written ``data_products.primary`` string
-    into a target, so a value stored on Windows (backslash separators), or
+    ``clone --all`` discovers targets via ``discover_all_outs``, which
+    already emits ``rel.as_posix()`` strings. The default clone turns a
+    hand-written ``data_products.primary`` string into a target, so a value stored on Windows (backslash separators), or
     written with a leading ``./`` or a trailing ``/``, would otherwise miss
     the on-disk ``.dvc`` file. Normalize once, at the boundary.
 

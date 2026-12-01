@@ -1286,7 +1286,7 @@ def test_cli_data_clone_directory_primary_exits_zero_with_bytes_on_disk(
     payload_journey, tmp_path, capsys
 ) -> None:
     """The clone half of the clone-resolver plan's binding question:
-    `--primary` on a directory primary tracked as per-file outs exits 0 with
+    the default clone, on a directory primary tracked as per-file outs, exits 0 with
     the files on disk. Before S5: rc 1, 'data/final' does not exist as an
     output or a stage name, and the data-less clone was left behind."""
     producer, _consumer, register = payload_journey
@@ -1294,7 +1294,7 @@ def test_cli_data_clone_directory_primary_exits_zero_with_bytes_on_disk(
     register()
 
     dest = tmp_path / "clonedest"
-    assert cli.main(["data", "clone", PRODUCT, "--primary", "--dest", str(dest)]) == 0, _drain(capsys)
+    assert cli.main(["data", "clone", PRODUCT, "--dest", str(dest)]) == 0, _drain(capsys)
 
     assert (dest / PRIMARY_OUT / "a.csv").read_bytes() == b"a\n"
     assert (dest / PRIMARY_OUT / "b.csv").read_bytes() == b"b\n"
@@ -1321,13 +1321,13 @@ def test_clone_selector_does_not_materialize_an_out_outside_it(
     payload_journey, tmp_path, capsys
 ) -> None:
     """Negative control: the expansion is the selector's outs, not everything
-    (a no-flag clone lands all three). Mutation: expand to everything -> red."""
+    (`--all` lands all three). Mutation: expand to everything -> red."""
     producer, _consumer, register = payload_journey
     producer.publish_pipeline(FOREACH_FINAL_YAML, seed={"code/.keep": b""})
     register()
 
     dest = tmp_path / "clonedest"
-    assert cli.main(["data", "clone", PRODUCT, "--primary", "--dest", str(dest)]) == 0, _drain(capsys)
+    assert cli.main(["data", "clone", PRODUCT, "--dest", str(dest)]) == 0, _drain(capsys)
 
     assert (dest / PRIMARY_OUT / "a.csv").exists()
     assert not (dest / "data" / "other.csv").exists(), "a selector pulled an out outside itself"
@@ -1368,7 +1368,7 @@ def test_clone_primary_that_is_an_exact_out_is_unchanged(
     register()
 
     dest = tmp_path / "clonedest"
-    assert cli.main(["data", "clone", PRODUCT, "--primary", "--dest", str(dest)]) == 0, _drain(capsys)
+    assert cli.main(["data", "clone", PRODUCT, "--dest", str(dest)]) == 0, _drain(capsys)
 
     assert (dest / PRIMARY_OUT / "part.csv").read_bytes() == b"v1\n"
 

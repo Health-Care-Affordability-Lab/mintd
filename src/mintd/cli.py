@@ -446,10 +446,8 @@ _IMPORT_BRINGS = [
     ("<name> --all", ["everything the product's DVC tracks,", "raw and intermediate data included"]),
 ]
 _CLONE_BRINGS = [
-    ("<name>", ["a full git clone of the producer's repo,", "with its declared outputs and primary", "pulled"]),
+    ("<name>", ["a full git clone of the producer's repo,", "with its primary output pulled"]),
     ("<name> --all", ["the same clone, with everything DVC tracks", "pulled, raw and intermediate data", "included"]),
-    ("<name> --primary", ["the same clone, with only the primary", "output pulled; --path pulls only declared",
-                          "outputs"]),
 ]
 
 
@@ -527,7 +525,7 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     defaults and handler under both spellings, so the two can't drift apart."""
     p_clone = subs.add_parser(
         "clone",
-        help="Get a product's whole project in its own folder, with its declared outputs pulled (--all for everything)",
+        help="Get a product's whole project in its own folder, with its primary output pulled (--all for everything)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=_brings_epilog(
             prefix, "clone", _CLONE_BRINGS, 37,
@@ -547,14 +545,10 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
              "data included. It can be large; licensed data still needs access.",
     )
     clone_scope.add_argument(
-        "--primary", dest="primary_only", action="store_true",
-        help="Pull only the primary data product (default: the declared outputs and the primary)",
-    )
-    clone_scope.add_argument(
         "--path", dest="paths", action="append", metavar="PATH",
         help="Pull only this tracked output — a file or directory from the "
              "product's data_products.outputs (repeatable). Default: the "
-             "declared outputs and the primary.",
+             "primary.",
     )
     p_clone.add_argument("--jobs", type=int, help="DVC parallelism")
     p_clone.add_argument("--timeout", type=float, default=None,
@@ -1952,7 +1946,6 @@ def _handle_data_clone(args: argparse.Namespace) -> int:
     reporter.debug(f"resolved registry_url={config.registry_url}")
     with (
         _hint(ValueError),
-        _hint(MissingPrimaryDataProduct, "drop --primary to pull the declared outputs"),
         _hint(
             UnknownProductPath,
             "pass --path with one of the tracked outputs listed above\n"
@@ -1966,7 +1959,6 @@ def _handle_data_clone(args: argparse.Namespace) -> int:
             name=args.name,
             dest=args.dest,
             rev=args.rev,
-            primary_only=args.primary_only,
             paths=args.paths or None,
             all_outputs=args.all_outputs,
             jobs=args.jobs,

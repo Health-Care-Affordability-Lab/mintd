@@ -695,7 +695,7 @@ _SAME_UNDER_BOTH_SPELLINGS = [
     ("import", ["x", "--all"]),
     ("import", ["x", "--bump", "--path", "a"]),
     ("clone", ["x"]),
-    ("clone", ["x", "--dest", "d", "--rev", "v1", "--primary", "--jobs", "3", "--timeout", "7"]),
+    ("clone", ["x", "--dest", "d", "--rev", "v1", "--jobs", "3", "--timeout", "7"]),
     ("clone", ["x", "--path", "a", "--path", "b", "--dvc-arg=--verbose"]),
 ]
 
@@ -733,7 +733,7 @@ def test_mintd_import_writes_the_same_files_as_mintd_data_import(
 def test_mintd_help_lists_import_and_clone_with_what_each_brings() -> None:
     text = " ".join(cli._build_parser().format_help().split())
     assert "import Bring a product's primary output into this project, pinned (--path, --all for more)" in text
-    assert ("clone Get a product's whole project in its own folder, with its declared outputs pulled "
+    assert ("clone Get a product's whole project in its own folder, with its primary output pulled "
             "(--all for everything)") in text
 
 
@@ -1715,7 +1715,6 @@ def test_cli_data_clone_invokes_clone_and_pull_product(
         *spelling, "demo-map",
         "--dest", "/tmp/x",
         "--rev", "v1.2",
-        "--primary",
         "--jobs", "4",
     ])
 
@@ -1723,7 +1722,6 @@ def test_cli_data_clone_invokes_clone_and_pull_product(
     assert received["name"] == "demo-map"
     assert received["dest"] == Path("/tmp/x")
     assert received["rev"] == "v1.2"
-    assert received["primary_only"] is True
     assert received["jobs"] == 4
     captured = capsys.readouterr()
     # Slice 25: success line is chatter → stderr; result payload → stdout.
@@ -1785,20 +1783,6 @@ def test_cli_data_clone_threads_repeated_paths(
         "data/final/",
         "data/intermediate/defs_30min.parquet",
     ]
-    assert received["primary_only"] is False
-
-
-def test_cli_data_clone_path_and_primary_exits_64(
-    patched_clients,
-) -> None:
-    """argparse mutex: --path and --primary conflict → exit 64."""
-    with pytest.raises(SystemExit) as exc:
-        cli.main([
-            "data", "clone", "demo-map",
-            "--path", "data/final/",
-            "--primary",
-        ])
-    assert exc.value.code == 64
 
 
 def test_measure_clone_result_excludes_git_and_dvc_trees(tmp_path: Path) -> None:
@@ -6026,13 +6010,10 @@ def test_data_import_all_brings_what_the_producer_tracks_but_never_declared(
     assert sorted(c.path for c in dvc_ops.calls) == ["data/final", "data/raw"]
 
 
-@pytest.mark.parametrize("narrowing", [["--primary"], ["--path", "data/final/"]], ids=["primary", "path"])
 @pytest.mark.parametrize("group", [[], ["data"]], ids=["mintd", "mintd-data"])
-def test_clone_all_with_primary_or_path_is_a_usage_error(
-    patched_clients, group: list[str], narrowing: list[str]
-) -> None:
+def test_clone_all_with_path_is_a_usage_error(patched_clients, group: list[str]) -> None:
     """`--all` pulls everything; narrowing it is refused before anything runs.
     Mutation: take `--all` out of the mutually exclusive group -> exit 0 or 1, red."""
     with pytest.raises(SystemExit) as exc:
-        cli.main([*group, "clone", "demo-map", "--all", *narrowing])
+        cli.main([*group, "clone", "demo-map", "--all", "--path", "data/final/"])
     assert exc.value.code == 64

@@ -70,18 +70,18 @@ def _git_clone_then_pull(mintd, product, tmp_path: Path, *, json: bool = True):
     return dest, mintd("data", "pull", cwd=dest, json=json)
 
 
-def test_a_plain_clone_lands_the_declared_outputs_and_leaves_raw_data_on_s3(product, mintd, s3_server, tmp_path) -> None:
-    """Without --all, clone brings the code, the declared outputs and the primary:
-    `data/final` and `data/extra` land, and `data/raw`, which the product tracks
-    but never declares, is never downloaded. Real dvc, git and S3.
-    Mutation: the default pulls everything again -> data/raw lands, red."""
+def test_a_plain_clone_lands_the_primary_and_leaves_the_rest_on_s3(product, mintd, s3_server, tmp_path) -> None:
+    """Without --all, clone brings the code and the primary: `data/final` lands,
+    and `data/extra`, another declared output, and `data/raw`, which the product
+    tracks but never declares, are never downloaded. Real dvc, git and S3.
+    Mutations: the default pulls everything again, or the declared outputs -> red."""
     dest = tmp_path / "clone"
     run = mintd("data", "clone", product.name, "--dest", str(dest), cwd=tmp_path)
 
     assert run.returncode == 0, run.stderr
-    declared = product.published("data/final", "data/extra")
-    assert _landed(dest) == {k: md5(b) for k, b in declared.items()}
-    assert set(s3_state(s3_server, product.prefix).gets) == set(declared), "nothing undeclared downloads"
+    primary = product.published("data/final")
+    assert _landed(dest) == {k: md5(b) for k, b in primary.items()}
+    assert set(s3_state(s3_server, product.prefix).gets) == set(primary), "nothing but the primary downloads"
     assert (dest / "metadata.json").is_file(), "the code comes with it"
 
 

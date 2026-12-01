@@ -593,13 +593,11 @@ def _resolve_paths(
     *,
     path: str | list[str] | None,
     name: str,
-    missing_primary_hint: str = "pass --path or --all",
 ) -> list[str]:
     """Shared path resolver for `import_product` and `clone_and_pull_product`.
 
     ``path`` (a single string or a list of them) → exactly those; otherwise
-    fall back to `data_products.primary` (raising with the caller-supplied
-    hint when no primary is set). One resolver for both verbs so their
+    fall back to `data_products.primary` (raising when none is set). One resolver for both verbs so their
     selection semantics cannot drift. `--all` is not resolved here: it reads
     the producer's tree (`_tracked_at`), not the catalog.
     """
@@ -611,8 +609,7 @@ def _resolve_paths(
     primary = data_products.get("primary")
     if not primary:
         raise MissingPrimaryDataProduct(
-            f"catalog entry {name!r} has no data_products.primary; "
-            f"{missing_primary_hint}"
+            f"catalog entry {name!r} has no data_products.primary; pass --path or --all"
         )
     if not isinstance(primary, str):
         # `metadata_migrate.py` documents v1 files where `primary` is a LIST.
@@ -711,7 +708,7 @@ def _validate_clone_name(name: str) -> None:
 
 
 def _resolve_targets_in_clone(
-    dest: Path, *, targets: list[str], name: str, rev_primary: bool
+    dest: Path, *, targets: list[str], name: str
 ) -> tuple[list[str], list[str]]:
     """Expand each selected catalog path to what the CLONED repo can serve
     for it (`_dvc_state.outs_matching`, three directions) and return
@@ -735,11 +732,9 @@ def _resolve_targets_in_clone(
     tested before the pull; such selections are returned as ``unverified``
     and `clone_and_pull_product` requires them on disk afterwards.
 
-    `rev_primary` is `--rev` + `--primary`: the primary came from the HEAD
-    catalog while the clone is at an older rev that may simply predate it,
-    so the message names the rev instead of calling the catalog stale. A
-    `--rev --path` selection has already passed the rev's own metadata.json,
-    so a miss there IS a stale declaration at that rev.
+    Every selection was read from the rev's own metadata.json (the default's
+    primary) or checked against it (`--rev --path`), so a miss is a stale
+    declaration at that rev.
 
     Raises `UnknownProductPath` for a path that reaches no out, naming what
     the clone really tracks; the caller removes the clone.
@@ -753,21 +748,16 @@ def _resolve_targets_in_clone(
         matched = outs_matching(dest, declared, remote_name)
         if not matched:
             listed = ", ".join(sorted(dvc_tracked_paths(dest, remote_name))) or "<none>"
-            cause = (
-                "the catalog describes HEAD, so this rev may predate the primary"
-                if rev_primary else
-                "the declaration is stale: the producer's metadata.json does "
-                "not match what DVC tracks"
-            )
+            cause = "the declaration is stale: the producer's metadata.json does not match what DVC tracks"
             raise UnknownProductPath(
                 f"catalog entry {name!r} declares {declared!r}, but the cloned "
                 f"repo tracks nothing at, above, or beneath it ({cause}); "
                 f"outs tracked in the clone: {listed}",
                 hint=(
                     "the outs listed are what DVC tracks, not catalog outputs\n"
-                    "pass --all to clone everything DVC tracks"
-                    + ("" if rev_primary else "\nor ask the producer to run 'mintd check'\n"
-                       "then 'mintd registry update'")
+                    "pass --all to clone everything DVC tracks\n"
+                    "or ask the producer to run 'mintd check'\n"
+                    "then 'mintd registry update'"
                 ),
             )
         declared_rel = normalize_target(declared)
@@ -816,7 +806,6 @@ def clone_and_pull_product(
     name: str,
     dest: Path | None = None,
     rev: str | None = None,
-    primary_only: bool = False,
     paths: list[str] | None = None,
     all_outputs: bool = False,
     jobs: int | None = None,
@@ -828,12 +817,12 @@ def clone_and_pull_product(
 
     Looks up `name` in the registry, full-clones the producer repo to
     `./<type>_<name>/` (or `dest` if provided), then pulls the product's
-    declared outputs and its primary (`_tracked_output_targets`), read from
-    the cloned `metadata.json` at that rev. ``all_outputs=True`` pulls
+    primary, read from the cloned `metadata.json` at that rev (none: the
+    clone holds the code only). ``all_outputs=True`` pulls
     everything DVC tracks instead, raw and intermediate data included;
-    ``primary_only=True`` only `data_products.primary`; ``paths=[...]``
-    exactly those tracked outputs (files or directories), the same selection
-    model as `import_product`'s ``--path``. The three are mutually exclusive.
+    ``paths=[...]`` exactly those tracked outputs (files or directories), the
+    same selection model as `import_product`'s ``--path``. The two are
+    mutually exclusive.
 
     Returns a ``CloneResult`` (dest + best-effort cloned rev + remote
     bucket) so the CLI can render an informative completion line (slice
@@ -844,51 +833,38 @@ def clone_and_pull_product(
 
     Raises:
         ValueError: invalid `name` (path-traversal characters), or
-            `paths` combined with `primary_only`.
+            `paths` combined with `all_outputs`.
         CatalogNotFound: `name` not in registry.
         ImportDestinationExists: dest exists and is non-empty.
         ProducerError: clone failed (UNREACHABLE).
-        MissingPrimaryDataProduct: `primary_only=True` and no primary set.
         UnknownProductPath: a `paths` entry is not a tracked output of the
             catalog entry (checked *before* the clone at the default rev, or
             against the cloned repo's metadata.json when `rev` is pinned), or
-            a selected path (`--path` or the `--primary`) reaches no DVC out
+            a selected path (`--path` or the primary) reaches no DVC out
             in the cloned repo. In the post-clone cases the clone is removed
             again so a corrected retry isn't blocked by
             ImportDestinationExists.
         DvcOpError: dvc pull failed after clone.
     """
     _validate_clone_name(name)
-    if paths and primary_only:
-        raise ValueError(
-            "paths and primary_only are mutually exclusive; "
-            "pass --path to pull specific outputs OR --primary for the "
-            "primary output, not both"
-        )
-    if all_outputs and (paths or primary_only):
-        raise ValueError("--all pulls everything, so it can't be combined with --path or --primary")
+    if all_outputs and paths:
+        raise ValueError("--all pulls everything, so it can't be combined with --path")
     entry = client.fetch(name)
     dumped = entry.model_dump()
     repo_url = _require_repo_url(dumped, name=name)
 
-    # Resolve + validate pull targets BEFORE the (non-shallow, potentially
-    # multi-GB) clone: a typo'd --path or a missing primary must fail
-    # without leaving a clone on disk that would make the corrected retry
-    # trip over ImportDestinationExists.
+    # Resolve + validate --path targets BEFORE the (non-shallow, potentially
+    # multi-GB) clone: a typo'd --path must fail without leaving a clone on
+    # disk that would make the corrected retry trip over
+    # ImportDestinationExists.
     targets: list[str] | None
-    if paths or primary_only:
-        # One resolver with import_product: `paths` wins, else fall back
-        # to `data_products.primary` (primary_only). The no-flag default is
-        # resolved after the clone, from the cloned metadata.json; `--all`
+    if paths:
+        # One resolver with import_product. The no-flag default (the primary)
+        # is resolved after the clone, from the cloned metadata.json; `--all`
         # stays targets=None, DVC's own discovery of every out.
-        selected = _resolve_paths(
-            dumped,
-            path=list(paths) if paths else None,
-            name=name,
-            missing_primary_hint="drop --primary to pull the declared outputs",
-        )
+        selected = _resolve_paths(dumped, path=list(paths), name=name)
         targets = [normalize_target(p) for p in selected]
-        if paths and rev is None:
+        if rev is None:
             # The catalog entry mirrors the producer's HEAD, so at the
             # default rev the check can run here, pre-clone. With --rev
             # pinned the tracked outputs may differ from the catalog
@@ -920,19 +896,15 @@ def clone_and_pull_product(
     except GitOpError as exc:
         raise _clone_failure(exc, repo_url=repo_url, rev=rev, dest=resolved_dest) from exc
 
-    if not (paths or primary_only or all_outputs):
-        # The default: the declared outputs and the primary, read from the
-        # cloned metadata.json at the rev the clone is at (the catalog when it
-        # can't be read). A product that declares none clones as code only.
-        targets = [normalize_target(p) for p in
-                   _tracked_output_targets(_cloned_metadata_entry(resolved_dest, fallback=dumped))]
+    if not (paths or all_outputs):
+        # The default: the git repo and the primary, read from the cloned
+        # metadata.json at the rev the clone is at (the catalog when it can't
+        # be read). A product with no primary clones as code only.
+        primary = _section(_cloned_metadata_entry(resolved_dest, fallback=dumped), "data_products").get("primary")
+        targets = [normalize_target(primary)] if isinstance(primary, str) and primary else []
         if not targets and reporter is not None:
-            reporter.info(f"{name} declares no outputs, so the clone holds its code only (--all pulls everything)")
+            reporter.info(f"{name} has no primary, so the clone holds its code only (--all pulls everything)")
 
-    # `--rev` + `--primary`: the primary came from the HEAD catalog while the
-    # clone is at an older rev that may simply predate it — both rejection
-    # messages below word their cause by this.
-    rev_primary = rev is not None and primary_only
     unverified: list[str] = []
     if targets is not None:
         # Post-clone, the repo is the source of truth for what a selector
@@ -959,7 +931,7 @@ def clone_and_pull_product(
             # resolve every selection against what the clone tracks
             # before dvc sees it.
             targets, unverified = _resolve_targets_in_clone(
-                resolved_dest, targets=targets, name=name, rev_primary=rev_primary,
+                resolved_dest, targets=targets, name=name,
             )
         except UnknownProductPath:
             if dest_created_here:
@@ -995,14 +967,9 @@ def clone_and_pull_product(
                 f"{p} is declared by the catalog but the producer's directory "
                 f"out does not contain it at this rev; nothing was pulled for it",
                 hint=(
-                    (
-                        "the catalog describes HEAD, so this rev may predate "
-                        "the primary; "
-                        if rev_primary else
-                        "the declaration is stale: have the producer re-run "
-                        "'mintd check' and 'mintd registry update'; "
-                    )
-                    + f"the clone is kept — run 'mintd data pull' inside "
+                    "the declaration is stale: have the producer re-run "
+                    "'mintd check' and 'mintd registry update'; "
+                    f"the clone is kept — run 'mintd data pull' inside "
                     f"{resolved_dest.name}/ to land the whole directory out instead"
                 ),
             )
