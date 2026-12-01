@@ -70,10 +70,10 @@ def _imports(tree: ast.AST) -> dict[str, bool]:
 def test_every_third_party_module_mintd_imports_is_declared() -> None:
     """Each module src/mintd imports, outside the standard library and mintd, belongs to a distribution that
     pyproject.toml declares as a dependency. One from a user extra passes only under a `try` whose `except` names
-    ImportError, or, for the schema extra, in schema_ops.py, since a default install doesn't have it. The dev extra
-    never counts: a user's install doesn't have it.
+    ImportError, as schema_ops.py imports pandas, since a default install doesn't have it. The dev extra never
+    counts: a user's install doesn't have it.
     Mutations: drop configobj from pyproject.toml; in src, import flask (dev only), an uninstalled module,
-    `importlib.import_module(name="moto")`, or pandas outside schema_ops.py without the guard -> red."""
+    `importlib.import_module(name="moto")`, or pandas without the guard, schema_ops.py's top level included -> red."""
     project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     core = {_distribution(req) for req in project["dependencies"]}
     extras = {
@@ -89,7 +89,7 @@ def test_every_third_party_module_mintd_imports_is_declared() -> None:
                 continue
             dists = {_distribution(dist) for dist in owners.get(module, [])}
             in_extra = {group for group, declared in extras.items() if dists & declared}
-            if dists & core or (in_extra and (guarded or (path.name == "schema_ops.py" and "schema" in in_extra))):
+            if dists & core or (in_extra and guarded):
                 continue
             why = f"only in the {', '.join(sorted(in_extra))} extra, unguarded" if in_extra else "not declared"
             wrong.append(f"{rel}: {module} from {sorted(dists) or 'nothing installed'}: {why}")
