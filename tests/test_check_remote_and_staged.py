@@ -824,28 +824,21 @@ _TWICE = "the file list of data/out lists a path twice, which dvc never writes"
 
 @pytest.mark.parametrize("damage", ["a-working-tree-pointer", "a-head-lock-with-no-dvc-yaml"])
 def test_remote_names_the_pins_it_cant_read(pushed, damage: str) -> None:
-    """A file list naming a path twice stops the read of that tree's pins.
-    The rest of the tree goes unchecked until it's fixed, and that is an
-    error naming the file: the working tree's pointer, which the offline
-    screen names too, or a lock with no dvc.yaml beside it, which no screen
-    reads as dvc does (dvc never opens it; the pin check still reads it).
-
-    Mutations: read the pins with no guard -> both raise, red; skip the
-    tree without a finding -> both pass, red.
-    """
+    """A file list naming a path twice leaves that tree's pins unread, an error naming the file: the working tree's
+    pointer (the offline screen names it too) or a HEAD lock with no dvc.yaml, which no screen reads as dvc does.
+    Mutations, each red: no guard on the read -> both raise; skip the tree without a finding -> both pass."""
     proj, *_ = pushed
     if damage == "a-working-tree-pointer":
-        good = (proj / "data" / "final.dvc").read_text()
-        (proj / "data" / "final.dvc").write_bytes(_damaged(good, "listed-twice"))
-        want = ("the pins in the working tree aren't checked: data/final.dvc is cut short or damaged: "
+        (proj / "data" / "final.dvc").write_bytes(_damaged((proj / "data" / "final.dvc").read_text(), "listed-twice"))
+        want = ("in the working tree aren't checked: data/final.dvc is cut short or damaged: "
                 "the file list of data/final lists a path twice, which dvc never writes")
     else:
         (proj / "dvc.lock").write_text(_LOCK_LISTING_A_PATH_TWICE)
         _commit(proj)
         (proj / "dvc.lock").unlink()
-        want = f"the pins at HEAD aren't checked: dvc.lock is cut short or damaged: {_TWICE}"
+        want = f"at HEAD aren't checked: dvc.lock is cut short or damaged: {_TWICE}"
     (finding,) = [f for f in check_project(proj, remote=True) if f.kind == "remote_unchecked"]
-    assert (finding.severity, finding.message) == ("error", want)
+    assert (finding.severity, finding.message) == ("error", f"the pins {want}")
 
 
 @pytest.mark.parametrize("where", ["a-pointer", "dvc-yaml"])
@@ -1358,58 +1351,38 @@ def test_staged_screens_the_head_copies_its_comparison_reads(tmp_path: Path, hea
         assert [f.message.split(" can't be read")[0] for f in got] == [f"can't check the staged commit: HEAD's {want}"]
 
 
-@pytest.mark.parametrize("commit", ["fixes-it", "removes-it", "drops-its-ids"])
-def test_staged_over_a_head_pointer_listing_a_path_twice(tmp_path: Path, commit: str) -> None:
-    """HEAD's pointer lists a.csv twice (a merge resolved by hand). A commit
-    that fixes it with every ID, or removes it, drops none whatever HEAD's
-    copy says; one that records a file with no ID names HEAD's copy, never
-    the staged one.
-
-    Mutations: read HEAD's pins before ruling out a drop -> fixes-it and
-    removes-it raise, red; screen HEAD after reading its pins -> drops-its-ids
-    raises, red.
-    """
+@pytest.mark.parametrize("head, staged, want", [
+    ("pointer", "fixed", None),
+    ("pointer", "removed", None),
+    ("pointer", "no-ids", "HEAD's data/final.dvc can't be read ("),
+    ("lock", "no-ids", f"HEAD's copies can't be read (dvc.lock is cut short or damaged: {_TWICE}), so the IDs they "
+                       "record can't be compared"),
+    (None, "lock", f"dvc.lock is cut short or damaged: {_TWICE}"),
+], ids=["head-pointer-fixed", "head-pointer-removed", "head-pointer-no-ids", "head-lock-no-ids", "staged-lock"])
+def test_staged_names_a_file_list_naming_a_path_twice(tmp_path: Path, head: str | None, staged: str,
+                                                      want: str | None) -> None:
+    """A list naming a path twice in HEAD's pointer (a merge resolved by hand), or in a root dvc.lock with no
+    dvc.yaml (dvc never opens one, so no screen reads it as dvc does), is named, never raised; a commit that fixes or
+    removes HEAD's pointer drops nothing. Mutations, each red: read HEAD's pins before ruling out a drop -> fixed and
+    removed raise; screen HEAD after reading them -> head-pointer-no-ids; no guard on a tree's read -> its lock case."""
     proj, files = _pinned_repo(tmp_path)
-    good = (proj / "data" / "final.dvc").read_text()
-    (proj / "data" / "final.dvc").write_bytes(_damaged(good, "listed-twice"))
-    _commit(proj)
-    if commit == "removes-it":
+    if head == "pointer":
+        (proj / "data" / "final.dvc").write_bytes(_damaged((proj / "data" / "final.dvc").read_text(), "listed-twice"))
+    elif head == "lock":
+        (proj / "dvc.lock").write_text(_LOCK_LISTING_A_PATH_TWICE)
+    if head:
+        _commit(proj)
+    if staged == "removed":
         _git(proj, "rm", "-q", "data/final.dvc")
+    elif staged == "lock":
+        (proj / "dvc.lock").write_text(_LOCK_LISTING_A_PATH_TWICE)
+        _git(proj, "add", "dvc.lock")
     else:
-        _folder_pointer(proj, "final", {rel: (md5, vid if commit == "fixes-it" else None)
-                                        for rel, (md5, vid) in files.items()})
+        _folder_pointer(proj, "final", {rel: (md5, vid if staged == "fixed" else None) for rel, (md5, vid) in files.items()})
         _git(proj, "add", "data/final.dvc")
     got = check_staged(proj)
-    if commit != "drops-its-ids":
-        assert got == []
-        return
-    (finding,) = got
-    assert (finding.severity, finding.kind) == ("error", "staged_unchecked")
-    assert finding.message.startswith("can't check the staged commit: HEAD's data/final.dvc can't be read (")
-
-
-@pytest.mark.parametrize("where", ["at-head", "in-the-commit"])
-def test_staged_names_a_lock_with_no_dvc_yaml_listing_a_path_twice(tmp_path: Path, where: str) -> None:
-    """The pin check reads a root dvc.lock with no dvc.yaml beside it, which
-    dvc never opens and so no screen reads as dvc does. A file list in it
-    naming a path twice is named, at HEAD or in the commit, never raised.
-
-    Mutations: read either tree's pins with no guard -> that case raises,
-    red.
-    """
-    proj, files = _pinned_repo(tmp_path)
-    (proj / "dvc.lock").write_text(_LOCK_LISTING_A_PATH_TWICE)
-    if where == "at-head":
-        _commit(proj)
-        _folder_pointer(proj, "final", {rel: (md5, None) for rel, (md5, _) in files.items()})
-        _git(proj, "add", "data/final.dvc")
-        want = (f"can't check the staged commit: HEAD's copies can't be read (dvc.lock is cut short or damaged: "
-                f"{_TWICE}), so the IDs they record can't be compared")
-    else:
-        _git(proj, "add", "dvc.lock")
-        want = f"can't check the staged commit: dvc.lock is cut short or damaged: {_TWICE}"
-    (finding,) = check_staged(proj)
-    assert (finding.severity, finding.kind, finding.message) == ("error", "staged_unchecked", want)
+    assert [(f.severity, f.kind) for f in got] == ([] if want is None else [("error", "staged_unchecked")])
+    assert all(f.message.startswith(f"can't check the staged commit: {want}") for f in got), got
 
 
 @pytest.mark.parametrize("setting", ['version_aware = "true"', "worktree = true"])

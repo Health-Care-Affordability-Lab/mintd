@@ -190,26 +190,15 @@ def test_hash_cache_object_small_file_has_no_multipart_etag(tmp_path: Path) -> N
     assert hash_cache_object(f) == (_md5(b"hello"), None, 5)
 
 
-def test_a_file_list_naming_a_path_twice_is_refused_naming_the_pointer(tmp_path: Path) -> None:
-    """Pin proof reads pointers itself, past the pointer readers' check; a
-    list naming a.csv twice would put two entries, two keys' proofs, on one file.
-    Mutation: make ``refuse_a_path_listed_twice`` a no-op -> red."""
-    _write(tmp_path, "data/final.dvc", {"outs": [{"path": "final", "files": [
-        {"relpath": "a.csv", "md5": "b" * 32, "size": 1},
-        {"relpath": "a.csv", "md5": "c" * 32, "size": 1},
-    ]}]})
-    with pytest.raises(PointerCutShort, match="the file list of data/final lists a path twice, which dvc never writes"):
-        _scope(tmp_path, ["data/final.dvc"])
-
-
-def test_a_file_list_entry_with_no_path_is_refused_as_incomplete(tmp_path: Path) -> None:
-    """Two entries with no relpath read, as text, as one path twice; they are
-    incomplete, as the pointer readers say.
-    Mutation: drop the no-path test in ``refuse_a_path_listed_twice`` ->
-    "lists a path twice", red."""
-    _write(tmp_path, "data/final.dvc", {"outs": [{"path": "final", "files": [
-        {"md5": "b" * 32, "size": 1},
-        {"md5": "c" * 32, "size": 1},
-    ]}]})
-    with pytest.raises(PointerCutShort, match="the file list of data/final has an incomplete entry, with no path"):
+@pytest.mark.parametrize("named, detail", [(("a.csv", "a.csv"), "lists a path twice, which dvc never writes"),
+                                           ((None, None), "has an incomplete entry, with no path")],
+                         ids=["a-path-listed-twice", "no-path"])
+def test_a_file_list_dvc_never_writes_is_refused_naming_the_pointer(tmp_path: Path, named: tuple, detail: str) -> None:
+    """Pin proof reads pointers past the pointer readers' check: a list naming a.csv twice would put two entries,
+    two keys' proofs, on one file; two entries with no path would read, as text, as one path twice. Mutations: a
+    no-op ``refuse_a_path_listed_twice`` -> both red; drop its no-path test -> "lists a path twice", red."""
+    files = [{"md5": md5, "size": 1} | ({} if rel is None else {"relpath": rel})
+             for rel, md5 in zip(named, ("b" * 32, "c" * 32), strict=True)]
+    _write(tmp_path, "data/final.dvc", {"outs": [{"path": "final", "files": files}]})
+    with pytest.raises(PointerCutShort, match=f"the file list of data/final {detail}"):
         _scope(tmp_path, ["data/final.dvc"])
