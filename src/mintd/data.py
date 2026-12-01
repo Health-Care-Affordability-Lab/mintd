@@ -798,18 +798,35 @@ def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Pat
     return ProducerError.unreachable(repo_url, rev or "HEAD", detail)
 
 
+#: Files that hold a folder in git, or are DVC's own there: none of them is a kept primary's data.
+_NOT_KEPT_DATA = frozenset({".gitkeep", ".keep", ".gitignore"})
+
+
+def _kept_in_git(dest: Path, primary: str) -> bool:
+    """Whether the clone holds the primary itself: a file at or inside it, within the clone, that is not a
+    placeholder, a `.gitignore` or a DVC pointer. Right after the clone every file there is git's, since the
+    destination was absent or empty. A path outside the clone (`../x`, an absolute path) never counts."""
+    root, where = dest.resolve(), (dest / primary).resolve()
+    if where == root or not where.is_relative_to(root):
+        return False
+    files = [where] if where.is_file() else [p for p in where.rglob("*") if p.is_file()]
+    return any(p.name not in _NOT_KEPT_DATA and p.suffix != ".dvc" for p in files)
+
+
 def _primary_target(dest: Path, fallback: dict[str, Any], *, name: str, reporter: "Reporter | None") -> list[str]:
     """Clone's default selection: the primary of the cloned metadata.json at the clone's rev (the catalog when it
     can't be read), through import's own `_resolve_paths`, so a primary that isn't a string is refused as import
-    refuses it. Nothing to pull when there is no primary (said once: the code only) or when git keeps it, as the
-    clone already holds a primary DVC tracks nothing at, above or beneath."""
+    refuses it. Nothing to pull when there is no primary (said once: the code only) or when git keeps it
+    (`_kept_in_git`, said once) and DVC tracks nothing at, above or beneath it."""
     entry = _cloned_metadata_entry(dest, fallback=fallback)
     if not _section(entry, "data_products").get("primary"):
         if reporter is not None:
             reporter.info(f"{name} has no primary, so the clone holds its code only (--all pulls everything)")
         return []
     primary = normalize_target(_resolve_paths(entry, path=None, name=name)[0])
-    if (dest / primary).exists() and not outs_matching(dest, primary, default_remote_name(dest) or ""):
+    if _kept_in_git(dest, primary) and not outs_matching(dest, primary, default_remote_name(dest) or ""):
+        if reporter is not None:
+            reporter.info(f"{name}'s primary {primary} is kept in git, so the clone already holds it")
         return []
     return [primary]
 
@@ -857,8 +874,9 @@ def clone_and_pull_product(
         UnknownProductPath: a `paths` entry is not a tracked output of the
             catalog entry (checked *before* the clone at the default rev, or
             against the cloned repo's metadata.json when `rev` is pinned), or
-            a selected path (`--path` or the primary) reaches no DVC out
-            in the cloned repo. In the post-clone cases the clone is removed
+            a selected path (`--path`, or the primary unless git keeps it in
+            the clone) reaches no DVC out in the cloned repo, or the primary
+            isn't a string. In the post-clone cases the clone is removed
             again so a corrected retry isn't blocked by
             ImportDestinationExists.
         DvcOpError: dvc pull failed after clone.
