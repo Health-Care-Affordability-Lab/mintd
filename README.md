@@ -465,8 +465,8 @@ mintd update   metadata [path]                    Migrate v1 metadata.json → v
 
 Global flags worth knowing:
 
-- `-v` / `-vv` / `-vvv` — bump log verbosity (info → debug → trace).
-- `-q` — errors only.
+- `-v` — also show debug lines.
+- `-q` — hide info lines and progress; warnings, errors and results still show.
 - `--json` — machine-readable output on read-side commands.
 - `--no-color` — disable color (also respects `NO_COLOR`).
 

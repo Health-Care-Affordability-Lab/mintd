@@ -1038,9 +1038,12 @@ def test_scaffolds_write_no_commit_hooks(tmp_path: Path, project_type: str) -> N
 
 
 def test_scaffold_template_names_resolve_to_vendored_files() -> None:
-    """Every template_name returned by every scaffold must exist on disk."""
+    """Every template_name returned by every scaffold must exist on disk,
+    except metadata.json's, which the Metadata model builds."""
     from importlib.resources import files
-    available = {p.name for p in (files("mintd") / "files").iterdir()}
+
+    from mintd._templates.scaffolds import METADATA
+    available = {p.name for p in (files("mintd") / "files").iterdir()} | {METADATA}
     for project_type in ("data", "project", "code", "enclave"):
         for language in ("python", "r", "stata"):
             _, file_list = dispatch(project_type)(language, "foo", f"{project_type}_foo")

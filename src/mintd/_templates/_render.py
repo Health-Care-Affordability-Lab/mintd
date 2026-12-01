@@ -17,7 +17,7 @@ from ..errors import MintdError
 from typing import Literal
 
 from .engine import render_template
-from .scaffolds import dispatch
+from .scaffolds import METADATA, dispatch
 
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
@@ -25,15 +25,6 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
 # Static files that should be copied as-is rather than Jinja-rendered.
 # These ship under `src/mintd/files/` next to the .j2 templates.
 _STATIC_FILES: frozenset[str] = frozenset({"gitignore.txt", "dvcignore.txt"})
-
-# Templates that map to v1 schema 1.1 — render via the v2 Pydantic model
-# instead, so the rendered JSON validates. Recorded as slice-19's binding-
-# question hit: 51/52 templates vendored cleanly; metadata.json needed
-# this special case because v1 and v2 use different schema versions.
-_METADATA_TEMPLATES: frozenset[str] = frozenset(
-    {"metadata.json.j2", "metadata_code.json.j2"}
-)
-
 
 class InitNameInvalid(MintdError):
     """Project name did not match the alphanumeric / dash / underscore regex."""
@@ -205,12 +196,7 @@ def _team_entries(context: dict[str, object]) -> list[dict[str, str]]:
 
 
 def _render_metadata_json(context: dict[str, object]) -> str:
-    """Generate v2-shaped metadata.json via the Pydantic ``Metadata`` model.
-
-    Bypasses the legacy ``metadata.json.j2`` template, which targets v1
-    schema 1.1 and would not validate against v2's 2.0 model. Slice-19
-    binding-question hit; documented in retro.
-    """
+    """Generate v2-shaped metadata.json via the Pydantic ``Metadata`` model."""
     from ..model import Metadata  # local import to avoid cycles at module load
     project_type = str(context["project_type"])
     name = str(context["project_name"])
@@ -286,7 +272,7 @@ def _write_file(out_path: Path, template_name: str, context: dict[str, object]) 
             encoding="utf-8",
         )
         return
-    if template_name in _METADATA_TEMPLATES:
+    if template_name == METADATA:
         out_path.write_text(_render_metadata_json(context), encoding="utf-8")
         return
     out_path.write_text(render_template(template_name, context), encoding="utf-8")
