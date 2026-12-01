@@ -411,12 +411,12 @@ rather recompute-once-and-share than commit.
 ```bash
 # Push any untracked path (a file or a whole directory):
 mintd cache push data/scratch/isochrones
-mintd cache push results/model.pkl scratch/notes.csv
+mintd cache push data/scratch/model.pkl scratch/notes.csv
 
 # See what's cached, then pull it back on another clone:
 mintd cache ls                         # or one path: mintd cache ls data/scratch
 mintd cache pull                       # everything
-mintd cache pull data/scratch/areas_v2 results/model.pkl   # just these paths
+mintd cache pull data/scratch/areas_v2 data/scratch/model.pkl   # just these paths
 ```
 
 `cache pull` and `cache ls` take paths as `cache push` does: `data/scratch/area`
