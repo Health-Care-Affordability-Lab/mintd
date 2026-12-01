@@ -194,10 +194,6 @@ class Reporter:
         if self.level >= 2 and not self.json_mode:
             self._line(f"debug: {msg}")
 
-    def trace(self, msg: str) -> None:
-        if self.level >= 3 and not self.json_mode:
-            self._line(f"trace: {msg}")
-
     def passthrough_stdout(self, chunk: str) -> None:
         """Route a raw stdout chunk from a child subprocess.
 

@@ -159,15 +159,18 @@ def test_c3_referenced_dirs_resolve(
     shutil.which("git") is None, reason="git not on PATH"
 )
 def test_c4_gitignore_policy(rendered_matrix: dict) -> None:
-    """The project scaffold's .gitignore keeps results/ artifacts ignored while
-    leaving .gitkeep / .dvc pointers trackable, ignores raw data, and never
-    ignores source code."""
+    """The project scaffold's .gitignore lets results/ into git and keeps DVC
+    pointers out of it, since results are committed, not tracked with DVC. It
+    ignores raw data and never ignores source code.
+
+    Mutation: the old results block (`/results/**` with its exceptions) back -> red."""
     tree = rendered_matrix[("project", "python")]
     subprocess.run(["git", "init", "-q", str(tree.root)], check=True)
 
-    assert is_ignored(tree.root, "results/figures/plot.png")
-    assert not is_ignored(tree.root, "results/figures/.gitkeep")
-    assert not is_ignored(tree.root, "results/tables/model.dvc")
+    assert not is_ignored(tree.root, "results/tables/table1.tex")
+    assert not is_ignored(tree.root, "results/figures/plot.png")
+    assert is_ignored(tree.root, "results/x.dvc")
+    assert is_ignored(tree.root, "results/tables/model.dvc")
     assert is_ignored(tree.root, "data/raw/big.csv")
     assert not is_ignored(tree.root, "code/analysis.py")
     # init's crash marker must never be committed.

@@ -19,6 +19,9 @@ from __future__ import annotations
 
 from .languages import get_language_config
 
+# Not a file in files/: metadata.json is built from the Metadata model, so it always validates.
+METADATA = "<metadata.json from the Metadata model>"
+
 
 def _common_data_dirs(source_dir: str) -> list[str]:
     return [
@@ -34,7 +37,7 @@ def _common_data_dirs(source_dir: str) -> list[str]:
 def _common_data_files() -> list[tuple[str, str]]:
     return [
         ("README.md", "README_data.md.j2"),
-        ("metadata.json", "metadata.json.j2"),
+        ("metadata.json", METADATA),
         (".gitignore", "gitignore.txt"),
         (".dvcignore", "dvcignore.txt"),
         ("dvc_vars.yaml", "dvc_vars.yaml.j2"),
@@ -73,7 +76,7 @@ def _common_project_dirs(source_dir: str) -> list[str]:
 def _common_project_files() -> list[tuple[str, str]]:
     return [
         ("README.md", "README_project.md.j2"),
-        ("metadata.json", "metadata.json.j2"),
+        ("metadata.json", METADATA),
         ("citations.md", "citations.md.j2"),
         (".gitignore", "gitignore.txt"),
         (".dvcignore", "dvcignore.txt"),
@@ -96,7 +99,7 @@ def scaffold_code(language: str, name: str, full_name: str, source_dir: str = "c
     """
     del language, name, full_name, source_dir
     return [], [
-        ("metadata.json", "metadata_code.json.j2"),
+        ("metadata.json", METADATA),
     ]
 
 
@@ -106,7 +109,7 @@ def scaffold_enclave(language: str, name: str, full_name: str, source_dir: str =
     dirs = ["data", "src", "transfers"]
     files = [
         ("README.md", "README_enclave.md.j2"),
-        ("metadata.json", "metadata.json.j2"),
+        ("metadata.json", METADATA),
         ("enclave_manifest.yaml", "enclave_manifest.yaml.j2"),
         (".gitignore", "gitignore.txt"),
         (".dvcignore", "dvcignore.txt"),

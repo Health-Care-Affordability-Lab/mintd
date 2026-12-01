@@ -115,7 +115,7 @@ def test_subprocess_pull_appends_extra_args_after_typed_flags(
     )
 
     assert captured == [
-        [*dvc_cmd(), "pull", "--remote", "X", "--jobs", "4", "--verbose", "data/foo"],
+        [*dvc_cmd(), "pull", "--remote=X", "--jobs", "4", "--verbose", "data/foo"],
     ]
 
 
@@ -134,7 +134,7 @@ def test_subprocess_pull_extra_args_none_keeps_legacy_argv(
     ops.pull(cwd=tmp_path, targets=["data/foo"], remote="X", jobs=4)
 
     assert captured == [
-        [*dvc_cmd(), "pull", "--remote", "X", "--jobs", "4", "data/foo"],
+        [*dvc_cmd(), "pull", "--remote=X", "--jobs", "4", "data/foo"],
     ]
 
 
@@ -164,7 +164,7 @@ def test_subprocess_import_appends_extra_args_after_typed_flags(
     assert captured == [
         [
             *dvc_cmd(), "import", "https://example/x", "data/y",
-            "-o", str(dest), "--rev", "abc", "--force", "--verbose",
+            "-o", str(dest), "--rev=abc", "--force", "--verbose",
         ],
     ]
 
@@ -327,7 +327,7 @@ def test_subprocess_push_appends_targets_after_flags(monkeypatch, tmp_path: Path
 
     cmd = seen["cmd"]
     assert cmd[-2:] == ["a.dvc", "dir/b"]
-    assert cmd.index("--remote") < cmd.index("a.dvc")
+    assert cmd.index("--remote=r") < cmd.index("a.dvc")
     assert cmd.index("--jobs") < cmd.index("a.dvc")
 
 

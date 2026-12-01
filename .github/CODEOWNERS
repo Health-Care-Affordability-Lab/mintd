@@ -1,5 +1,5 @@
 # Changes to CI, install scripts, the story harness, lint settings, pinned dependencies, the size budget, the CLI
-# surface snapshot and the architecture rules need the maintainer's review.
+# surface snapshot, the complexity ratchet and the architecture rules need the maintainer's review.
 /.github/ @Health-Care-Affordability-Lab/maintainers
 /install.sh @Health-Care-Affordability-Lab/maintainers
 /install.ps1 @Health-Care-Affordability-Lab/maintainers
@@ -12,4 +12,6 @@
 /tests/test_src_size.py @Health-Care-Affordability-Lab/maintainers
 /tests/cli_surface.txt @Health-Care-Affordability-Lab/maintainers
 /tests/test_cli_surface.py @Health-Care-Affordability-Lab/maintainers
+/tests/complexity_ratchet.txt @Health-Care-Affordability-Lab/maintainers
+/tests/test_complexity_ratchet.py @Health-Care-Affordability-Lab/maintainers
 /tests/test_arch_rules.py @Health-Care-Affordability-Lab/maintainers
