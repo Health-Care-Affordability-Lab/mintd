@@ -21,7 +21,6 @@ from mintd._pin_proof import Unlisted, unlisted_on_disk
 from mintd._fast_sync_ops import ensure_dir_manifest
 from mintd.check import check_project
 from tests._dvc_fixtures import REMOTE, stage_dvc_project
-from tests._harness.dvc import real_dvc  # noqa: F401  (fixture)
 from tests._harness.s3 import BUCKET
 from tests.test_pointer_cut_short import DVC_YAML, FOLDER_DVC, LOCK
 
@@ -42,7 +41,7 @@ def _pushed_folder(root: Path, extra=()) -> None:
     _folder(root, "data/final", [*PARTS, *extra])
 
 
-def test_the_folder_walk_matches_what_dvc_hashes(tmp_path: Path, real_dvc, s3_server) -> None:  # noqa: F811
+def test_the_folder_walk_matches_what_dvc_hashes(tmp_path: Path, real_dvc, s3_server) -> None:
     """dvc itself writes the list: a folder holding dot-files, a `.gitignore`
     and subfolders, under a root `.dvcignore` and one in its parent folder
     (dvc refuses one inside the folder), pushed to a version-aware remote.

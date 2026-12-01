@@ -20,13 +20,12 @@ import yaml
 from mintd import cli
 from mintd.check import check_project
 from tests._dvc_fixtures import MINIMAL_METADATA
-from tests._harness.dvc import real_dvc  # noqa: F401  (fixture)
 from tests._harness.git import _git
 from tests._harness.s3 import BUCKET
 
 
 @pytest.fixture
-def producer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc, s3_server):  # noqa: F811
+def producer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc, s3_server):
     """A git repo with a dvc project on a version-aware remote at the server:
     `data/raw/` (two files) tracked by `data/raw.dvc`, and stage `build`
     (wdir `code`) writing `data/final/a.csv`; committed and pushed to a bare
@@ -72,7 +71,7 @@ def producer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc, s3_serve
     return proj
 
 
-def _remote(proj: Path, real_dvc, endpoint: str, prefix: str) -> None:  # noqa: F811
+def _remote(proj: Path, real_dvc, endpoint: str, prefix: str) -> None:
     real_dvc(["remote", "add", "-d", "-f", "storage", f"s3://{BUCKET}/{prefix}"], cwd=proj, check=True)
     real_dvc(["remote", "modify", "storage", "endpointurl", endpoint], cwd=proj, check=True)
     real_dvc(["remote", "modify", "storage", "version_aware", "true"], cwd=proj, check=True)
@@ -91,7 +90,7 @@ def _ids(proj: Path) -> dict[str, str]:
     return got
 
 
-def _imports_everything(tmp_path: Path, real_dvc, name: str) -> None:  # noqa: F811
+def _imports_everything(tmp_path: Path, real_dvc, name: str) -> None:
     """From an empty directory, `dvc import` of the pushed commit lands every
     file with its bytes: the check that catches a wrong S3 key, which a key
     bug shared by the repair and the gate would not."""
@@ -113,7 +112,7 @@ def _out(capsys) -> str:
     return " ".join(capsys.readouterr().err.split())
 
 
-def test_push_pins_verifies_commits_and_an_import_lands_everything(producer, s3_server, real_dvc, tmp_path, capsys):  # noqa: F811
+def test_push_pins_verifies_commits_and_an_import_lands_everything(producer, s3_server, real_dvc, tmp_path, capsys):
     puts = s3_server.puts
     assert cli.main(["data", "push"]) == 0, _out(capsys)
     err = _out(capsys)
@@ -138,7 +137,7 @@ def _drop_ids(proj: Path) -> None:
         (proj / rel).write_text(yaml.safe_dump(doc, sort_keys=False))
 
 
-def test_a_rewrite_that_drops_the_ids_costs_no_upload(producer, s3_server, real_dvc, tmp_path, capsys):  # noqa: F811
+def test_a_rewrite_that_drops_the_ids_costs_no_upload(producer, s3_server, real_dvc, tmp_path, capsys):
     puts = s3_server.puts
     assert cli.main(["data", "push"]) == 0, _out(capsys)
     capsys.readouterr()
@@ -157,7 +156,7 @@ def test_a_rewrite_that_drops_the_ids_costs_no_upload(producer, s3_server, real_
     _imports_everything(tmp_path, real_dvc, "consumer")
 
 
-def test_a_folder_stage_dvc_commit_f_rewrote_costs_no_upload(producer, s3_server, real_dvc, tmp_path, capsys):  # noqa: F811
+def test_a_folder_stage_dvc_commit_f_rewrote_costs_no_upload(producer, s3_server, real_dvc, tmp_path, capsys):
     """`dvc commit -f` (and `dvc repro` of an unchanged output) writes a folder
     out back as `md5: <tree>.dir`, with no files list and no IDs. mintd
     re-attaches every file from S3 as the files list DVC writes after a push,
@@ -198,7 +197,7 @@ def test_a_folder_stage_dvc_commit_f_rewrote_costs_no_upload(producer, s3_server
 
 
 def test_a_moved_remote_is_reuploaded_despite_a_stale_dvc_site_cache(
-    producer, s3_server, real_dvc, tmp_path, capsys,  # noqa: F811
+    producer, s3_server, real_dvc, tmp_path, capsys,
 ) -> None:
     """The cms-pdc case. The files are pinned at prefix A, then the remote
     moves to B. A raw `dvc push` keeps the IDs that point at A, can't list
@@ -227,7 +226,7 @@ def test_a_moved_remote_is_reuploaded_despite_a_stale_dvc_site_cache(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the scope census is platform-independent")
-def test_push_false_and_cache_false_outs_are_outside_what_push_checks(producer, s3_server, real_dvc, capsys):  # noqa: F811
+def test_push_false_and_cache_false_outs_are_outside_what_push_checks(producer, s3_server, real_dvc, capsys):
     """mintd's scope is DVC's own: what a real `dvc push` uploads."""
     puts = s3_server.puts
     write = "import pathlib; [pathlib.Path(n).write_text(n) for n in ('../data/keep.csv', '../data/tmp.csv')]"
@@ -245,7 +244,7 @@ def test_push_false_and_cache_false_outs_are_outside_what_push_checks(producer, 
     assert not any("keep.csv" in p or "tmp.csv" in p for p in puts)
 
 
-def test_a_file_sent_in_parts_is_proven_reattached_and_imported(producer, s3_server, real_dvc, tmp_path, capsys):  # noqa: F811
+def test_a_file_sent_in_parts_is_proven_reattached_and_imported(producer, s3_server, real_dvc, tmp_path, capsys):
     """A file of 100 MiB or more goes up in 50 MiB parts, so its ETag isn't its
     md5. mintd proves it by recomputing that ETag from the cache, both after
     the first push and when a rewrite loses the ID, which costs no upload."""
@@ -292,7 +291,7 @@ def test_a_file_sent_in_parts_is_proven_reattached_and_imported(producer, s3_ser
     (["data", "push"], "modified-forced"),
     (["--json", "data", "push"], "modified-forced"),
 ], ids=["plain-forced", "folder-target-forced", "plain-untracked", "plain-modified-forced", "json-modified-forced"])
-def test_a_pointer_gitignore_excludes_is_skipped_as_dvc_skips_it(producer, s3_server, real_dvc, capsys, argv, kind):  # noqa: F811
+def test_a_pointer_gitignore_excludes_is_skipped_as_dvc_skips_it(producer, s3_server, real_dvc, capsys, argv, kind):
     """A `.dvc` file in a folder `.gitignore` excludes is one DVC never reads:
     force-added, never pushed; untracked, with no data anywhere; or committed
     and then edited. Push names it as skipped, uploads and commits nothing for
@@ -354,7 +353,7 @@ def _cut_after_entry(pointer: Path, k: int) -> None:
     pointer.write_text(text[:starts[k]])
 
 
-def test_a_folder_pointer_cut_between_file_entries_commits_nothing_without_the_folder(producer, s3_server, real_dvc, capsys):  # noqa: F811
+def test_a_folder_pointer_cut_between_file_entries_commits_nothing_without_the_folder(producer, s3_server, real_dvc, capsys):
     """dvc writes no file count beside a folder's list, so a pointer cut at
     the end of a file entry is valid YAML and reads as a smaller folder.
     With the folder gone from disk there is nothing to compare it with
@@ -374,7 +373,7 @@ def test_a_folder_pointer_cut_between_file_entries_commits_nothing_without_the_f
     assert _git(["show", "HEAD:data/raw.dvc"], cwd=producer) == head
 
 
-def _sibling_holds_the_shorter_tree(producer: Path, real_dvc) -> None:  # noqa: F811
+def _sibling_holds_the_shorter_tree(producer: Path, real_dvc) -> None:
     (producer / "data" / "sample").mkdir()
     (producer / "data" / "sample" / "x.csv").write_text("x\n")
     real_dvc(["add", "-q", "data/sample"], cwd=producer, check=True)
@@ -382,7 +381,7 @@ def _sibling_holds_the_shorter_tree(producer: Path, real_dvc) -> None:  # noqa: 
     _git(["commit", "-q", "-m", "sample"], cwd=producer)
 
 
-def _an_earlier_add_saved_the_shorter_tree(producer: Path, real_dvc) -> None:  # noqa: F811
+def _an_earlier_add_saved_the_shorter_tree(producer: Path, real_dvc) -> None:
     y = producer / "data" / "raw" / "y.csv"
     y.rename(producer / "y.csv")
     real_dvc(["add", "-q", "data/raw"], cwd=producer, check=True)
@@ -390,7 +389,7 @@ def _an_earlier_add_saved_the_shorter_tree(producer: Path, real_dvc) -> None:  #
     real_dvc(["add", "-q", "data/raw"], cwd=producer, check=True)
 
 
-def _the_folder_grew(producer: Path, real_dvc) -> None:  # noqa: F811
+def _the_folder_grew(producer: Path, real_dvc) -> None:
     (producer / "data" / "raw" / "z.csv").write_text("z\n")
     real_dvc(["add", "-q", "data/raw"], cwd=producer, check=True)
     _git(["commit", "-q", "-am", "z"], cwd=producer)
@@ -399,7 +398,7 @@ def _the_folder_grew(producer: Path, real_dvc) -> None:  # noqa: F811
 @pytest.mark.parametrize("case", ["tree-never-saved", "sibling-folder", "uncommitted-add", "grew", "committed",
                                   "committed-targeted"])
 def test_a_folder_pointer_shorter_than_its_folder_stops_the_push_before_upload(
-    producer, s3_server, real_dvc, capsys, case: str,  # noqa: F811
+    producer, s3_server, real_dvc, capsys, case: str,
 ) -> None:
     """A version-aware folder pointer cut at the end of a file entry reads as
     a smaller folder, and so does one recorded before files were added. The
@@ -435,7 +434,7 @@ def test_a_folder_pointer_shorter_than_its_folder_stops_the_push_before_upload(
 
 
 def test_a_file_placed_in_a_dir_tracked_folder_is_flagged_by_check_and_push(
-    producer, s3_server, real_dvc, capsys,  # noqa: F811
+    producer, s3_server, real_dvc, capsys,
 ) -> None:
     """Real dvc: `dvc add` writes data/raw.dvc as a `.dir` list (the remote is
     version-aware, but nothing is pushed yet). A file placed in data/raw and
@@ -464,7 +463,7 @@ def test_a_file_placed_in_a_dir_tracked_folder_is_flagged_by_check_and_push(
 
 
 def test_a_clone_flags_a_file_placed_in_a_folder_pushed_while_empty(
-    producer, s3_server, real_dvc, tmp_path, capsys,  # noqa: F811
+    producer, s3_server, real_dvc, tmp_path, capsys,
 ) -> None:
     """A version-aware push leaves an empty folder's pointer an empty `.dir`
     (not a `files:` list), and a clone has no cache of its list. A file a
@@ -492,7 +491,7 @@ def test_a_clone_flags_a_file_placed_in_a_folder_pushed_while_empty(
 
 
 def test_a_files_list_and_a_dir_folder_flagged_together_get_the_cut_clause(
-    producer, s3_server, real_dvc, capsys,  # noqa: F811
+    producer, s3_server, real_dvc, capsys,
 ) -> None:
     """With one flagged folder's list a `files:` list (data/raw, after a
     version-aware push) and the other a `.dir` list, the combined hint keeps
@@ -512,7 +511,7 @@ def test_a_files_list_and_a_dir_folder_flagged_together_get_the_cut_clause(
 
 
 def test_two_dir_folders_with_placed_files_get_one_hint_without_a_cut(
-    producer, s3_server, real_dvc, capsys,  # noqa: F811
+    producer, s3_server, real_dvc, capsys,
 ) -> None:
     """With two `.dir` folders flagged, the push's combined hint doesn't say
     "if a pointer was cut": neither list can be.
@@ -529,7 +528,7 @@ def test_two_dir_folders_with_placed_files_get_one_hint_without_a_cut(
 
 
 def test_a_file_placed_in_a_folder_tracked_while_empty_stops_the_push(
-    producer, s3_server, real_dvc, capsys,  # noqa: F811
+    producer, s3_server, real_dvc, capsys,
 ) -> None:
     """`mintd init data` tracks data/raw while it's empty. A file placed there
     and not yet recorded went straight to `dvc push`, which uploaded the
@@ -554,7 +553,7 @@ def test_a_file_placed_in_a_folder_tracked_while_empty_stops_the_push(
     assert len(s3_server.puts) == puts
 
 
-def test_check_remote_finds_what_push_wrote_and_staged_refuses_dvc_commit_f(producer, s3_server, real_dvc, capsys):  # noqa: F811
+def test_check_remote_finds_what_push_wrote_and_staged_refuses_dvc_commit_f(producer, s3_server, real_dvc, capsys):
     """After a real push, `mintd check --remote` finds every pinned version,
     for `.dvc` and dvc.lock outs, and uploads nothing. Then `dvc commit -f`
     writes a stage's folder out back as a bare tree hash with no IDs:
@@ -592,7 +591,7 @@ def test_check_remote_finds_what_push_wrote_and_staged_refuses_dvc_commit_f(prod
 
 
 def test_a_nested_pipeline_folder_shorter_than_its_folder_stops_the_push(
-    producer, s3_server, real_dvc, capsys,  # noqa: F811
+    producer, s3_server, real_dvc, capsys,
 ) -> None:
     """A pipeline in `sub/` (its own dvc.yaml and dvc.lock, not a subrepo)
     writes a three-file folder. With its lock cut after the first entry and
