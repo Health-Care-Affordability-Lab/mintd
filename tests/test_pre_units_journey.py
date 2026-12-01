@@ -43,6 +43,8 @@ from tests._fakes.registry_git_ops import _FakeRegistryGitOps
 from mintd._dvc_invoke import dvc_cmd as _dvc_cmd
 from tests._harness.git import _git
 
+pytestmark = pytest.mark.journey
+
 FIXTURES = Path(__file__).parent / "fixtures"
 V1_REAL_WORLD = FIXTURES / "metadata_v1_real_world.json"
 V2_MINIMAL = FIXTURES / "metadata_v2_minimal.json"

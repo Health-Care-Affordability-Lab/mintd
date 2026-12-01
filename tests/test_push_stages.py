@@ -25,6 +25,8 @@ from mintd import cli
 from tests._harness.git import _git
 from tests._harness.s3 import BUCKET
 
+pytestmark = pytest.mark.journey
+
 
 def _cmd(path: str) -> str:
     """A stage command writing ``path``, as a YAML string."""

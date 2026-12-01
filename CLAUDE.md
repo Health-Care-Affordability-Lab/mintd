@@ -11,6 +11,8 @@
 - When a PR changes `tests/stories/`, `tests/_harness/`, `tests/conftest.py`,
   `pyproject.toml` or `uv.lock`, run `uv run pytest tests/stories -rxX` locally, from
   a clean commit, and put its summary line in the PR's Reviewer notes.
+- For a fast loop while working, `uv run pytest -q -n auto -m 'not journey'` skips the slow
+  end-to-end files; run the full test line before calling a change done.
 
 ## Grounding
 

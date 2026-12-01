@@ -23,6 +23,8 @@ from tests._dvc_fixtures import MINIMAL_METADATA
 from tests._harness.git import _git
 from tests._harness.s3 import BUCKET
 
+pytestmark = pytest.mark.journey
+
 
 @pytest.fixture
 def producer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc, s3_server):
