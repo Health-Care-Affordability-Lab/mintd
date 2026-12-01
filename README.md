@@ -496,11 +496,15 @@ key, and arrays are always present, possibly empty, never null.
 ## Development
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-pytest
+uv sync --locked --extra dev
+uv run ruff check src tests scripts
+uv run ruff check src --ignore-noqa --select TID251,TID253
+uv run mypy src/mintd
+uv run pytest -q -n auto
 ```
+
+These are CI's commands, in its order (`.github/workflows/test.yml`); `--locked` stops
+when `uv.lock` is out of date with `pyproject.toml`.
 
 Conventions:
 
