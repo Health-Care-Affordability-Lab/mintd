@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Protocol
 from ._git_invoke import git_env
 from ._dvc_invoke import dvc_cmd, dvc_env
+from ._dvc_ops import DvcNotInstalled
 from .errors import MintdError
 
 
@@ -20,13 +21,6 @@ class InitOpError(MintdError):
 
 class GitNotInstalled(InitOpError):
     """`git` binary not on PATH."""
-
-
-class DvcNotInstalled(InitOpError):
-    """`dvc` binary not on PATH."""
-
-    hint = "install DVC: pip install 'dvc[s3]'"
-    exit_code = 2
 
 
 class InitNonInteractive(InitOpError):
