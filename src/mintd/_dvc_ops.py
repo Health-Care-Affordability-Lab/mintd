@@ -30,9 +30,9 @@ class DvcOpError(MintdError):
     actionable recovery command; ``None`` on every subclass except the ones
     that populate it (currently ``DvcNotInstalled``, ``DvcPushError``,
     ``DvcRepoPathError``, ``DvcStorageKeyError``, ``DvcImportPathNotFound``,
-    ``DvcImportRepoUnreachable``, ``DvcImportStorageMissing`` and enclave's
-    ``EnclavePullError``). Where it is ``None``, a verb's ``_hint(...)``
-    supplies one.
+    ``DvcImportRepoUnreachable``, ``DvcImportRevRefused``,
+    ``DvcImportStorageMissing`` and enclave's ``EnclavePullError``). Where it
+    is ``None``, a verb's ``_hint(...)`` supplies one.
 
     ``wrote_nothing`` is True on the errors dvc raises before it writes
     anything at the destination, so a failed import knows that what it finds
@@ -174,6 +174,17 @@ class DvcImportRepoUnreachable(DvcOpError):
 
     def __init__(self, message: str, repo_url: str) -> None:
         super().__init__(message, hint=unreachable_repo_hint(repo_url))
+
+
+class DvcImportRevRefused(DvcOpError):
+    """`dvc import` wasn't run: its rev isn't a plain rev. dvc's ``--rev``
+    takes an optional value, so a rev starting with ``-`` would be read as a
+    dvc flag of its own (``--config=<file>``, ``--no-exec``), and producer
+    HEAD imported. The rev is the user's ``--rev`` or an enclave manifest's
+    pin; ``EnclavePullError`` names the manifest."""
+
+    wrote_nothing = True
+    hint = "pass a commit SHA, a tag or a branch:\nmintd data import <name> --rev <rev>"
 
 
 class DvcImportStorageMissing(DvcOpError):
@@ -584,8 +595,11 @@ class SubprocessDvcOps:
         force: bool = False,
         extra_args: list[str] | None = None,
     ) -> Path:
+        from ._producer_git_ops import NOT_A_PLAIN_REV, is_plain_rev
         from ._registry_git_ops import without_credentials
 
+        if rev is not None and not is_plain_rev(rev):
+            raise DvcImportRevRefused(f"dvc import not run: {rev!r} isn't a plain rev: {NOT_A_PLAIN_REV}")
         # dvc gets the catalog's URL rebuilt from its parts: GitHub's as https,
         # none with credentials. dvc writes it into the pointer, which gets
         # committed, and dvc's own clone reads a different git config than git
@@ -598,7 +612,7 @@ class SubprocessDvcOps:
         # the original `dest`, so this is invisible to callers.
         cmd: list[str] = [*dvc_cmd(), "import", source, path, "-o", str(dest.absolute())]
         if rev:
-            cmd.extend(["--rev", rev])
+            cmd.append(f"--rev={rev}")  # one word: `--rev` takes an optional value
         if force:
             cmd.append("--force")
         if extra_args:
@@ -673,7 +687,7 @@ class SubprocessDvcOps:
     ) -> DvcPushResult:
         cmd = [*dvc_cmd(), "push"]
         if remote:
-            cmd.extend(["--remote", remote])
+            cmd.append(f"--remote={remote}")  # one word, so a name starting with `-` stays a name
         if jobs:
             cmd.extend(["--jobs", str(jobs)])
         if targets:
@@ -706,7 +720,7 @@ class SubprocessDvcOps:
         _require_github_access(_import_urls(cwd, None), "dvc pull", pull=True)
         cmd = [*dvc_cmd(), "pull"]
         if remote:
-            cmd.extend(["--remote", remote])
+            cmd.append(f"--remote={remote}")  # one word, so a name starting with `-` stays a name
         if jobs:
             cmd.extend(["--jobs", str(jobs)])
         if extra_args:

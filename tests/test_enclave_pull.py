@@ -1180,3 +1180,33 @@ def test_plain_pull_prunes_superseded_rows_with_nothing_to_fetch(tmp_path):
     assert dvc.calls == []  # the fast-skip still skips; only the row goes
     rows = [(d.output, d.contract_pin) for d in EnclaveManifest.load(m_path).downloaded]
     assert rows == [("out", "pin2new")], f"superseded row survived a skip-only pull: {rows}"
+
+
+@pytest.mark.parametrize("pin", ["--config=evil.cfg", "--no-exec", "-h", ""])
+def test_a_source_path_rows_pin_dvc_would_read_as_a_flag_never_reaches_dvc(tmp_path, monkeypatch, pin):
+    """A row with `source_path` skips the producer seam, so its pin, as the
+    manifest holds it, reaches `dvc import --rev`. That takes an optional
+    value, so a pin starting with `-` was read as a flag of dvc's own, at
+    producer HEAD, and recorded as the row's pin; an empty one imported HEAD.
+    Mutation: drop the check in `SubprocessDvcOps.import_` -> dvc import runs, red."""
+    from types import SimpleNamespace
+
+    from mintd import _dvc_ops
+    from mintd._config import Timeouts
+    from mintd.enclave import EnclavePullError
+
+    ran = []
+    monkeypatch.setattr(_dvc_ops, "run_streaming", lambda argv, **_: ran.append(argv) or SimpleNamespace(
+        returncode=0, stdout_lines=[], stderr_lines=[]))
+    m_path = tmp_path / "enclave_manifest.yaml"
+    EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="repo-b", registry_entry="e", pin=pin, source_path="out"),
+    ]).save(m_path)
+
+    with pytest.raises(EnclavePullError) as raised:
+        enclave_pull(_Client(), _dvc_ops.SubprocessDvcOps(timeouts=Timeouts()), manifest_path=m_path)
+
+    assert isinstance(raised.value.cause, _dvc_ops.DvcImportRevRefused)
+    assert raised.value.hint == ("set the pin for this row: mintd enclave add repo-b --pin=<commit>\n"
+                                 "or edit approved_products[].pin in the manifest")
+    assert [argv for argv in ran if "import" in argv] == []
