@@ -1090,7 +1090,6 @@ def check_staged(project_path: Path, git_ops: RegistryGitOps | None = None) -> l
     ) for pointer, paths in sorted(dropped.items()))]
 
 
-
 def _pins_to_compare(
     roots: dict[str, Path], dvc_files: list[str], changed: list[str], *, remote: str, cache_dir: Path,
     unchecked: Callable[..., list[CheckFinding]],
