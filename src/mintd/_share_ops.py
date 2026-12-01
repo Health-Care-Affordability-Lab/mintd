@@ -530,7 +530,7 @@ def _validate_filename(name: str) -> str:
     if not name:
         raise ShareError(
             "share ref must name a file",
-            hint="folder refs (trailing '/') arrive with `share get -r` in S5",
+            hint="share get takes one file: add the file's name after the '/'",
         )
     if name in (".", "..") or "\\" in name or _has_control_char(name):
         raise ShareError(
@@ -643,7 +643,7 @@ def share_put(
     if not local_path.is_file():
         raise ShareError(
             f"not a file: {local_path}",
-            hint="share put takes a single file (folder support arrives in S5)",
+            hint="share put takes one file: share each file in the folder",
         )
     bucket, endpoint = _require_storage(config)
     key = build_put_key(user, local_path.name, as_value)

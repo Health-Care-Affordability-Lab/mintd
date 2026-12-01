@@ -1,14 +1,11 @@
-"""Orchestration for the `mintd data ...` command family.
+"""The commands that bring in a data product the catalog lists: `import` (`import_product`) pins its outputs
+into the project with `dvc import`; `import --bump` (`bump_import`) moves an import's pin to the producer's
+HEAD; and `clone` (`clone_and_pull_product`) clones the producer's repo into a new folder and pulls its data
+with `data_ops.data_pull`. Each also runs as `mintd data <command>`. `enclave bump` (`enclave.py`) reuses the bump's
+finding filter, `_find_consumer_findings_for_target`, and its `BumpBlocked`, `ImportNotFound` and
+`PrimaryRemovedAtHead` errors.
 
-Slice 4: `import_product` — catalog lookup → path resolution → `dvc import`.
-Slice 5: lifts the `--rev` without `--path` restriction by resolving
-`data_products.primary` via `ProducerView.at(repo, rev)` (the producer's
-metadata.json at the pinned commit).
-`bump_import` — on a `drift` consumer finding from `check_project` (or a
-`schema_too_old` one whose producer HEAD reads), re-import
-the output path the import's `.dvc` records (`data_products.primary` only when
-it records none) at the producer's HEAD SHA via `ProducerView.at_head`, and
-overwrite that `.dvc` file with the new pin.
+The project's own data (`data pull`, `data push`, `data add`, `data verify`, `data remove`) is in `data_ops.py`.
 """
 
 from __future__ import annotations

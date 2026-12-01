@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from ._dvc_state import load12 as _load12
+from ._dvc_state import load12
 from ._dvc_state import (
     EMPTY_DIR_MD5,
     DvcFileEntry,
@@ -532,10 +532,6 @@ def _yaml12(rt: bool) -> Any:
 
 def load_rt(text: str) -> Any:
     return _yaml12(True).load(text)
-
-
-def load12(text: str) -> Any:
-    return _load12(text)
 
 
 def _dump(doc: Any) -> str:

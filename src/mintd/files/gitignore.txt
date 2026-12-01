@@ -146,11 +146,8 @@ renv/python/
 !/transfers/received/**
 /incoming/
 
-# Results (let DVC handle these)
-/results/**
-!/results/**/
-!/results/**/.gitkeep
-!/results/**/*.dvc
+# Results: committed to git. Don't track them with DVC.
+/results/**/*.dvc
 
 # OS files
 .DS_Store
