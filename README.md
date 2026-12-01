@@ -39,10 +39,10 @@ irm https://github.com/Health-Care-Affordability-Lab/mintd/releases/latest/downl
 This installs the newest release with its own `dvc`. The scripts
 install `uv` 0.13.9 if it is missing, then mintd on its own Python, with
 `uv tool install --python 3.13 --with-executables-from dvc`. Run the same line
-again to update. For one particular release, put `releases/download/vX.Y.Z/`
-in place of `releases/latest/download/`. `mintd --version` shows it worked, and
-says when a newer release is out. [`RELEASING.md`](RELEASING.md) says what the
-install line checks.
+again to update (`uv tool upgrade mintd` doesn't apply). For one particular
+release, put `releases/download/vX.Y.Z/` in place of `releases/latest/download/`.
+`mintd --version` shows it worked, and says when a newer release is out.
+[`RELEASING.md`](RELEASING.md) says what the install line checks.
 
 ## First-time setup
 
@@ -86,8 +86,9 @@ cd data_my-cleaned-survey
 # Fill in metadata.json (below), put the source files in data/raw/, and build data/final/:
 dvc repro
 
-# Commit what the scaffold and dvc repro wrote, by path: `git add -A` would also
-# take any data file outside data/, which .gitignore doesn't cover.
+# Commit what dvc repro and the default Python scaffold wrote, by path (--lang r
+# or stata writes other files in place of requirements.txt). `git add -A` would
+# also take any data file outside data/, which .gitignore doesn't cover.
 git status
 git add .gitignore .dvcignore .dvc README.md requirements.txt metadata.json dvc.yaml dvc_vars.yaml dvc.lock code schemas
 git commit -m "Produce the cleaned survey"

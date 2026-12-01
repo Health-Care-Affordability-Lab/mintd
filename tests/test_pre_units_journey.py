@@ -1259,7 +1259,7 @@ def test_readme_produce_flow_commits_before_data_push(
     # last importable commit on the remote, not one whose data is not on S3.
     assert "\ngit push\n" not in readme, "README has a git push step before data push again"
     # Nothing to commit on this remote, so the waiting commit is named, not
-    # pushed, and the README says to `git push` then.
+    # pushed, and vocab.md says to `git push` then.
     assert cli.main(["data", "push", "--remote", "local"]) == 0
     out = " ".join(_drain(capsys).split())
     assert "already up to date" in out and "✓" not in out, out
