@@ -1198,3 +1198,64 @@ def test_clone_of_a_product_with_no_primary_holds_its_code_only(
     assert dvc.pull_calls == []
     assert result.pull_error_count == 0
     assert "has no primary, so the clone holds its code only (--all pulls everything)" in capsys.readouterr().err
+
+
+def test_clone_default_pulls_only_a_primary_inside_a_folder_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A primary that is one file of a folder out: the default pulls that file, not the folder.
+    Mutation: resolve a covered selection to its whole out -> red."""
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: d["data_products"].update(primary="data/final/a.csv"))
+    dvc = _FakeDvcOps()
+    git = _NoopCloneGitOps()
+    git.tracks = ("data/final",)
+
+    clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
+
+    assert dvc.pull_calls[0].targets == ["data/final/a.csv"]
+
+
+def test_clone_default_accepts_a_primary_git_keeps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A primary kept in git, which DVC tracks nothing at: the clone already holds it, so the default pulls
+    nothing and keeps the clone. Mutation: drop the kept-in-git check -> UnknownProductPath, the clone removed,
+    red. A primary neither in git nor DVC is still refused (test_clone_unresolvable_selector_..._clone)."""
+
+    class _KeepsPrimaryInGit(_NoopCloneGitOps):
+        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+            super().clone(url, dest, shallow=shallow, branch=branch)
+            (Path(dest) / "outputs").mkdir()
+            (Path(dest) / "outputs" / "main.parquet").write_bytes(b"kept in git")
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    dvc = _FakeDvcOps()
+    git = _KeepsPrimaryInGit()
+    git.tracks = ("data/raw",)
+
+    result = clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
+
+    assert dvc.pull_calls == []
+    assert result.pull_error_count == 0
+    assert (result.dest / "outputs" / "main.parquet").read_bytes() == b"kept in git"
+
+
+def test_clone_default_refuses_a_primary_that_is_not_a_string(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A v1 list primary at `--rev` is refused as import refuses it, and the clone is removed; it never reads
+    as "no primary". Mutation: treat a non-string primary as none -> exit 0 with the code only, red."""
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    dvc = _FakeDvcOps()
+    git = _MetadataWritingGitOps({"primary": ["data/final/"], "outputs": []})
+    git.tracks = ("data/final",)
+
+    with pytest.raises(UnknownProductPath, match="non-string data_products.primary"):
+        clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", rev="v1.0")
+
+    assert dvc.pull_calls == []
+    assert not (tmp_path / "data_demo-map").exists()

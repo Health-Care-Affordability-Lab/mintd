@@ -470,7 +470,7 @@ def _add_import_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=_brings_epilog(
             prefix, "import", _IMPORT_BRINGS, 42,
-            "To get the producer's whole project, code and data, use `{prefix}clone`.",
+            "To get the producer's code with its primary output, use `{prefix}clone`.",
         ),
     )
     p_import.add_argument(
@@ -2121,7 +2121,7 @@ def _handle_data_import(args: argparse.Namespace) -> int:
     _require_project(
         Path("."),
         or_above=True,
-        hint=f"mintd import adds a product to a project\nto get the whole product: mintd clone {args.name}\n"
+        hint=f"mintd import adds a product to a project\nto get its code and primary: mintd clone {args.name}\n"
              f"to start a project: mintd init",
     )
 

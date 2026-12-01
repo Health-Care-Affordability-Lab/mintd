@@ -161,7 +161,7 @@ Why: it unifies the two ways DVC records imports on the consumer side.
 
 ### Import namespace (`data/imports/<full_name>/<producer path>`)
 
-`mintd import` (or `mintd data import`) writes each output to `<dest_root>/<namespace>/<the producer's own output path>`, relative to the folder it runs in. `--dest-root` defaults to `data/imports`; the namespace is the producer's `project.full_name` (falling back to the catalog name) and must be a single plain folder name. The import writer and the bump reader share one definition. Import, `--bump` included, runs from any folder inside a project (a `.dvc/` there or above, found as dvc finds it, by `dvc_root`); outside one it stops before reading the catalog or running dvc, and points at `mintd clone` for the whole product or `mintd init` for a new project.
+`mintd import` (or `mintd data import`) writes each output to `<dest_root>/<namespace>/<the producer's own output path>`, relative to the folder it runs in. `--dest-root` defaults to `data/imports`; the namespace is the producer's `project.full_name` (falling back to the catalog name) and must be a single plain folder name. The import writer and the bump reader share one definition. Import, `--bump` included, runs from any folder inside a project (a `.dvc/` there or above, found as dvc finds it, by `dvc_root`); outside one it stops before reading the catalog or running dvc, and points at `mintd clone` for the product's code and primary, or `mintd init` for a new project.
 
 Why: without the namespace, two products that both publish `data/final/` would collide. Mirroring the full producer path, not just the basename, keeps `data/final/` and `archive/final/` apart under `--all`.
 
@@ -188,11 +188,11 @@ Why: `ProducerView` is the runtime object that *is* "producer at pin", with a ty
 
 How a consumer turns a product name into the paths to fetch. There are two:
 
-- `data._resolve_paths`, shared by `data import` and `data clone`, reads the **catalog entry**: `--path` (repeatable) → exactly those; else `data_products.primary`. Exception: `data import --rev R` with no `--path` takes the primary from `ProducerView.at(repo, R)`. Clone checks `--path` against the catalog at the default rev, or against the cloned `metadata.json` when `--rev` is given.
-- `--all`, on both verbs, means everything DVC tracks in the product, raw and intermediate data included, read from the **producer's tree**, not the catalog: `data import --all` lists the outs at the pin (`data._tracked_at`, a checkout of the producer's git), skipping a `dvc.lock` entry for a stage `dvc.yaml` no longer declares as pull does, and imports each; `data clone --all` pulls every out of the clone. A clone with no flags pulls the primary, read from the cloned `metadata.json`, or nothing but the code when there's none.
+- `data._resolve_paths`, shared by `data import` and `data clone`: `--path` (repeatable) → exactly those; else `data_products.primary`, refused when it isn't a string. Import reads the **catalog entry**, or with `--rev R` and no `--path` the primary from `ProducerView.at(repo, R)`. Clone's default reads the **cloned `metadata.json`** at the clone's rev (`data._primary_target`). Clone checks `--path` against the catalog at the default rev, or against the cloned `metadata.json` when `--rev` is given.
+- `--all`, on both verbs, means everything DVC tracks in the product, raw and intermediate data included, read from the **producer's tree**, not the catalog: `data import --all` lists the outs at the pin (`data._tracked_at`, a checkout of the producer's git), skipping a `dvc.lock` entry for a stage `dvc.yaml` no longer declares as pull does, and imports each; `data clone --all` pulls every out of the clone. A clone with no flags pulls the primary, or nothing but the code when there's none, or when git keeps the primary and the clone already holds it.
 - `enclave._resolve_outputs`, used by `enclave pull`, reads the **producer at the pin**: `source_path` → that path; `all` → every output at the pin; else the primary at the pin.
 
-Why one resolver for both data verbs: their selection semantics cannot drift.
+Why one resolver for both data verbs, `--path` and the primary alike: their selection semantics cannot drift.
 
 ### Drift (`mintd check --upgrades`)
 

@@ -597,8 +597,9 @@ def _resolve_paths(
     """Shared path resolver for `import_product` and `clone_and_pull_product`.
 
     ``path`` (a single string or a list of them) → exactly those; otherwise
-    fall back to `data_products.primary` (raising when none is set). One resolver for both verbs so their
-    selection semantics cannot drift. `--all` is not resolved here: it reads
+    fall back to `data_products.primary`, raising when none is set or it isn't a string. Clone's default calls it
+    on the cloned metadata.json, once it knows there is a primary. One resolver for both verbs so their selection
+    semantics cannot drift. `--all` is not resolved here: it reads
     the producer's tree (`_tracked_at`), not the catalog.
     """
     data_products = _section(entry, "data_products")
@@ -797,6 +798,22 @@ def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Pat
     return ProducerError.unreachable(repo_url, rev or "HEAD", detail)
 
 
+def _primary_target(dest: Path, fallback: dict[str, Any], *, name: str, reporter: "Reporter | None") -> list[str]:
+    """Clone's default selection: the primary of the cloned metadata.json at the clone's rev (the catalog when it
+    can't be read), through import's own `_resolve_paths`, so a primary that isn't a string is refused as import
+    refuses it. Nothing to pull when there is no primary (said once: the code only) or when git keeps it, as the
+    clone already holds a primary DVC tracks nothing at, above or beneath."""
+    entry = _cloned_metadata_entry(dest, fallback=fallback)
+    if not _section(entry, "data_products").get("primary"):
+        if reporter is not None:
+            reporter.info(f"{name} has no primary, so the clone holds its code only (--all pulls everything)")
+        return []
+    primary = normalize_target(_resolve_paths(entry, path=None, name=name)[0])
+    if (dest / primary).exists() and not outs_matching(dest, primary, default_remote_name(dest) or ""):
+        return []
+    return [primary]
+
+
 def clone_and_pull_product(
     client: CatalogClient,
     dvc_ops: DvcOps,
@@ -896,17 +913,8 @@ def clone_and_pull_product(
     except GitOpError as exc:
         raise _clone_failure(exc, repo_url=repo_url, rev=rev, dest=resolved_dest) from exc
 
-    if not (paths or all_outputs):
-        # The default: the git repo and the primary, read from the cloned
-        # metadata.json at the rev the clone is at (the catalog when it can't
-        # be read). A product with no primary clones as code only.
-        primary = _section(_cloned_metadata_entry(resolved_dest, fallback=dumped), "data_products").get("primary")
-        targets = [normalize_target(primary)] if isinstance(primary, str) and primary else []
-        if not targets and reporter is not None:
-            reporter.info(f"{name} has no primary, so the clone holds its code only (--all pulls everything)")
-
     unverified: list[str] = []
-    if targets is not None:
+    if not all_outputs:
         # Post-clone, the repo is the source of truth for what a selector
         # can pull. Any rejection removes what this call just created so
         # the corrected retry doesn't fail with ImportDestinationExists.
@@ -914,6 +922,9 @@ def clone_and_pull_product(
         # empty before the clone. data_pull stays OUTSIDE this try: a
         # DvcPullError must leave the (possibly partial) clone in place.
         try:
+            # `--path`'s targets, resolved before the clone; else the default:
+            # the git repo and the primary (`_primary_target`).
+            selection = targets or _primary_target(resolved_dest, dumped, name=name, reporter=reporter)
             if paths and rev is not None:
                 # Deferred half of the --path validation (see above): the
                 # registry catalog serves HEAD's outputs, which can drift
@@ -923,7 +934,7 @@ def clone_and_pull_product(
                 # expansion: it checks the DECLARED spelling.
                 _validate_requested_targets(
                     _cloned_metadata_entry(resolved_dest, fallback=dumped),
-                    requested=targets,
+                    requested=selection,
                     name=name,
                 )
             # The catalog declares paths; DVC tracks outs. A declared
@@ -931,7 +942,7 @@ def clone_and_pull_product(
             # resolve every selection against what the clone tracks
             # before dvc sees it.
             targets, unverified = _resolve_targets_in_clone(
-                resolved_dest, targets=targets, name=name,
+                resolved_dest, targets=selection, name=name,
             )
         except UnknownProductPath:
             if dest_created_here:

@@ -6017,3 +6017,13 @@ def test_clone_all_with_path_is_a_usage_error(patched_clients, group: list[str])
     with pytest.raises(SystemExit) as exc:
         cli.main([*group, "clone", "demo-map", "--all", "--path", "data/final/"])
     assert exc.value.code == 64
+
+
+@pytest.mark.parametrize("group", [[], ["data"]], ids=["mintd", "mintd-data"])
+def test_clone_primary_is_gone(patched_clients, group: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    """`--primary` was removed, since the default brings the primary. Mutation: put the flag back, even
+    hidden -> red."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main([*group, "clone", "demo-map", "--primary"])
+    assert exc.value.code == 64
+    assert "unrecognized arguments: --primary" in capsys.readouterr().err

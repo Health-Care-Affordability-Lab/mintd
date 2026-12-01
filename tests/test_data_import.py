@@ -1753,3 +1753,27 @@ def test_a_rev_dvc_would_read_as_a_flag_never_reaches_dvc(tmp_path: Path, monkey
     assert f"{rev!r} isn't a plain rev" in str(raised.value)
     assert (raised.value.hint or "").endswith("mintd data import <name> --rev <rev>")
     assert ran == []
+
+
+def test_import_all_lists_dvc_lock_outs_as_well_as_pointers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--all` lists the producer's tree: a `.dvc` pointer's out and a `dvc.lock` stage's out alike.
+    Mutation: drop the lock outs from the listing -> data/clean.csv missing, red."""
+    import mintd.data as data_mod
+
+    class _ProducerTree:
+        def checkout_at(self, repo_url: str, pin: str, dest: Path) -> None:
+            (dest / ".dvc").mkdir()
+            (dest / ".dvc" / "config").write_text('[core]\n    remote = origin\n[remote "origin"]\n    url = s3://b/p\n')
+            (dest / "data").mkdir()
+            (dest / "data" / "raw.csv.dvc").write_text(f"outs:\n- md5: {'a' * 32}\n  size: 1\n  path: raw.csv\n")
+            (dest / "dvc.yaml").write_text("stages:\n  clean:\n    cmd: x\n    outs:\n    - data/clean.csv\n")
+            (dest / "dvc.lock").write_text(
+                "schema: '2.0'\nstages:\n  clean:\n    cmd: x\n    outs:\n"
+                f"    - path: data/clean.csv\n      md5: {'b' * 32}\n      size: 1\n"
+            )
+
+    monkeypatch.setattr(data_mod, "GitArchiveFetcher", _ProducerTree)
+
+    assert data_mod._tracked_at("https://example.org/p", "HEAD", _FakeDvcOps(), None) == [
+        "data/clean.csv", "data/raw.csv",
+    ]
