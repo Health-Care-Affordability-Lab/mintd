@@ -22,7 +22,6 @@ import pytest
 import yaml
 
 from mintd import cli
-from tests._harness.dvc import real_dvc  # noqa: F401  (fixture)
 from tests._harness.git import _git
 from tests._harness.s3 import BUCKET
 
@@ -110,7 +109,7 @@ NEVER_RAN = ["dvc.yaml:other", "dvc.yaml:fan@r s", "dvc.yaml:mx@y", "dvc.yaml:tm
              "dvc.yaml:yes", "dvc.yaml:off", "sub/dvc.yaml:sother"]
 
 
-def _pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc, s3_server, *,  # noqa: F811
+def _pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc, s3_server, *,
               version_aware: bool, lock: str = "partial") -> Path:
     """A git repo with a dvc project at the S3 server: `data/raw.dvc` and
     `data/my file.csv.dvc`; the stages of ``DVC_YAML``; a nested pipeline
@@ -194,7 +193,7 @@ def _command(err: str, after: str, before: str | None) -> list[str]:
 
 @pytest.mark.parametrize("version_aware", [True, False], ids=["version-aware", "md5-layout"])
 def test_a_full_push_beside_stages_never_run_refuses_and_both_hint_commands_work(
-    tmp_path, monkeypatch, real_dvc, s3_server, capsys, version_aware: bool,  # noqa: F811
+    tmp_path, monkeypatch, real_dvc, s3_server, capsys, version_aware: bool,
 ) -> None:
     """`dvc repro` of some stages leaves the others with no lock entry,
     instances included, named as dvc names them: other, fan@r s, mx@y,
@@ -242,7 +241,7 @@ def test_a_full_push_beside_stages_never_run_refuses_and_both_hint_commands_work
     (["dvc.yaml:on"], False, "dvc.yaml:on"),
 ], ids=["instance-key", "bare-instance", "base", "the-instance-that-ran", "off-key", "bare-off", "on-that-ran"])
 def test_a_stage_that_never_ran_stops_a_push_naming_it(
-    tmp_path, monkeypatch, real_dvc, s3_server, capsys, targets: list[str], refused: bool, named: str,  # noqa: F811
+    tmp_path, monkeypatch, real_dvc, s3_server, capsys, targets: list[str], refused: bool, named: str,
 ) -> None:
     """`foreach: ${lst}` expands only in dvc's templating: tmpl@m ran,
     tmpl@n didn't. A push naming tmpl@n, or the stage tmpl, refuses before
@@ -265,7 +264,7 @@ def test_a_stage_that_never_ran_stops_a_push_naming_it(
 
 @pytest.mark.parametrize("version_aware", [True, False], ids=["version-aware", "md5-layout"])
 def test_a_pipeline_never_run_has_no_lock_and_stops_a_push_that_includes_it(
-    tmp_path, monkeypatch, real_dvc, s3_server, capsys, version_aware: bool,  # noqa: F811
+    tmp_path, monkeypatch, real_dvc, s3_server, capsys, version_aware: bool,
 ) -> None:
     """Nothing ran, so there is no dvc.lock at all. A full push, or one
     naming a stage of either pipeline, refuses before any upload, saying
@@ -295,7 +294,7 @@ def test_a_pipeline_never_run_has_no_lock_and_stops_a_push_that_includes_it(
 
 
 def test_a_pipeline_never_run_beside_one_that_ran_is_named_apart(
-    tmp_path, monkeypatch, real_dvc, s3_server, capsys,  # noqa: F811
+    tmp_path, monkeypatch, real_dvc, s3_server, capsys,
 ) -> None:
     """The root pipeline ran in part; sub's never did, so it has no
     dvc.lock. The refusal says sub's pipeline hasn't run yet, and that the
@@ -316,7 +315,7 @@ def test_a_pipeline_never_run_beside_one_that_ran_is_named_apart(
 
 @pytest.mark.parametrize("target", ["dvc.yaml:fan@p q", "fan@p q"])
 def test_an_empty_lock_refuses_a_push_naming_one_foreach_instance(
-    tmp_path, monkeypatch, real_dvc, s3_server, capsys, target: str,  # noqa: F811
+    tmp_path, monkeypatch, real_dvc, s3_server, capsys, target: str,
 ) -> None:
     """With the root lock `stages: {}`, naming one instance of a foreach
     stage includes a stage that never ran: refused before any upload, not
@@ -345,7 +344,7 @@ def test_an_empty_lock_refuses_a_push_naming_one_foreach_instance(
     ("sub", ["out.csv"]),
 ], ids=["nested-key-from-root", "nested-path-from-root", "key-from-sub", "path-from-sub"])
 def test_a_push_naming_a_nested_stage_goes_ahead_beside_stages_never_run(
-    tmp_path, monkeypatch, real_dvc, s3_server, capsys, cwd: str, targets: list[str],  # noqa: F811
+    tmp_path, monkeypatch, real_dvc, s3_server, capsys, cwd: str, targets: list[str],
 ) -> None:
     """A nested pipeline's stage, named by its key or by its out's path,
     from the root or from its own folder, resolves to that stage, so the
@@ -362,7 +361,7 @@ def test_a_push_naming_a_nested_stage_goes_ahead_beside_stages_never_run(
     assert any(p.endswith("/sub/out.csv") for p in s3_server.puts[puts:])
 
 
-def test_the_rest_names_only_stages_dvc_lists(tmp_path, monkeypatch, real_dvc, s3_server, capsys) -> None:  # noqa: F811
+def test_the_rest_names_only_stages_dvc_lists(tmp_path, monkeypatch, real_dvc, s3_server, capsys) -> None:
     """A lock entry whose stage dvc.yaml no longer declares isn't offered:
     dvc refuses `dvc.yaml:gone` ("Stage 'gone' not found").
 
@@ -380,7 +379,7 @@ def test_the_rest_names_only_stages_dvc_lists(tmp_path, monkeypatch, real_dvc, s
 @pytest.mark.parametrize("lock, dvc_says", [("broken", "Expected the node content"), ("int-key", "expected str")],
                          ids=["not-yaml", "a-stage-named-012"])
 def test_a_dvc_yaml_dvc_cannot_read_stops_the_push_with_dvcs_message_once(
-    tmp_path, monkeypatch, real_dvc, s3_server, capsys, lock: str, dvc_says: str,  # noqa: F811
+    tmp_path, monkeypatch, real_dvc, s3_server, capsys, lock: str, dvc_says: str,
 ) -> None:
     """dvc can't list sub/dvc.yaml's stages (not YAML, or a stage named
     `012`, which YAML 1.2 reads as a number and dvc rejects), so mintd can't
@@ -404,7 +403,7 @@ def test_a_dvc_yaml_dvc_cannot_read_stops_the_push_with_dvcs_message_once(
 
 
 def test_from_a_subfolder_both_hint_commands_run_where_mintd_did(
-    tmp_path, monkeypatch, real_dvc, s3_server, capsys,  # noqa: F811
+    tmp_path, monkeypatch, real_dvc, s3_server, capsys,
 ) -> None:
     """Run from sub/, the hints' commands are spelled from sub/ (`dvc repro
     dvc.yaml:sother`, `../dvc.yaml:build`), and each works there as
