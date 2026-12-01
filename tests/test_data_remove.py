@@ -16,7 +16,6 @@ import pytest
 from mintd import cli
 from mintd.data_ops import data_remove
 from tests._fakes.dvc_ops import _FakeDvcOps
-from tests._harness.dvc import real_dvc  # noqa: F401  (fixture)
 from tests._harness.git import _git
 
 SCAFFOLD_IGNORE = "/data/**\n!/data/**/\n!/data/**/.gitkeep\n!/data/**/*.dvc\n"  # mintd init's rule for data/
@@ -77,7 +76,7 @@ def test_an_out_named_as_posix_names_files_is_named(tmp_path: Path, out: str) ->
 
 
 @pytest.fixture
-def tracked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc):  # noqa: F811
+def tracked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc):
     """A git repo with dvc, data/final/x.csv tracked by data/final.dvc and
     committed; mintd's own dvc runs with the harness's dvc dirs."""
     for k in ("HOME", "USERPROFILE", "DVC_GLOBAL_CONFIG_DIR", "DVC_SYSTEM_CONFIG_DIR", "DVC_SITE_CACHE_DIR"):
@@ -136,7 +135,7 @@ def test_remove_under_the_scaffold_ignore_rule_names_what_stays_without_a_warnin
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc):  # noqa: F811
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc):
     """An empty project (git with the scaffold's data/ rule, or ``scm=False``
     for none) where mintd's dvc runs with the harness's dvc dirs."""
     for k in ("HOME", "USERPROFILE", "DVC_GLOBAL_CONFIG_DIR", "DVC_SYSTEM_CONFIG_DIR", "DVC_SITE_CACHE_DIR"):
@@ -158,7 +157,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_dvc):  # noqa: F8
     return make
 
 
-def _stage(proj: Path, real_dvc, outs: dict[str, str], *, commit: list[str] = ()) -> None:  # noqa: F811
+def _stage(proj: Path, real_dvc, outs: dict[str, str], *, commit: list[str] = ()) -> None:
     """Stage `make` writing ``outs`` (path -> text), run once; ``commit`` also
     adds those outs to git, as a `cache: false` metric is."""
     writes = "; ".join(f"p = pathlib.Path({path!r}); p.parent.mkdir(parents=True, exist_ok=True); "
@@ -171,7 +170,7 @@ def _stage(proj: Path, real_dvc, outs: dict[str, str], *, commit: list[str] = ()
 
 
 @pytest.mark.parametrize("name", ["make", "dvc.yaml:make"])
-def test_removing_a_stage_names_its_out_and_warns_when_git_now_sees_it(repo, real_dvc, capsys, name) -> None:  # noqa: F811
+def test_removing_a_stage_names_its_out_and_warns_when_git_now_sees_it(repo, real_dvc, capsys, name) -> None:
     """Real dvc: `mintd data remove <stage>` (or `dvc.yaml:<stage>`) drops the
     stage and its outs' .gitignore lines, and the outs stay. Outside data/,
     git sees them even under the scaffold's rule, so the same lines are said.
@@ -187,7 +186,7 @@ def test_removing_a_stage_names_its_out_and_warns_when_git_now_sees_it(repo, rea
     assert (proj / "build" / "out.txt").is_file()
 
 
-def test_an_out_git_already_tracks_draws_no_warning(repo, real_dvc, capsys) -> None:  # noqa: F811
+def test_an_out_git_already_tracks_draws_no_warning(repo, real_dvc, capsys) -> None:
     """A committed `cache: false` out (a metrics file) is tracked by git, not
     untracked: it stays on disk, and nothing is said about git.
 
@@ -202,7 +201,7 @@ def test_an_out_git_already_tracks_draws_no_warning(repo, real_dvc, capsys) -> N
     assert not [line for line in status if line.startswith("??") and "metrics.json" in line]
 
 
-def test_with_several_outs_only_those_git_sees_are_named(repo, real_dvc, capsys) -> None:  # noqa: F811
+def test_with_several_outs_only_those_git_sees_are_named(repo, real_dvc, capsys) -> None:
     """data/o/ stays ignored under the scaffold's rule, build/out.txt doesn't:
     the warning names only build/out.txt.
 
@@ -220,7 +219,7 @@ def test_with_several_outs_only_those_git_sees_are_named(repo, real_dvc, capsys)
     assert "add build/out.txt to .gitignore" in said and "data/o/ to .gitignore" not in said
 
 
-def test_outside_git_it_names_what_stays_and_warns_nothing(repo, real_dvc, capsys) -> None:  # noqa: F811
+def test_outside_git_it_names_what_stays_and_warns_nothing(repo, real_dvc, capsys) -> None:
     """A dvc project with no git: the remove still names what stayed, and the
     git check, which can't run, says nothing.
 

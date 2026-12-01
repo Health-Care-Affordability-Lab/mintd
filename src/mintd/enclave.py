@@ -72,14 +72,9 @@ __all__ = [
 class EnclavePullError(DvcOpError):
     """A single producer's `dvc import` failed during `enclave_pull`.
 
-    Subclasses DvcOpError so a generic DVC handler still catches it; carries
-    `.repo` as structured data so the hint names the failing producer
-    without parsing the message (slice-9 convention).
-
-    The pin/repo retry hint only makes sense when the producer's pin/repo is
-    actually the problem. For an un-DVC-initialized enclave (now auto-fixed
-    by lazy init, but possible if `dvc` itself is broken) it actively
-    misleads — point at DVC init instead."""
+    A DvcOpError, so a generic DVC handler still catches it; `.repo` lets the
+    hint name the producer without parsing the message. The hint follows the
+    cause: an enclave that isn't a DVC repo is pointed at DVC init, not the pin."""
 
     def __init__(self, repo: str, cause: Exception) -> None:
         super().__init__(f"failed to pull {repo!r}: {cause}")
@@ -127,10 +122,8 @@ class AlreadyApproved(MintdError):
 class AmbiguousSubscription(MintdError):
     """A repo-only selector named several subscriptions of one producer.
 
-    Since P5 a repo can hold more than one row, so `enclave remove <repo>` with
-    no selector stopped being unambiguous. Typed rather than a bare ValueError:
-    `pydantic.ValidationError` subclasses ValueError, so a blanket handler in
-    the CLI would swallow a malformed manifest under this exception's hint.
+    Its own type, not a ValueError: `pydantic.ValidationError` is a ValueError,
+    so a CLI handler for one would show a malformed manifest under this hint.
     """
 
     hint = "pass --source-path <path> or --primary to remove one, or --all to remove every subscription"
@@ -153,11 +146,9 @@ class NothingToPackage(MintdError):
 class NothingNewToPackage(NothingToPackage):
     """Every selected `downloaded[]` product has already crossed the gap.
 
-    A routine, expected outcome — not a failure. Subclasses `NothingToPackage`
-    so every pre-existing `except NothingToPackage` stays correct, while the CLI
-    can catch this first and exit 0 with a different message; the base class's
-    "run 'mintd enclave pull' first" hint is only right for a genuinely empty
-    selection."""
+    Expected, not a failure: the CLI catches it first and exits 0, since the
+    base class's "pull first" hint is wrong here. A subclass, so an
+    `except NothingToPackage` still catches it."""
 
 
 class InvalidTransferManifest(MintdError):
@@ -167,10 +158,8 @@ class InvalidTransferManifest(MintdError):
 class TransferManifestNotFound(InvalidTransferManifest):
     """No `_transfer_manifest.yaml` at the given path.
 
-    Split out because it has one overwhelmingly likely cause — the user pointed
-    `verify` at the `.tar.gz` instead of at the directory they extracted it into
-    — and one specific fix. The base class's "the archive is malformed" hint is
-    wrong for it and sends people back across the air gap for a good archive."""
+    Its own type for its own hint: almost always, `verify` was pointed at the
+    `.tar.gz` instead of the folder it was extracted into."""
 
     hint = (
         "point at the directory you extracted into, not the .tar.gz:\n"
@@ -182,11 +171,9 @@ class TransferManifestNotFound(InvalidTransferManifest):
 class WrongEnclave(InvalidTransferManifest):
     """The transfer was built for a different enclave than this repo.
 
-    Mirrors `land.py`'s wrong-repo guard so the two documented landing paths
-    agree. Two enclave repos on one server is the mistake it catches, and
-    landing product A into enclave B is not undone by re-running anything:
-    `transferred[]` is append-only, so the false row can only be removed by
-    hand-editing the manifest."""
+    The same refusal as `land.py`'s. A product landed in the wrong enclave
+    isn't undone by rerunning: `transferred[]` is append-only, so only a hand
+    edit removes the row."""
 
     hint = (
         "nothing was moved; run this from the enclave the transfer was "
@@ -197,9 +184,8 @@ class WrongEnclave(InvalidTransferManifest):
 class DestinationExists(InvalidTransferManifest):
     """`data/<repo>/<version_folder>` exists with no matching `transferred[]` row.
 
-    Almost always means the product was landed by hand (the documented
-    last-resort `tar` path writes no audit row), so verify's idempotence skip
-    — which keys on `transferred[]` — misses and the dest-collision guard fires."""
+    Almost always a product landed by hand: the README's `tar` fallback writes
+    no row, so verify doesn't skip it as already landed."""
 
     hint = (
         "that product is already in data/ but has no transferred[] row — it "
@@ -243,19 +229,14 @@ class ApprovedProduct(BaseModel):
     all: bool = False
 
 def subscription_label(ap: ApprovedProduct) -> str:
-    """How one subscription is named to a human.
+    """How one subscription is named to a human, wherever it is shown.
 
-    A subscription is a `(repo, source_path|all)` PAIR, not a repo — that is
-    what `enclave_add`'s guard keys on since P5. Lifted from the `enclave add`
-    echo line so `enclave list`, `check` and the pull status all say the same
-    thing; the two that paraphrased it used to render an `--all` row
-    identically to a primary one.
+    A subscription is a repo plus its source_path or `all`, as `enclave_add`'s
+    guard keys it, so `enclave add`, `enclave list`, `check` and the pull
+    status all name it through this.
     """
-    # `is not None`, not truthiness: `enclave_add`'s guard keys on the triple,
-    # so a row with source_path "" is a DIFFERENT subscription from a bare
-    # primary. Collapsing them here would render two distinct rows identically
-    # on every call site — including the `enclave list` screen that
-    # AlreadyApproved's hint sends the user to.
+    # `is not None`, not truthiness: a source_path of "" is a different
+    # subscription from a bare primary, and must not be shown as one.
     if ap.source_path is not None:
         return ap.source_path or "<empty source_path>"
     return "<all>" if ap.all else "<primary>"
@@ -300,20 +281,14 @@ class EnclaveManifest(BaseModel):
             if changed:
                 raise AppendOnlyViolation(path, changed)
         content = yaml.safe_dump(self.model_dump(mode="json"), sort_keys=False)
-        # enclave_pull flushes this manifest from its BaseException handler, so a
-        # crashed/interrupted write (e.g. a second Ctrl-C mid-write) must never
-        # leave a truncated file — transferred[] provenance is append-only and
-        # not re-derivable. See ``_atomic._atomic_write_text`` for the temp-name
-        # and fsync discipline; this was the third copy of that body.
+        # Atomic: enclave_pull saves from its BaseException handler, and a write
+        # cut short there must not truncate transferred[], which can't be rebuilt.
         _atomic_write_text(path, content)
 
     def apply_pin_bump(self, *, repo: str, new_pin: str) -> "EnclaveManifest":
-        # EVERY row of the repo, not just the first. One repo can hold several
-        # subscriptions since P5, and D1 keeps them all at one pin, so a
-        # first-match return would strand rows 2+ at the old pin (the spec's
-        # ['new', 'old']). The membership test stays explicit — the rebuild
-        # below cannot signal "no such repo" on its own, and
-        # tests/test_enclave.py:117 pins that contract.
+        # Every row of the repo moves, as a repo keeps one pin (enclave_add).
+        # The rebuild below can't tell a missing repo, hence the explicit check
+        # (test_apply_pin_bump_unknown_repo_raises_import_not_found).
         if not any(ap.repo == repo for ap in self.approved_products):
             raise ImportNotFound(f"{repo!r} not in approved_products[] in this manifest")
         return self.model_copy(update={"approved_products": [
@@ -345,39 +320,27 @@ def enclave_add(
     existing_pin: str | None = None
     if manifest_path.exists():
         manifest = EnclaveManifest.load(manifest_path)
-        # A subscription is a (repo, source_path, all) TRIPLE, not a repo.
-        # Keying on the repo alone let an enclave hold exactly one product per
-        # producer, which is the defect this unit exists to fix (issue33).
-        #
-        # ORDERING IS LOAD-BEARING: AlreadyApproved must raise inside this loop,
-        # i.e. BEFORE the D1 pin-conflict ValueError below.
-        # tests/test_enclave_add.py:128 and
-        # tests/test_cli.py::test_enclave_add_duplicate_exits_one both re-add
-        # the same primary with a DIFFERENT pin and assert AlreadyApproved;
-        # checking the pin first flips both to ValueError (routed through
-        # cli.py's generic handler, a different message) and reddens them.
+        # A subscription is a (repo, source_path, all) triple, not a repo, so one
+        # producer can supply several. AlreadyApproved is raised here, before the
+        # pin check below: the same subscription re-added at another pin is a
+        # duplicate, not a pin conflict (test_add_duplicate_raises_already_approved,
+        # test_enclave_add_duplicate_exits_one).
         for ap in manifest.approved_products:
             if ap.repo != name:
                 continue
             if ap.source_path == source_path and ap.all == all_:
                 raise AlreadyApproved(name, manifest_path, subscription_label(ap))
-            # Only a REAL pin is inheritable. A hand-edited manifest can carry
-            # `pin: ""` (check.py reports it as pin_missing), and inheriting it
-            # would silently mint a second unusable row instead of resolving
-            # HEAD. Unreachable before P5, when the repo-keyed guard refused
-            # every second add.
+            # Only a real pin is inherited: a hand-edited `pin: ""` (check's
+            # pin_missing) would make a second unusable row instead of resolving HEAD.
             if ap.pin.strip():
                 existing_pin = ap.pin
     else:
         manifest = EnclaveManifest(enclave_name=manifest_path.parent.name)
     if existing_pin is not None:
-        # D1 (user, 2026-08-21) — ONE PIN PER REPO. `check` keys its consumer
-        # findings on the repo alone and `enclave bump` takes a repo, not a row,
-        # so divergent per-row pins would need a row-addressable field_path AND
-        # a row-addressable bump. A second add INHERITS the recorded pin; an
-        # explicit --pin that disagrees is refused rather than silently split.
-        # Consequence, surfaced by the CLI at add time: if the recorded pin
-        # predates this path, the add succeeds and the PULL is what fails.
+        # One pin per repo: `check` keys its findings on the repo, and `enclave
+        # bump` takes a repo, not a row. A second add inherits the recorded pin,
+        # and a --pin that disagrees is refused. If the recorded pin predates the
+        # new path, the add succeeds and the pull fails; the CLI says so at add.
         if pin is not None and pin != existing_pin:
             raise ValueError(
                 f"{name!r} is already pinned at {existing_pin} in this manifest; "
@@ -413,27 +376,15 @@ def _validated_head_sha(
 ) -> str:
     """Resolve the producer's HEAD SHA and confirm its primary still exists.
 
-    Pure: resolves the repo URL, fetches the HEAD view via the injected
-    factory (or `ProducerView.at_head`), and maps a missing primary to
-    `PrimaryRemovedAtHead`. Returns the resolved SHA only — no manifest
-    mutation. Shared by the `--force` and drift paths so both keep the exact
-    same resolve→validate semantics.
-
-    Takes ALL of the repo's rows, not one: repo identity is row-independent
-    (`_resolve_approved_product_url` reads `ap.repo` only), but the primary
-    check is not — see the gate below.
+    Changes no manifest; `enclave_bump`'s `--force` and drift paths share it.
+    Takes all of the repo's rows: the URL needs one, the primary check all.
     """
     repo_url = _resolve_approved_product_url(client, rows[0])
     factory = producer_view_factory or ProducerView.at_head
     head_view, head_sha = factory(repo_url)
-    # ANY primary-output subscription of this repo forces the validation.
-    # Only primary subscriptions depend on data_products.primary;
-    # source_path/all subscriptions do not (mirrors enclave_add, which skips
-    # this check for them). Validating primary for those would wrongly block a
-    # repin to a producer that legitimately has no primary.
-    # Gating on `rows[0]` instead would be decided by ADD ORDER, and since
-    # apply_pin_bump now moves every row together an unvalidated bump would
-    # repin a primary subscription to a HEAD that has no primary — exit 0.
+    # Checked when any row subscribes to the primary, since the bump moves every
+    # row. Source-path and `all` rows need none (enclave_add doesn't check it for
+    # them), so a producer without a primary can still be bumped for those.
     if any(ap.source_path is None and not ap.all for ap in rows):
         try:
             head_view.primary_or_raise()
@@ -458,13 +409,9 @@ def enclave_bump(
     rows = [ap for ap in manifest.approved_products if ap.repo == name]
     if not rows:
         raise ImportNotFound(f"{name!r} not in approved_products[] in {manifest_path}")
-    # `--force` repins straight to the producer's validated HEAD, bypassing the
-    # check_project finding gate entirely (which returns None on `up_to_date`
-    # before HEAD is ever resolved). Placed AFTER the ImportNotFound guard so a
-    # missing repo still errors, and BEFORE the findings computation so the
-    # up_to_date early-return can't pre-empt a forced repin. Only the primary is
-    # validated at HEAD — the BumpBlocked-class gates (pin_missing, drift,
-    # schema/metadata) are deliberately skipped under force.
+    # `--force` repins to the producer's HEAD without check's findings, so none
+    # of BumpBlocked's gates apply; only the primary is validated. After the
+    # not-found check, and before the findings' up-to-date return.
     if force:
         head_sha = _validated_head_sha(client, rows, name, producer_view_factory)
         # `all(...)`, not `rows[0].pin ==`: a hand-edited manifest whose rows
@@ -487,13 +434,10 @@ def enclave_bump(
             consumer_walk_failure(findings)
             or f"no consumer finding for {name!r} (manifest={manifest_path})"
         )
-    # `check` emits one finding per ROW under a single repo-keyed field_path,
-    # and rows can disagree — one path drifted while another cannot be read.
-    # Reading only the first match made this WRITE verb depend on YAML row
-    # order — `bump` moved the pin or printed "up to date" purely by which row
-    # was added first. Precedence: any blocked row blocks the whole repo (D1 =
-    # one pin, so a partial bump is not a thing), else drift wins, else up to
-    # date. `kind is None` falls into the blocked arm, as it did before.
+    # `check` gives one finding per row under one repo-keyed field_path, and rows
+    # can disagree. Any blocked row blocks the repo (one pin per repo, so no
+    # partial bump), else drift wins, else it is up to date; never by row order.
+    # A `kind` of None counts as blocked.
     blocked = next(
         (f for f in repo_findings if f.kind not in ("drift", "up_to_date")), None
     )
@@ -520,10 +464,8 @@ def enclave_remove(
     # Selectors, mutually exclusive at the CLI:
     #   --source-path X  -> the row subscribed to X
     #   --primary        -> the bare-primary row (source_path None, all False)
-    #   --all            -> EVERY row of the repo (what bare `remove` did before
-    #                       a repo could hold more than one subscription)
-    # NOTE `--all` means something different on `enclave add`, where it is the
-    # all-outputs subscription. Flagged, not resolved.
+    #   --all            -> every row of the repo
+    # On `enclave add`, `--all` is instead the all-outputs subscription.
     manifest = EnclaveManifest.load(manifest_path)
     def _matches_approved(ap: ApprovedProduct) -> bool:
         if ap.repo != name:
@@ -538,38 +480,24 @@ def enclave_remove(
         raise ImportNotFound(f"{name!r} not in approved_products[] in {manifest_path}")
     matched = [ap for ap in repo_rows if _matches_approved(ap)]
     if not matched:
-        # Repo-level absence and SELECTOR-level absence are different failures,
-        # and reporting the first for the second is a lie the user can check:
-        # `enclave list` shows the repo right there. Reachable straight from
-        # AmbiguousSubscription's hint -- on a `[<path>, <all>]` repo the hint
-        # offers `--primary`, and no primary row exists.
+        # The repo is there; only the selector matched nothing. Reachable from
+        # AmbiguousSubscription's hint, which offers --primary to a repo without one.
         raise ImportNotFound(
             f"no subscription of {name!r} matches that selector in {manifest_path}; "
             "it has: " + ", ".join(subscription_label(ap) for ap in repo_rows)
         )
-    # D2 (user, 2026-08-21): bare `remove <repo>` was unambiguous only while a
-    # repo held one row. Refuse rather than wipe subscriptions the user did not
-    # name. Single-row repos behave exactly as before.
+    # Bare `remove <repo>` over several rows: refuse rather than remove
+    # subscriptions the user didn't name.
     if len(matched) > 1 and source_path is None and not primary and not all_:
         raise AmbiguousSubscription(
             name, manifest_path, [subscription_label(ap) for ap in matched]
         )
     new_approved = [ap for ap in manifest.approved_products if not _matches_approved(ap)]
-    # downloaded[] is the provenance record for what is on disk, and
-    # `enclave_package` selects straight off it — it never consults
-    # approved_products. So a row left behind for an unsubscribed product goes
-    # into the next transfer archive and crosses the air gap.
-    #
-    # WHEN IN DOUBT, DROP. A bare-primary row's resolved output is unknowable
-    # here without a producer fetch, so it may or may not be the output being
-    # unsubscribed, and the two errors are not symmetric:
-    #   drop a row a survivor still wanted -> the next `pull` re-imports it
-    #     (the fast-skip misses, `_already_downloaded` misses). Recoverable.
-    #   keep a row the user revoked        -> revoked bytes ship into an
-    #     enclave on a one-way transfer.   NOT recoverable.
-    # An earlier revision kept every row whenever a bare primary survived, on
-    # the reasoning that deleting provenance makes data un-packageable. That
-    # reads the asymmetry backwards: un-packageable costs a re-fetch.
+    # `enclave_package` ships downloaded[] rows and never reads approved_products,
+    # so a row kept for a removed subscription crosses the air gap. When in
+    # doubt, drop: a bare primary's output isn't known here without a producer
+    # fetch, and dropping a row a survivor still wanted costs a re-import on the
+    # next pull, while keeping a revoked one ships it out on a one-way transfer.
     surviving = [ap for ap in new_approved if ap.repo == name]
     claimed_by_survivor = {ap.source_path for ap in surviving if ap.source_path is not None}
     keeps_everything = any(ap.all for ap in surviving)
@@ -593,10 +521,8 @@ def enclave_remove(
     new_manifest.save(manifest_path)
     downloads_root = downloads_root or (manifest_path.parent / "downloads")
     repo_downloads = downloads_root / name
-    # Wipe downloads/<repo>/ only if no other manifest entry still references it.
-    # Guards: no remaining approved_products[] entry for this repo, AND no
-    # remaining downloaded[] entry for this repo. transferred[] entries point at
-    # data/<repo>/... (different root) so they don't gate this wipe.
+    # Wipe downloads/<repo>/ once no approved_products[] or downloaded[] row
+    # names the repo; transferred[] rows point under data/, so they don't count.
     if (
         repo_downloads.exists()
         and not any(ap.repo == name for ap in new_approved)
@@ -619,29 +545,19 @@ def enclave_pull(
 ) -> tuple[Path, list[DownloadedItem]]:
     """Fetch every approved product into the enclave beside `manifest_path`.
 
-    **The enclave is `manifest_path.parent`, and that is where dvc runs.** Both
-    `init` and `import_` are given it as `cwd`, so this works from any process
-    directory. It did not always: `import_` had no `cwd` to be given, so it ran
-    wherever the caller stood, and pulling from outside the enclave cached the
-    producer's restricted bytes into the enclosing repo at exit 0.
-
-    **`downloads_root` must therefore stay INSIDE `manifest_path.parent`.** dvc
-    refuses an output that falls outside the repo it is running in, so an
-    override pointing elsewhere now fails loudly where it used to "work" by
-    accident of the process cwd. Left as a constraint rather than a guard: no
-    production caller overrides it, and the failure is dvc's own and legible.
+    dvc runs in the enclave, `manifest_path.parent`, whatever the process's cwd:
+    run elsewhere, it would cache the producer's restricted bytes in the
+    enclosing repo. So `downloads_root` must stay inside the enclave. dvc itself
+    refuses an output outside it, and no caller overrides it.
     """
     manifest = EnclaveManifest.load(manifest_path)
     targets = [ap for ap in manifest.approved_products if repo is None or ap.repo == repo]
     if repo is not None and not targets:
         raise ImportNotFound(f"{repo!r} not in approved_products[] in {manifest_path}")
     downloads_root = downloads_root or (manifest_path.parent / "downloads")
-    # `dvc import` requires the enclave dir to be a DVC repo, but `init`
-    # deliberately skips DVC *storage* wiring for enclaves (Slice 30). A bare
-    # local `.dvc/` is orthogonal to that — `import` fetches from the source
-    # repo's remote, not the enclave's. Lazily create it (idempotent; the op
-    # also tolerates an existing repo) so a fresh enclave pulls with no manual
-    # `dvc init`. No storage remote is written, so the Slice-30 invariant holds.
+    # `dvc import` needs a DVC repo, and `init` makes none for an enclave, which
+    # has no storage of its own. A bare `.dvc/` is enough: `import` fetches from
+    # the producer's remote, and no remote is written here.
     if not (manifest_path.parent / ".dvc").exists():
         dvc_ops.init(cwd=manifest_path.parent)
     today_iso = (today or date.today()).isoformat()
@@ -653,29 +569,22 @@ def enclave_pull(
     written_this_run: set[tuple[str, str, str]] = set()
 
     def _save_downloaded() -> None:
-        # Persist downloaded[] progress. Safe to call repeatedly:
-        # EnclaveManifest.save's append-only guard (_diff_transferred) protects
-        # transferred[] ONLY, and enclave_pull never mutates transferred[] — so
-        # incremental saves of downloaded[] can never raise AppendOnlyViolation.
-        # Reads new_downloaded at call time, so it sees both the force-replace
-        # and the stale-pin prune rebinds below (enclosing-scope late binding);
-        # a coder promoting this to a module helper must pass new_downloaded in.
+        # Saves downloaded[] so far. Safe to repeat: pull never changes
+        # transferred[], the only part save guards. Reads new_downloaded at call
+        # time, so it sees the rebinds below; moved to module level, it must take
+        # new_downloaded as an argument.
         manifest.model_copy(update={"downloaded": new_downloaded}).save(manifest_path)
 
     for i, ap in enumerate(targets, 1):
-        # Per-subscription feedback (slice 38a). Fired BEFORE the idempotence
-        # skip so the (i/N) count reflects every subscription, not just the
-        # ones that needed fetching. N counts SUBSCRIPTIONS, not producers —
-        # one repo can contribute several rows since P5, so the label is what
-        # tells two of its lines apart.
+        # Before the skip below, so (i/N) counts every subscription, not just
+        # those fetched; the label tells one repo's subscriptions apart.
         if reporter is not None:
             reporter.update_status(
                 f"Fetching {ap.repo} [{subscription_label(ap)}]... ({i}/{len(targets)})"
             )
-        # Idempotence: skip resolving if all outputs are already present.
-        # A skip mutates nothing, so it stays outside the try/save below.
-        # `manifest.approved_products`, not `targets` — targets has already been
-        # filtered by the optional `repo` argument, which would hide siblings.
+        # Skip when every output is already downloaded; a skip changes nothing,
+        # so it sits outside the try below. All approved rows, not `targets`,
+        # which `repo` may have filtered, hiding a sibling.
         if not force and _all_already_downloaded(
             manifest.downloaded, ap, manifest.approved_products
         ):
@@ -688,35 +597,19 @@ def enclave_pull(
                 raise ValueError(f"catalog entry {ap.repo!r} has no repository.github_url")
             outputs = _resolve_outputs(ap, repo_url, factory)
             for output in outputs:
-                # `new_downloaded`, not the pre-run `manifest.downloaded`
-                # snapshot: two rows of one repo can resolve to overlapping
-                # outputs (e.g. `--source-path x` alongside `--all`, which
-                # became CLI-reachable when the add guard widened), and against
-                # the snapshot the second row re-imports x and appends a
-                # duplicate downloaded[] row to a custody manifest.
-                # Two guards, deliberately different:
-                #   `not force` + manifest.downloaded -> idempotence across RUNS,
-                #     which --force exists to override.
-                #   written_this_run                  -> two rows of ONE repo
-                #     resolving to the same output (e.g. `--source-path x`
-                #     alongside `--all`, newly reachable since the add guard
-                #     widened). Importing it twice in a single pull is never
-                #     what --force asked for, and it appends a duplicate
-                #     provenance row to a custody manifest.
+                # Two rows of one repo can resolve to the same output
+                # (`--source-path x` beside `--all`). written_this_run stops one
+                # pull importing it twice, even under --force; the check on
+                # new_downloaded skips what is already recorded, unless --force.
                 if (ap.repo, output, ap.pin) in written_this_run:
                     continue
                 if not force and _already_downloaded(new_downloaded, ap.repo, output, ap.pin):
                     continue
                 staging_dir = downloads_root / ap.repo / "_staging"
-                # Defensive: clear stale _staging from a prior interrupted run.
-                # Without this, dvc_ops.import_ would refuse to overwrite the
-                # existing dest, breaking future pulls until manual cleanup.
+                # A _staging left by an interrupted run: import_ won't overwrite it.
                 if staging_dir.exists():
                     shutil.rmtree(staging_dir, ignore_errors=True)
-                # `dvc import` writes its stage pointer into staging_dir and
-                # requires that working dir to already exist (it won't auto-create
-                # it) — else it fails with "stage working dir ... does not exist".
-                # Mirror the consumer-import path (data.import_product).
+                # `dvc import` won't create the folder its pointer goes in.
                 staging_dir.mkdir(parents=True, exist_ok=True)
                 dest = staging_dir / Path(output.rstrip("/")).name
                 try:
@@ -736,10 +629,8 @@ def enclave_pull(
                     shutil.rmtree(target_dir)
                 target_dir.mkdir(parents=True, exist_ok=True)
                 created_target_dirs.add(target_dir)
-                # Defensive: clear any stale destination from a previous interrupted
-                # run. Without this, shutil.move would nest dest inside the existing
-                # target (e.g., target/dest/dest) when the prior run died after the
-                # move but before manifest.save.
+                # Left by a run that died after the move but before the save:
+                # the move would nest inside it.
                 final_dest = target_dir / dest.name
                 if final_dest.exists():
                     if final_dest.is_dir():
@@ -749,16 +640,9 @@ def enclave_pull(
                 shutil.move(str(dest), str(final_dest))
                 if staging_dir.exists():
                     shutil.rmtree(staging_dir, ignore_errors=True)
-                # Force replaces the existing (repo, output, pin) row. Prune it
-                # ONLY now — after the import succeeded — and append the new row
-                # in the same step, so prune+append are atomic. Pruning earlier
-                # would let the failure flush below persist a manifest missing
-                # the row of a product whose re-import failed, silently dropping
-                # its provenance record while its old data lingers on disk.
-                # Rows at OTHER contract_pins (superseded by `enclave bump`)
-                # are owned by the per-repo prune after this loop — which also
-                # reaches rows whose output was renamed or dropped across the
-                # bump, something a per-output key here never could.
+                # --force replaces the (repo, output, pin) row only now, after the
+                # import succeeded, so a failed re-import keeps its row. Rows at
+                # other pins go in the prune after the loop.
                 if force:
                     new_downloaded = [
                         d for d in new_downloaded
@@ -771,72 +655,30 @@ def enclave_pull(
                     artifact_pin=artifact_pin,
                     fetch_strategy="dvc-import",
                     downloaded_at=datetime.now(),
-                    # `.as_posix()`, not `str()`: this string is written into
-                    # the manifest, and the manifest is the artifact that
-                    # CROSSES MACHINES. `str()` yields OS-native separators, so
-                    # a manifest written on Windows records
-                    # `downloads\acme\...`, whose `Path(...).name` on a Linux
-                    # reader is the WHOLE string — and _row_download_dir, which
-                    # both the D7 stat and `enclave_package` locate rows
-                    # through, then resolves every row to a dir that cannot
-                    # exist. Forward slashes read correctly on both.
-                    # Absolute-vs-relative is NOT normalized: only the last
-                    # segment is read back (_row_download_dir), so the prefix
-                    # is a record of where this pull wrote, nothing more.
+                    # `.as_posix()`: the manifest crosses machines, and on Linux
+                    # a Windows `downloads\acme\...` is one name, so
+                    # _row_download_dir, which reads back only the last segment,
+                    # would find no folder.
                     local_path=target_dir.as_posix(),
                 )
                 new_downloaded.append(item)
                 written.append(item)
                 written_this_run.add((ap.repo, output, ap.pin))
         except BaseException:
-            # A producer raised (bad pin, missing repo_url ValueError, missing
-            # primary via _resolve_outputs, catalog/network, dvc import ->
-            # EnclavePullError) or the run was interrupted. Flush the manifest
-            # reflecting every product completed so far — plus any outputs of THIS
-            # product already fetched and moved — before propagating, so a partial
-            # run's on-disk data is recorded and the next run skips it. Fail-loud
-            # is preserved: we always re-raise UNCHANGED, so EnclavePullError's
-            # hint still fires and exit codes are unchanged.
-            # BaseException (not Exception) so a KeyboardInterrupt/SystemExit
-            # mid-pull also flushes; the bare `raise` guarantees it is never
-            # swallowed.
+            # A producer failed or the run was interrupted (BaseException, so
+            # Ctrl-C too): record what is on disk, this product's finished
+            # outputs included, so the next run skips it, then re-raise unchanged.
             _save_downloaded()
             raise
-        # A fully-fetched product is persisted NOW so a later producer's failure
-        # or an interrupt can't discard it (the primary Defect-1 fix:
-        # SAVE-PER-PRODUCT). Covers every mutation path above, including the
-        # force-replace branch that rebinds new_downloaded.
+        # Saved per product, so a later failure or an interrupt can't lose it.
         _save_downloaded()
-    # A row at a contract_pin no longer approved for this repo is a superseded
-    # transfer record left behind by `enclave bump`: apply_pin_bump rewrites
-    # approved_products[].pin only, and D1 keeps a repo at exactly one approved
-    # pin. Such rows ARE consumed: `enclave_package` selects every downloaded[]
-    # row of the repo and dedups on (repo, artifact_pin), so a superseded row
-    # whose bytes differ from the new pin's is a second key and the bundle
-    # ships BOTH the old and the new bytes. It also made the D7 missing report
-    # PERMANENT on a fresh clone: never re-fetchable (targets carry only
-    # current pins) and, when the output was RENAMED or DROPPED across the
-    # bump, not reachable by the per-output replace either, so the report's own
-    # `--force` hint could never clear it and `enclave package` still died on
-    # the missing dir.
-    #
-    # Pruned on EVERY pull, not just `--force`: the two paths otherwise ship
-    # different bytes out of the enclave from the same manifest, and the
-    # smaller export is the right one. Only the row goes; the old folder may
-    # linger under downloads/, which nothing treats as an error (`package`
-    # walks downloaded[], `verify` and `land.py` work on the transfer manifest
-    # and data_root) — the same end state `--force` already reached.
-    #
-    # AFTER the loop, never inside it: an exception re-raises from the except
-    # above, so reaching this line at all means every in-scope subscription
-    # succeeded or was skipped as already-present. That is the
-    # never-prune-on-a-failed-replacement rule (a failing sibling used to lose
-    # its custody row to a successful sibling's prune while its old data
-    # lingered on disk), and it is also why a repo whose subscriptions all
-    # fast-skip still gets pruned — the pre-existing manifests that carry a
-    # superseded row ALONGSIDE a current one are exactly the ones a plain pull
-    # skips end to end. Scoped to `targets`, so a `--repo` pull never judges a
-    # bystander repo's rows.
+    # A row at a contract_pin no longer approved for its repo was left behind by
+    # `enclave bump`: apply_pin_bump rewrites approved_products[].pin only, and a
+    # repo keeps exactly one approved pin. `enclave_package` would ship it beside
+    # the new pin's bytes, and the missing-downloads report could never clear it.
+    # Dropped on every pull, not just --force; only the row goes, and the old
+    # folder may stay in downloads/. After the loop, so only once every in-scope
+    # subscription succeeded or was skipped, and only for `targets`' repos.
     in_scope = {ap.repo for ap in targets}
     # Membership, not "!= ap.pin": a repo holding several subscriptions may
     # hold several approved pins, and any one of them keeps a row.
@@ -851,15 +693,10 @@ def enclave_pull(
     if kept != new_downloaded:
         new_downloaded = kept
         _save_downloaded()
-    # Stat each in-scope downloaded[] row and report
-    # the missing ones BY NAME; never fetch them unasked. A fresh clone tracks
-    # the manifest but not downloads/, so every row above skips off the
-    # manifest alone and the pull used to end in a bare "nothing to pull"
-    # while `enclave package` then died on the first missing dir. Reporting is
-    # the WHOLE fix: the manifest records no prunes (rejected as a format
-    # change every existing enclave carries), so a missing path is
-    # indistinguishable from a deliberate prune-after-transfer, and fetching
-    # here would silently undo one. `--force` is the user-asked re-fetch.
+    # Name each in-scope row whose folder is missing (a fresh clone has no
+    # downloads/), but never fetch it unasked: the manifest records no prunes,
+    # so the folder may have been removed after transfer on purpose. `--force`
+    # is the asked-for re-fetch.
     if reporter is not None:
         # missing_downloads reloads from disk; that equals new_downloaded here
         # because every mutation path above ends in _save_downloaded().
@@ -881,18 +718,12 @@ def enclave_pull(
     return manifest_path, written
 
 def _row_download_dir(downloads_root: Path, d: DownloadedItem) -> Path:
-    """Where a downloaded[] row's bytes live under THIS enclave.
+    """Where a downloaded[] row's bytes live under this enclave.
 
-    The one formula behind both the D7 missing report and `enclave_package`,
-    so the two cannot disagree about a row. `local_path` is a RECORD of where
-    a past pull put the bytes, not an address to stat: it is absolute whenever
-    `--manifest` was (real manifests carry such rows), so a re-clone at a new
-    path leaves it pointing into the OLD clone. Statting it there found a dir
-    that exists and reported nothing missing, while `enclave_package` — which
-    has always rebuilt `downloads_root/<repo>/<version folder>` — died on
-    `downloaded[] entry references missing dir`: the exact wedge. Only the
-    LAST segment is load-bearing, and it is the version folder both sides key
-    on.
+    Shared by `missing_downloads` and `enclave_package`, so they agree on every
+    row. Only the version folder, `local_path`'s last segment, is read: the
+    path records where a past pull wrote, and is absolute when `--manifest`
+    was, so in a clone at a new path it points into the old one.
     """
     return downloads_root / d.repo / Path(d.local_path).name
 
@@ -903,17 +734,11 @@ def missing_downloads(
     repo: str | None = None,
     downloads_root: Path | None = None,
 ) -> list[DownloadedItem]:
-    """downloaded[] rows whose bytes are absent on disk (the D7 report).
+    """downloaded[] rows whose bytes are absent on disk.
 
-    One definition for both consumers: enclave_pull's warns AND the CLI's
-    `--json` lane — Reporter.warn is a no-op in json_mode, so the json result
-    carries this list instead of the warns.
-
-    Rows are located through `_row_download_dir`, the same formula
-    `enclave_package` uses — "pull says nothing is missing" and "package finds
-    the dir" are then the same question. `downloads_root` defaults the way
-    both of them default, and enclave_pull passes its own so an override stats
-    where that pull actually wrote.
+    Behind both enclave_pull's warnings and the CLI's `--json` result, which
+    carries this list since warnings are silent in JSON mode. Rows are found
+    through `_row_download_dir`, as `enclave_package` finds them.
     """
     manifest = EnclaveManifest.load(manifest_path)
     root = downloads_root or (manifest_path.parent / "downloads")
@@ -948,31 +773,17 @@ def _all_already_downloaded(
     ap: ApprovedProduct,
     approved: list[ApprovedProduct],
 ) -> bool:
-    # An `all` product's output set can GROW (the producer may add outputs
-    # later), so it must never be fast-skipped here — the inner
-    # _already_downloaded check governs per-output re-fetch instead.
+    # An `all` product can gain outputs, so it is never skipped here; the
+    # per-output check in the pull loop decides.
     if ap.all:
         return False
     if ap.source_path is not None:
-        # source_path IS the resolved output the write path records, so reuse the
-        # exact-output check the inner loop uses — both idempotence checks now
-        # agree on one key representation.
+        # source_path is the output the pull records: the loop's exact check.
         return _already_downloaded(downloaded, ap.repo, ap.source_path, ap.pin)
-    # Primary product: the resolved output path is unknowable without the catalog
-    # fetch + producer-view resolve this fast-path exists to AVOID, so it can
-    # only key on (repo, contract_pin). That key is exact ONLY while a repo holds
-    # one subscription. It used to, because enclave_add rejected duplicate repos
-    # — and this comment cited that guard as its correctness proof. P5 deleted
-    # the guard, so a repo can now hold several rows, and a SIBLING row's
-    # downloaded[] entry satisfies (repo, pin) without the primary ever having
-    # been fetched: pull would exit 0 having fetched nothing.
-    #
-    # The check is on the row COUNT, not on the siblings' source_paths: an `all`
-    # sibling has source_path None and would contribute nothing to a set of
-    # sibling paths, leaving [--all row, primary row] silently skipping. A
-    # multi-row repo simply falls through to the resolve, where the per-output
-    # _already_downloaded check in the pull loop is exact. Costs one catalog
-    # fetch + one producer resolve per multi-row repo per pull.
+    # A primary's output isn't known without the fetch this skip avoids, so it
+    # keys on (repo, contract_pin), exact only for a repo with one row: else a
+    # sibling's row would match and the primary never be fetched. So a repo with
+    # several rows, of any kind, takes the full resolve.
     if sum(1 for other in approved if other.repo == ap.repo) > 1:
         return False
     return any(d.repo == ap.repo and d.contract_pin == ap.pin for d in downloaded)
@@ -1023,28 +834,14 @@ def enclave_package(
 ) -> tuple[Path, list[DownloadedItem]]:
     """Bundle outside-enclave `downloaded[]` into a `.tar.gz` transfer archive.
 
-    Exactly one of `output_archive` / `output_dir` must be provided. When
-    only `output_dir` is given, the archive filename is derived from the
-    computed `transfer_id` (`<output_dir>/<transfer_id>.tar.gz`), which
-    guarantees uniqueness across same-day runs.
+    Written to `output_archive`, or else to `<output_dir>/<transfer_id>.tar.gz`,
+    unique across same-day runs. Takes `name`'s rows if given
+    (`NothingToPackage` if none), skipping products whose `(repo, artifact_pin)`
+    is in `transferred[]` unless `resend` (`NothingNewToPackage` if nothing is
+    left). Each packaged product gets a `transferred[]` row, saved only after
+    `pack` succeeds. The archive carries its own README (`_render_bundle_readme`).
 
-    Filters `downloaded[]` to `name` if given; raises `NothingToPackage`
-    when the filtered set is empty. Appends one `TransferredItem` per
-    packaged entry to the outside-enclave manifest, saved through the
-    slice-8 append-only seam. If `archive_ops.pack` raises, the manifest
-    is never mutated (pack runs inside the `TemporaryDirectory`; save
-    runs only after it exits cleanly).
-
-    Bundles are **incremental**: products whose `(repo, artifact_pin)` is
-    already in `transferred[]` are skipped, and `NothingNewToPackage` is
-    raised if that leaves nothing. Pass `resend=True` to bundle them anyway
-    (for a bundle that was built but never arrived).
-
-    Every archive carries a generated `README.md` describing its own
-    contents and where to land them — see `_render_bundle_readme`.
-
-    Returns `(archive, skipped)` where `skipped` lists the `downloaded[]`
-    entries left out because they had already crossed the gap.
+    Returns `(archive, skipped)`, `skipped` being the rows already across the gap.
     """
     if output_archive is None and output_dir is None:
         raise ValueError("Either output_archive or output_dir must be provided")
@@ -1056,17 +853,10 @@ def enclave_package(
             f"no downloaded[] entries{' for ' + name if name else ''} in {manifest_path}"
         )
 
-    # Incremental selection. The key is (repo, artifact_pin) — "have these bytes
-    # already crossed?" — deliberately NOT the (repo, contract_pin, artifact_pin)
-    # triple that `enclave_verify` keys on. A metadata-only pin bump produces a
-    # new contract_pin over identical bytes; under the triple those bytes ship
-    # again and land inside the gap as a byte-identical duplicate, or collide
-    # with the existing dir and fail verify there — where the only fix is a
-    # physical round trip. Accepted cost: a metadata-only bump ships nothing, so
-    # the inside trail does not record the new producer commit.
-    #
-    # Also NOT local_path/version_folder: both embed the PULL date, so a re-pull
-    # on a later day would silently miss and re-ship gigabytes.
+    # Keyed on the bytes, (repo, artifact_pin). Not verify's triple: a
+    # metadata-only bump would ship the same bytes again, to collide inside the
+    # gap. Not the version folder, which holds the pull date. So a
+    # metadata-only bump ships nothing, and the inside trail misses its commit.
     shipped = {(t.repo, t.artifact_pin) for t in manifest.transferred}
     if resend:
         fresh, skipped = selected, []
@@ -1074,20 +864,16 @@ def enclave_package(
         fresh = [d for d in selected if (d.repo, d.artifact_pin) not in shipped]
         skipped = [d for d in selected if (d.repo, d.artifact_pin) in shipped]
 
-    # Same bytes recorded twice under different contract pins (a same-day pin
-    # bump: the folder name at `enclave_pull` omits contract_pin, so both rows
-    # share one local_path). Copying both raises an uncaught FileExistsError in
-    # `shutil.copytree` below. Copy once; a later row wins, so the newest
-    # contract pin is what crosses. Dict preserves first insertion position, so
-    # bundle order stays stable.
+    # The same bytes under two contract pins (a same-day bump) share one folder,
+    # and copytree would fail on the second. Copy once: the later row's pin
+    # crosses, in the first row's place.
     by_bytes: dict[tuple[str, str], DownloadedItem] = {}
     for d in fresh:
         by_bytes[(d.repo, d.artifact_pin)] = d
     targets = list(by_bytes.values())
 
-    # Residual guard: distinct artifact pins whose 7-char prefixes collide on the
-    # same day. Astronomically unlikely, but it is the one remaining path to that
-    # same uncaught FileExistsError.
+    # Distinct artifact pins whose 7-character prefixes collide on one day:
+    # unlikely, but the same copytree failure.
     folders: dict[tuple[str, str], str] = {}
     for d in targets:
         vf = Path(d.local_path).name
@@ -1123,11 +909,8 @@ def enclave_package(
                     f"downloaded[] entry references missing dir: {src}"
                 )
             dest = tmp / d.repo / version_folder
-            # `symlinks=True` preserves symlinks so the `pack` time
-            # symlink-traversal guard can inspect them. Without it,
-            # `copytree` dereferences hostile symlinks (e.g.,
-            # `/etc/passwd`) into plain files inside the staging dir,
-            # silently bypassing `TarGzArchiveOps.pack`'s check.
+            # Links copied as links, so `pack`'s link check sees them; followed,
+            # a link to `/etc/passwd` would be packed as a plain file.
             shutil.copytree(src, dest, symlinks=True)
             contents.append(
                 TransferContent(
@@ -1150,25 +933,19 @@ def enclave_package(
             ),
             encoding="utf-8",
         )
-        # Rendered from the same TransferManifest that was just built, so the
-        # README cannot describe a bundle other than this one. The archive is
-        # the only artifact guaranteed to cross the gap, so the answer to
-        # "where do these files go" has to travel inside it.
+        # From the manifest just built, so it describes this bundle; the archive
+        # is all that is sure to cross the gap.
         (tmp / "README.md").write_text(
             _render_bundle_readme(transfer_manifest, output_archive.name),
             encoding="utf-8",
         )
-        # JSON sibling of the YAML manifest: `land.py` runs on a box with no
-        # PyYAML, so it needs a stdlib-readable copy. Same object, dumped twice,
-        # so the two cannot drift.
+        # For `land.py`, which runs without PyYAML; the same object as the YAML.
         (tmp / "_transfer_manifest.json").write_text(
             json.dumps(transfer_manifest.model_dump(mode="json"), indent=2) + "\n",
             encoding="utf-8",
         )
-        # Shipped inside the archive rather than scaffolded into the enclave
-        # repo: the archive is the only thing guaranteed to cross, so lander and
-        # format stay version-locked and an old enclave clone gets a working
-        # lander with its next bundle.
+        # In the archive, not the enclave repo, so the lander always matches the
+        # bundle's format, even in an old enclave clone.
         land = tmp / "land.py"
         land.write_text(
             (_files("mintd") / "files" / "land.py.txt").read_text(encoding="utf-8"),
@@ -1176,19 +953,16 @@ def enclave_package(
         )
         land.chmod(0o755)
 
-        # The staging root is 0700 (inherited from TemporaryDirectory) and
-        # `pack` adds it as the archive's root member. GNU tar applies that mode
-        # to an existing extraction target, silently stripping group access on a
-        # shared enclave server. Cheaper and more portable than a bsdtar-
-        # incompatible extract flag in the documented command.
+        # The staging root, 0700 from TemporaryDirectory, is the archive's root
+        # member, and GNU tar gives its mode to the folder extracted into,
+        # removing group access on a shared enclave server.
         os.chmod(tmp, 0o755)
 
         ops = archive_ops or TarGzArchiveOps()
         ops.pack(tmp, output_archive)
 
-    # `pack` succeeded — now record each packaged item in `transferred[]`.
-    # `.resolve()` ensures the stored path is absolute regardless of whether
-    # `downloads_root` was passed as a relative path.
+    # `pack` succeeded: record each item, with an absolute path even when
+    # `downloads_root` is relative.
     new_transferred = list(manifest.transferred)
     for content in contents:
         local_path = str(
@@ -1210,14 +984,10 @@ def enclave_package(
 
 
 def _render_bundle_readme(tm: TransferManifest, archive_name: str) -> str:
-    """Render the per-transfer `README.md` shipped at the archive root.
+    """Render the per-transfer `README.md` shipped at the archive root, from `tm` alone.
 
-    Plain markdown, readable with `cat` — the enclave researcher may have no
-    markdown viewer. Pins truncated to 7 chars to keep the table narrow.
-
-    Derived entirely from `tm`, so it cannot describe products this bundle does
-    not carry. Kept as a plain f-string rather than a Jinja template: Jinja is a
-    scaffold-time dependency and `enclave_package` has no template context.
+    Plain markdown that reads well with `cat`, as an enclave may have no viewer.
+    An f-string, not a Jinja template: Jinja is for scaffolding.
     """
     rows = "\n".join(
         f"| {c.repo} | {c.version_folder} | {c.contract_pin[:7]} | {c.artifact_pin[:7]} |"
@@ -1225,9 +995,7 @@ def _render_bundle_readme(tm: TransferManifest, archive_name: str) -> str:
     )
     dests = "\n".join(f"    data/{c.repo}/{c.version_folder}/" for c in tm.contents)
     n = len(tm.contents)
-    # The real filename, not one derived from `transfer_id`: `--output` can
-    # name the archive anything, and the commands below have to name the file
-    # that actually crossed the gap.
+    # The real file name, not one from `transfer_id`: `--output` can name it anything.
     archive = archive_name
     return f"""# Transfer {tm.transfer_id}
 
@@ -1283,20 +1051,13 @@ def enclave_verify(
 ) -> tuple[Path, list[TransferredItem]]:
     """Reconcile a user-extracted transfer dir into the inside-enclave manifest.
 
-    Path-traversal guard runs **before** any filesystem mutation. String-level
-    pre-checks on both `content.repo` and `content.version_folder` (empty,
-    `.`, a path separator, `is_absolute()`, `..` segments) plus two resolve-based
-    checks (the constructed member path, and an `rglob` walk for symlinks
-    inside the data) together cover the CVE-2007-4559 family. The resolve
-    checks ask `_paths.inside`, so a sibling folder (`/tmp/a` vs `/tmp/ab`)
-    is never read as inside.
+    Every entry is checked before anything moves (the CVE-2007-4559 family):
+    `repo` and `version_folder` must each be one plain name, and neither the
+    folder nor a link inside it may lead out of `extracted_dir`. Entries whose
+    `(repo, contract_pin, artifact_pin)` is already in `transferred[]` are
+    skipped, so a rerun does nothing.
 
-    Idempotent: entries whose `(repo, contract_pin, artifact_pin)` triple
-    is already in `transferred[]` are skipped, so re-running on the same
-    extracted dir is a no-op.
-
-    Returns `(manifest_path, written)` where `written` lists only the
-    newly-appended `TransferredItem`s.
+    Returns `(manifest_path, written)`, `written` being only the new rows.
     """
     manifest_yaml = extracted_dir / "_transfer_manifest.yaml"
     if not manifest_yaml.is_file():
@@ -1310,16 +1071,11 @@ def enclave_verify(
     except (yaml.YAMLError, ValidationError) as e:
         raise InvalidTransferManifest(str(e)) from e
 
-    # Load the inside-enclave manifest up front so the validation loop
-    # can skip entries that are already in `transferred[]`. Without
-    # this, a re-run after a successful `verify` would fail the
-    # existence check (the data was moved into `data_root`) — breaking
-    # the idempotence contract.
+    # Loaded first, so the checks below can skip rows already landed, whose
+    # folders have moved.
     manifest = EnclaveManifest.load(manifest_path)
 
-    # Wrong-enclave guard, before anything moves. `land.py` refuses the same
-    # mismatch; without this the mintd path would be the less safe of the two
-    # landing paths the README presents as equivalent.
+    # Refused before anything moves, as `land.py` refuses it.
     if transfer.enclave_name != manifest.enclave_name:
         raise WrongEnclave(
             f"transfer was built for enclave {transfer.enclave_name!r} but "
@@ -1332,30 +1088,15 @@ def enclave_verify(
     }
 
 
-    # Track destination paths seen so far in this single transfer to
-    # reject manifests that would move two entries to the same dest
-    # (which would surface as a `FileNotFoundError` from the second
-    # `shutil.move`, leaving the first move stranded without a
-    # `transferred[]` entry).
+    # Two entries with one destination are refused: the second move would fail
+    # and strand the first without a row.
     seen_dests: set[Path] = set()
     for content in transfer.contents:
-        # (a) String pre-check on `repo`. Without this, an absolute `repo`
-        # would silently discard the left operand of `Path.__truediv__`
-        # (e.g., `extracted_dir / "/etc" / "passwd"` → `Path("/etc/passwd")`).
-        # Path-traversal pre-checks run unconditionally — even for
-        # already-verified entries — so a hostile re-uploaded manifest
-        # is rejected before any filesystem access. Empty string and `.`
-        # are also rejected because both produce `Path(...).parts == ()`,
-        # bypassing the `..` check; their effect with `Path.__truediv__`
-        # is to resolve back to `extracted_dir` / `data_root`. Nested
-        # paths (e.g., `A/B`) are rejected because the `dest`-collision
-        # check below operates on leaf paths; a manifest pairing
-        # `version_folder = "B"` and `version_folder = "B/C"` would
-        # otherwise pass collision validation, then crash mid-move
-        # when the second `shutil.move` finds `B/C`'s source under the
-        # already-moved `B`. Repo/version_folder are flat segments by
-        # design (see `enclave_pull`'s `target_dir`).
-        # A single name: no `/`; and as a recorded path, not `.`, `..`, absolute, a drive or with a `\\`.
+        # (a) `repo` is a single name, checked even for rows already landed and
+        # before any file is touched: not empty, no `/` (the collision check (f)
+        # compares leaf folders), and as a recorded path, not `.`, `..`,
+        # absolute, a drive or with a `\\`. An absolute `repo` would discard the
+        # left side of `/`: `extracted_dir / "/etc"` is `/etc`.
         if (
             not content.repo
             or "/" in content.repo
@@ -1364,11 +1105,8 @@ def enclave_verify(
             raise PathTraversalDetected(
                 f"{content.repo}/{content.version_folder}", drive=reads_as_a_drive(content.repo)
             )
-        # (b) String pre-check on `version_folder`. `..` resolves
-        # silently *inside* `extracted_dir` if paired with a deep
-        # subpath, bypassing a pure `resolve()`-based check. Empty
-        # string, `.`, and nested paths are rejected for the same
-        # reasons as in the `repo` check above.
+        # (b) The same for `version_folder`, as strings: a `..` under the repo folder
+        # resolves back inside `extracted_dir`, so the resolve check (d) would pass it.
         if (
             not content.version_folder
             or "/" in content.version_folder
@@ -1378,10 +1116,7 @@ def enclave_verify(
                 f"{content.repo}/{content.version_folder}", drive=reads_as_a_drive(content.version_folder)
             )
 
-        # Skip filesystem checks for entries already in transferred[].
-        # The first verify moved them out of `extracted_dir`, so the
-        # existence check would falsely fail — see the idempotence
-        # contract in the docstring.
+        # Already landed, so its folder has moved: no file checks.
         key = (content.repo, content.contract_pin, content.artifact_pin)
         if key in existing_keys:
             continue
@@ -1400,19 +1135,14 @@ def enclave_verify(
                 f"{content.repo}/{content.version_folder}"
             )
 
-        # (e) Symlink walk — catches symlinks inside the versioned data
-        # pointing outside `extracted_dir`. Target need not exist;
-        # `p.resolve()` still produces an absolute path we can check.
+        # (e) No link inside the data may point out of `extracted_dir`.
         for p in member.rglob("*"):
             if p.is_symlink():
                 if inside(extracted_dir, p, read="follow", root_ok=True) is None:
                     raise PathTraversalDetected(str(p))
 
-        # (f) Dest collision check — refuse to overwrite an existing
-        # `data_root/<repo>/<version_folder>` (legitimate prior data)
-        # and refuse two contents that target the same dest. Done in
-        # the validation pass so partial moves can't strand entries on
-        # disk without `transferred[]` rows.
+        # (f) Never overwrite an existing destination or send two entries to
+        # one; checked before any move, so none is stranded without a row.
         dest = data_root / content.repo / content.version_folder
         if dest in seen_dests:
             raise InvalidTransferManifest(
@@ -1434,9 +1164,7 @@ def enclave_verify(
         src = extracted_dir / content.repo / content.version_folder
         dest = data_root / content.repo / content.version_folder
         dest.parent.mkdir(parents=True, exist_ok=True)
-        # Validation pass already confirmed `dest` doesn't exist; if it
-        # appeared between then and now, an external process is racing
-        # us and we'd rather error out than silently overwrite.
+        # Appeared since the checks above: another process is writing here.
         if dest.exists():
             raise InvalidTransferManifest(
                 f"dest {dest} appeared during verify (concurrent modification?)"

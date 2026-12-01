@@ -86,16 +86,10 @@ def _check_unknown_keys(data: dict) -> None:
     unknown = sorted(set(data) - known)
     if not unknown:
         return
-    looks_v1 = bool(set(unknown) & _V1_KEYS)
     msg = f"unknown config keys: {unknown}"
-    if looks_v1:
-        msg += (
-            "\nhint: this looks like a v1 mintd config. v2 stores fewer "
-            "fields (registry_url, cache_dir, dvc_timeout, git_timeout, "
-            "aws_profile_name). Run `mintd config setup` (no flags) for "
-            "an interactive walkthrough, or use --set to seed v2 fields "
-            "directly. Full v1→v2 migration ships in a follow-up slice."
-        )
+    if set(unknown) & _V1_KEYS:
+        raise ConfigError(msg, hint="this looks like a v1 mintd config\nto translate it: mintd config setup --migrate-v1 FILE\n"
+                          "or answer the questions: mintd config setup")
     raise ConfigError(msg)
 
 
@@ -177,8 +171,9 @@ def apply_set_updates(
     try:
         config = _validate_data(data)
     except ConfigError as e:
-        if any(key == "timeouts" for key, _ in updates):
-            raise ConfigError(str(e), hint="set its parts: --set timeouts.fast=… or --set timeouts.transfer=…") from e
+        if any(key == "timeouts" for key, _ in updates):  # keep the error's own hint (a v1 file's) above this one
+            parts = "set its parts: --set timeouts.fast=… or --set timeouts.transfer=…"
+            raise ConfigError(str(e), hint="\n".join(h for h in (e.hint, parts) if h)) from e
         raise
     if write:
         _atomic_write_yaml(path, render_config(config))
