@@ -1,48 +1,28 @@
 # mintd
 
-Lightweight data product framework for research labs.
+mintd is a command-line tool for sharing datasets between research projects.
+One project publishes a cleaned dataset as a **data product**; other projects
+import it at a pinned git commit, so every analysis records exactly which
+version it ran on. mintd drives **git** for code and metadata and **DVC** for
+the data, which lives on S3, and keeps a **catalog** of every product.
 
-`mintd` is a Python CLI that wraps **git** (for code + small metadata) and
-**DVC** (for the actual data bytes) into a single workflow built around
-**data products** — versioned, citable, fetchable datasets that one project
-publishes and other projects depend on at a pinned commit.
-
-It targets the workflow of a research lab where:
-
-- one project produces a clean dataset (e.g. survey responses, cleaned
-  admin records),
-- several downstream projects (papers, analyses, dashboards) consume that
-  dataset and need to lock in *exactly* the version they ran against,
-- and everything needs to be findable from a single catalog without
-  hand-rolling S3 paths or ad-hoc folder conventions.
-
-> Status: under active development. The CLI surface is stable enough to use
-> day-to-day inside the lab; some commands (notably Windows `.ps1` wrappers
-> and a few v1 parity bits) are still being filled in.
+> Status: under active development, and in day-to-day use in the lab.
 
 ## Concepts in one minute
 
-- **Producer** — a project that *publishes* a data product. Owns its
-  `metadata.json`, owns the bytes in S3.
-- **Consumer** — a project that *imports* another project's data product
-  at a specific git commit. Records what it depended on, so an analysis is
-  reproducible.
-- **Registry / catalog** — a git repo that holds every producer's
-  `metadata.json` (minus the `schema_version` and `mint` fields), so
-  consumers can discover what's available without scraping S3.
-- **Pin** — the producer git commit a consumer imported at
-  (`contract_pin`), recorded in the consumer's own `.dvc` files. Consumers
-  never silently re-resolve; `mintd data import --bump` moves it.
-- **Project types** — `data`, `code`, `project`, `enclave`. See
-  `mintd init --help`.
+- **Producer**: a project that publishes a data product. It owns its
+  `metadata.json` and its data on S3.
+- **Consumer**: a project that imports another project's data product at a
+  specific producer commit, so its analysis can be rerun.
+- **Catalog** (the registry): a git repo holding every producer's
+  `metadata.json`, so consumers find products without searching S3.
+- **Pin**: the producer commit a consumer imported at, recorded in its own
+  `.dvc` files. It moves only when you run `mintd import <name> --bump`.
+- **Project types**: `data`, `code`, `project` and `enclave` (`mintd init --help`).
 
-See [`vocab.md`](vocab.md) for the long version.
+[`vocab.md`](vocab.md) has the long version of each.
 
 ## Install
-
-`mintd` is a pure-Python CLI. Linux, macOS, and Windows.
-
-### One-liner (recommended)
 
 macOS / Linux:
 
@@ -56,225 +36,104 @@ Windows PowerShell:
 irm https://github.com/Health-Care-Affordability-Lab/mintd/releases/latest/download/install.ps1 | iex
 ```
 
-These install the newest release the maintainer has promoted, with `dvc`:
-there is no separate DVC install. Both scripts install `uv` 0.13.9 if it is
-missing, and stop if your `uv` is older or doesn't report its version, naming
-the command that upgrades it.
-They download the release's wheel, check it against the release's SHA-256, and
-run `uv tool install --python 3.13 --with-executables-from dvc` with the
-release's `constraints.txt`, which pins every dependency (DVC included) to the
-versions that release was tested with. `uv tool install` does not check the
-hashes in that file, so the dependencies are pinned by version, not by hash.
-Then the scripts add `cffi` and `reflink` to the tool's environment, so DVC's
-reflink cache mode works on APFS / XFS / Btrfs. That step installs only files
-whose hashes are pinned (reflink's in the scripts, cffi's in `constraints.txt`),
-builds reflink on your machine from its pinned source, and ignores uv settings
-files (`uv.toml`, `pyproject.toml`) in the folder you run the line from or
-above it. Their last line says whether `mintd` and `dvc`
-are both on your PATH, or which one is missing or shadowed by another copy,
-and whether reflink was refused because a download didn't match its hash.
-
-- To update, run the same line again. `uv tool upgrade mintd` does not apply.
-- For the `[schema]` extra, add `-s -- --with-schema` after `bash`, or on
-  Windows run
-  `& ([scriptblock]::Create((irm https://github.com/Health-Care-Affordability-Lab/mintd/releases/latest/download/install.ps1))) -WithSchema`.
-- For a given release, use `releases/download/vX.Y.Z/` in place of
-  `releases/latest/download/`.
-
-Verify:
-
-```bash
-mintd --version
-dvc --version
-mintd --help
-```
-
-`mintd --version` and bare `mintd` also say, on stderr, when a newer release
-is out, with the line that updates. A version newer than the newest release
-says whether it is a prerelease not yet promoted, withdrawn or not released,
-and only a withdrawn one gets the line, back to the newest release. They look
-it up at most once a day (every 10 minutes on a version newer than the newest
-release), give up after 2 seconds, and say nothing offline or under `--json`
-or `-q`. `MINTD_NO_UPDATE_CHECK=1` turns the lookup
-off, and so does a CI run (any value in `CI`).
+This installs the newest release with its own `dvc`. The scripts
+install `uv` 0.13.9 if it is missing, then mintd on its own Python, with
+`uv tool install --python 3.13 --with-executables-from dvc`. Run the same line
+again to update. For one particular release, put `releases/download/vX.Y.Z/`
+in place of `releases/latest/download/`. `mintd --version` shows it worked, and
+says when a newer release is out. [`RELEASING.md`](RELEASING.md) says what the
+install line checks.
 
 ## First-time setup
 
-mintd reaches GitHub through [gh](https://cli.github.com) only. Log in, and let git
-use gh for GitHub:
+mintd reaches GitHub through [gh](https://cli.github.com) only. Log in, and let
+git use gh for GitHub:
 
 ```bash
 gh auth login
 gh auth setup-git
 ```
 
-If your clones use SSH (`git@github.com:` or `ssh://git@github.com/`), point them at
-https once, so git goes through gh too:
+If your clones use SSH (`git@github.com:` or `ssh://git@github.com/`), point
+them at https once:
 
 ```bash
 git config --global --add url."https://github.com/".insteadOf git@github.com:
 git config --global --add url."https://github.com/".insteadOf ssh://git@github.com/
 ```
 
-When GitHub refuses access, mintd names the repo's org and your active gh account,
-and the account to switch to with `gh auth switch -u <account>`.
-
-Then point `mintd` at your lab's registry and your S3 storage:
+Then point mintd at your lab's catalog and S3 storage:
 
 ```bash
-mintd config setup            # interactive walkthrough
-mintd config show             # see what got written
-mintd config validate         # schema, AWS credentials, and that the bucket answers (storage_bucket_prefix, or --bucket NAME)
+mintd config setup      # asks for each setting, and offers to save your S3 keys
+mintd config validate   # checks the config, your credentials and that the bucket answers
 ```
-
-`config validate` exits 1 when there are no AWS credentials, when they
-can't be loaded, or when the bucket doesn't answer. It can't prove
-everything a push needs:
-
-- The bucket answering means you can list it, not that you can write to it
-  or read its files.
-- It reads only this config, not a project's `.dvc/config`, which can name
-  another bucket, endpoint, region or AWS profile.
-- With both `AWS_ACCESS_KEY_ID` exported and a profile named (by
-  `AWS_PROFILE` or a `[mintd]` section), it checks the profile, while
-  `dvc push` in a project whose `.dvc/config` names no profile uses the
-  exported keys.
-- On AWS a wrong region is followed to the bucket's own, so it isn't
-  caught, and with no bucket to check, neither is a wrong
-  `storage_endpoint`.
-- With no bucket to check, ✓ on `aws_profile` means the keys loaded, not
-  that AWS accepts them: nothing has been asked of S3.
 
 The config lives at `~/.config/mintd/config.yaml`. Knobs include
-`registry_url`, `storage_bucket_prefix`, `storage_endpoint` and a
-`timeouts:` block:
+`registry_url`, `storage_bucket_prefix`, `storage_endpoint` and `timeouts`.
 
-```yaml
-timeouts:
-  fast: 30        # quick calls (dvc init, the registry's git queries)
-  transfer: null  # unbounded; set to e.g. 7200 for a 2h cap on dvc add / pull / git clone
-```
-
-`fast` caps quick calls such as `dvc init` and the registry's git queries;
-`transfer` caps DVC add, status, remove, import, push, pull and checkout, and git clone,
-and is `null` — disabled — by default. Per-command, `--timeout 600` opts into a
-10-minute wall clock and `--timeout 0` disables it. `NO_COLOR` in the environment
-turns off all color.
-
-The AWS profile isn't a config key. mintd signs with the profile the remote's
-`profile` names in `.dvc/config` (or `.dvc/config.local`); else the one
-`AWS_DEFAULT_PROFILE` or `AWS_PROFILE` names; else `mintd`, when your shared
-credentials file (`~/.aws/credentials`, or `$AWS_SHARED_CREDENTIALS_FILE`) has a
-`[mintd]` section; else boto3's default credential chain.
-
-If you have a v1 mintd config kicking around:
-
-```bash
-mintd config setup --migrate-v1 ~/.config/mintd/config.yaml.v1
-```
+`mintd config setup` offers to save your S3 keys in a `[mintd]` profile in
+`~/.aws/credentials`; they never go in the config. vocab.md's Config entry lists
+every setting, and what `config validate` can't check.
 
 ## Example: produce a dataset
 
 ```bash
-# Scaffold a new data-producing project. The wizard asks for a
-# governance classification (labonly / public / licensed).
+# Scaffold a data project. It asks how the data is classified: labonly, public or licensed.
 mintd init data my-cleaned-survey
 cd data_my-cleaned-survey
 
-# Edit metadata.json: `metadata.description`, `ownership.team` and
-# `ownership.maintainers`, then one `data_products.outputs[]` entry per output
-# and `data_products.primary` (see "What metadata.json needs" below).
-
-# Produce the outputs. The scaffold's pipeline owns data/final/: `dvc repro`
-# rebuilds it from data/raw/ and deletes anything placed there by hand, so
-# keep source files in data/raw/:
+# Fill in metadata.json (below), put the source files in data/raw/, and build data/final/:
 dvc repro
-# Nothing uploads data/raw/ on its own: git ignores it, and `dvc repro`
-# records it as an input without caching it, so a teammate's clone can't
-# rerun the pipeline. `mintd data add data/raw` tracks it if it should be
-# shared; `mintd check` warns while a pipeline input is tracked by neither.
 
-# Commit the project; `mintd data push` pushes it. Data belongs in DVC, not
-# git: the scaffold's .gitignore covers data/, and any data file git status
-# lists elsewhere goes to `mintd data add` or .gitignore before you commit.
-# The exception is schemas/v1/schema.json: it lists column names and types,
-# not data, and git keeps it so the lab catalog can show them. Commit it once
-# you have checked its column names are real ones, not a first row of data.
-# First time only: create the GitHub repository named in metadata.json
-# (repository.github_url), `git remote add origin <that url>`, and push
-# with `git push -u origin main`.
+# Commit. The scaffold's .gitignore keeps data/ out of git.
 git status
 git add -A
 git commit -m "Produce the cleaned survey"
+# First time only: create the GitHub repo metadata.json names (repository.github_url), then
+# git remote add origin <that url> && git push -u origin main
 
-# Push the bytes, then the commits. On a version-aware remote this writes
-# each object's S3 version ID into the .dvc / dvc.lock files, checks every
-# output they record is on S3, then commits those files, and only those, and
-# pushes them with your commit to the branch's upstream: importers read your
-# pushed commit, not your disk. Skip this step and GitHub keeps your last
-# importable version rather than a commit whose data is not on S3. It never
-# pulls, rebases or forces. If any other tracked file differs from the last
-# commit, it uploads, commits nothing and names the files for you to commit.
-# With no pointer to commit it pushes nothing, and says when commits are
-# waiting: run `git push` then. --no-commit uploads only.
+# Upload the data, then commit and push its pointer files:
 mintd data push
 
-# Validate. check also errors on any declared output DVC cannot deliver to
-# importers (untracked, or pushed without S3 version IDs):
+# Check metadata.json, and that importers can get every declared output:
 mintd check
 
-# Announce the project to the lab registry (opens a PR). register refuses
-# while git has any uncommitted change or untracked file that is not ignored
-# (whatever status.showUntrackedFiles says):
+# Add the product to the catalog (this opens a PR), then cut a release:
 mintd registry register
-
-# Cut a versioned release. Tags, pushes, and updates the catalog
-# entry. Shows a preview and asks before doing anything destructive.
-# With no version it bumps the patch. A new product starts at the release
-# number of the mintd that scaffolded it, so its first release is the next
-# patch after that; an explicit version lower than the current one is refused.
 mintd publish
 ```
 
+`git add -A` takes `schemas/v1/schema.json`, which lists the data's column
+names and types so the catalog can show them: check they're real names, not a
+first row of data.
+
 ### What metadata.json needs
 
-You write the human fields: `metadata.description`, `metadata.tags`,
-`ownership.team`, `ownership.maintainers`, `access_control.teams`,
-`governance.classification`, `governance.contract_info`, `repository.mirror`
-and `status.state`. mintd writes the rest (`mintd init`, `mintd update metadata`,
-`mintd publish`), except `data_products`, which you fill in by hand: nothing
-derives it from DVC. A data product needs at least one output and a primary:
+Fill in `metadata.description`, `ownership.team` and `ownership.maintainers`,
+and declare each output as a `data_products.outputs[]` entry by hand, since
+nothing derives them from DVC:
 
 ```json
 {
   "data_products": {
     "primary": "data/final/",
     "outputs": [
-      {"path": "data/final/", "description": "County income, one row per county and year", "primary": true}
+      {"path": "data/final/", "description": "Survey responses, one row per respondent", "primary": true}
     ]
   }
 }
 ```
 
-- Each `data_products.outputs[]` entry needs `path`, `description` and
-  `primary` (true or false). Leave `last_published` out: `mintd publish`
-  writes it.
-- `data_products.primary` must equal one entry's `path` character for
-  character, so `data/final` doesn't match `data/final/`. It is what
-  `mintd data import <name>` brings, and a `data` product must have one.
-- `mintd check` errors on each declared path that DVC doesn't track, or that
-  was pushed without S3 version IDs.
-- mintd reads nothing from `outputs[].primary`, though it is required:
-  `data_products.primary` decides.
+`data_products.primary` must equal one output's `path` exactly (`data/final`
+doesn't match `data/final/`); it is what `mintd import <name>` brings.
+vocab.md's `Owner` entry says who writes each of the other fields.
 
 ## Example: consume someone else's dataset
 
-Two commands, for two jobs. (`mintd data import` and `mintd data clone` are the
-same commands, with the same flags, and keep working.)
-
-**Bring a product's data into your project** with `mintd import`. The data
-lands under `data/imports/<full_name>/`, beside a `.dvc` file that pins the
-producer commit it came from (`--rev`; default: the producer's HEAD).
+**Bring a product's data into your project** with `mintd import`. It lands
+under `data/imports/<full_name>/`, beside a `.dvc` file that pins the producer
+commit it came from (`--rev`; default: the producer's HEAD).
 
 | Command | Brings |
 |---|---|
@@ -290,162 +149,26 @@ producer commit it came from (`--rev`; default: the producer's HEAD).
 | `mintd clone <name>` | a full git clone of the producer's repo, with every DVC-tracked output pulled |
 | `mintd clone <name> --primary` | the same clone, with only the primary output pulled; `--path` pulls only declared outputs |
 
-```bash
-# See what's published in the lab catalog:
-mintd registry sync
-mintd data list
-
-# Peek at the S3 layout of a specific product before pulling:
-mintd data ls my-cleaned-survey
-
-# Clone the whole producer repo + pull every tracked output:
-mintd clone my-cleaned-survey
-# or: only the primary output, pinned to a tag
-mintd clone my-cleaned-survey --rev v0.1.0 --primary
-# or: only specific declared outputs (repeatable; an unknown path lists the
-# valid outputs):
-mintd clone my-cleaned-survey --path data/final/survey.parquet
-
-# Inside an existing analysis project, import one or more outputs
-# (--path is repeatable) and record the pin in this repo's .dvc files:
-mintd import my-cleaned-survey --path data/final/survey.parquet
-
-# Later, check whether anything you depend on has moved:
-mintd check --upgrades
-# And bump a pin when you're ready — same name, same --path selector
-# (--path picks the row once you have imported more than one output):
-mintd import my-cleaned-survey --bump --path data/final/survey.parquet
-```
-
-**An import in an old place.** An import made by hand or by an older mintd can
-sit outside `data/imports/<full_name>/`, at `data/external/rainfall/final.dvc`
-say. `--bump` and `mintd check --upgrades` don't look there, and a plain import
-adds a second copy under `data/imports/`. Move it: stop tracking the old pointer,
-delete the old folder it leaves on disk, import again, and commit:
+`mintd data import` and `mintd data clone` are the same commands.
 
 ```bash
-mintd data remove data/external/rainfall/final.dvc   # says what it left on disk
-rm -r data/external/rainfall/final
-mintd import county-rainfall
-git add -A data && git commit -m "Move the county-rainfall import to data/imports/data_county-rainfall/"
+mintd registry sync && mintd data list   # what the catalog holds
+mintd import my-cleaned-survey           # its primary output, pinned
+mintd check --upgrades                   # has anything you import moved?
+mintd import my-cleaned-survey --bump    # move the pin when you're ready
 ```
 
-`mintd data remove` stops DVC tracking a pointer and leaves its data where it is,
-naming what stayed; it warns when git would now pick those files up.
+## Enclaves, and files that aren't data products
 
-## Example: enclave workflow
-
-For air-gapped / governed-access environments where data leaves a secure
-machine via a manifest + archive instead of S3:
-
-On the networked machine:
-
-```bash
-mintd init enclave my-restricted-analysis
-cd enclave_my-restricted-analysis
-
-mintd enclave add producer-repo --pin <git-sha>
-mintd enclave pull                          # fetch outside the enclave
-mintd enclave package                       # bundle into a transfer archive
-```
-
-**Bundles are incremental.** `package` skips products already recorded in
-`transferred[]`, so each archive carries only what hasn't crossed the gap yet:
-
-```
-$ mintd enclave package
-skipped 2 already-transferred products: claims, prices (pass --resend to ship them again)
-packaged: transfers/transfer-2026-07-28-000001.tar.gz
-```
-
-When nothing is new it says so and exits 0 without building an archive:
-
-```
-$ mintd enclave package
-nothing new to package: all 3 downloaded product(s) have already crossed the gap
-a bundle that was built is recorded as transferred even if it never arrived — to re-ship:
-  mintd enclave package --resend
-```
-
-A bundle counts as transferred when it's *built*, not when it arrives. If an
-archive is lost in transit, re-ship it with `mintd enclave package --resend
-<repo>`.
-
-Inside the enclave, after the archive is delivered:
-
-```bash
-mkdir -p incoming && tar -xzf transfer-2026-07-28-000001.tar.gz -C incoming
-python3 incoming/land.py
-```
-
-Every archive ships with its own generated `README.md` — listing exactly which
-products, pins and version folders it carries, and where they go — plus
-`land.py`, which does the placement. `land.py` uses **only the Python standard
-library**: no pip, no network, no DVC, no mintd, no PyYAML. It moves each
-product into `data/<repo>/<version-folder>/`, appends the audit row, refuses to
-run against the wrong enclave, and does nothing on a second run. `--dry-run`
-previews; `--repo <path>` points it at the repo if you extracted elsewhere.
-
-This matters because mintd itself generally *can't* be installed inside the gap
-— it needs Python 3.11+, network access and DVC. If the enclave does happen to
-have mintd, `mintd enclave verify incoming` does the same job, and running it
-after `land.py` correctly reports nothing left to do.
-
-The manifest's `transferred[]` section is append-only by construction —
-`EnclaveManifest.save()` refuses to write if an existing entry was
-mutated, so the audit trail can't be silently rewritten.
-
-> **Not yet verified:** neither landing path checksums the delivered files
-> against the recorded `artifact_pin`, so in-flight corruption is not currently
-> detected. Treat the audit trail as a record of provenance, not of integrity.
-
-## Example: files that aren't data products
-
-Not everything is a versioned, citable output. For **untracked** files —
-scratch intermediates, a large input you don't want in git, a one-off
-handoff to a teammate — `mintd` has two lighter lanes that reuse the same
-S3 storage but skip the pin/registry machinery.
-
-**`cache`** — a durable file cache on your project's own S3 prefix. Push
-*any* working-tree file that isn't DVC-tracked; a teammate on the same repo
-pulls it back to the same path. Use it for expensive intermediates you'd
-rather recompute-once-and-share than commit.
-
-```bash
-# Push any untracked path (a file or a whole directory):
-mintd cache push data/scratch/isochrones
-mintd cache push data/scratch/model.pkl scratch/notes.csv
-
-# See what's cached, then pull it back on another clone:
-mintd cache ls                         # or one path: mintd cache ls data/scratch
-mintd cache pull                       # everything
-mintd cache pull data/scratch/areas_v2 data/scratch/model.pkl   # just these paths
-```
-
-`cache pull` and `cache ls` take paths as `cache push` does: `data/scratch/area`
-is that file or folder, never `data/scratch/area.csv` or `data/scratch/areas_v2`.
-A path that matches nothing is an error. (`--prefix` was removed; pass the path.)
-
-A DVC-tracked path is refused (it belongs to `mintd data push`), as is
-anything under `.git/` or `.dvc/`. Pull reconstructs each file at its repo
-path and won't clobber a local file that differs unless you pass `--force`.
-Transfers are size-first, hash-verified: an unchanged file is skipped.
-
-**`share`** — an ephemeral drop-zone keyed by user, for a quick handoff that
-isn't tied to any repo:
-
-```bash
-# Producer drops a file; the command prints the ref to send:
-mintd share put ./quarterly.xlsx
-mintd share put ./plot.png --as figures/     # into a sub-folder
-
-# Recipient fetches it by ref:
-mintd share get alice/quarterly.xlsx
-mintd share get alice/figures/plot.png --out ./downloads/
-```
-
-Rule of thumb: **`data push`** for versioned, citable outputs; **`cache`**
-for durable-but-unpinned repo files; **`share`** for a one-off handoff.
+- **Enclave**, for data that must reach an air-gapped machine: outside it,
+  `mintd init enclave`, then `mintd enclave add`, `pull` and `package` build a
+  transfer archive; inside, the archive's own `land.py` puts the data in place
+  with nothing but Python. vocab.md's Enclave section has the details.
+- **Files that aren't data products**: `mintd cache push|pull|ls` keeps
+  untracked project files on the project's S3 prefix, durable but not pinned,
+  and `mintd share put|get` hands one file to someone. Versioned, citable
+  outputs go through `mintd data push`. vocab.md's File lanes entry has the
+  details.
 
 ## Command reference
 
@@ -492,9 +215,11 @@ key, and arrays are always present, possibly empty, never null.
 
 ## Where to look next
 
-- [`vocab.md`](vocab.md) — domain language (producer/consumer, audience,
-  pins, resolver).
-- `mintd <command> --help` — every flag, always current.
+- [`vocab.md`](vocab.md): what each term means, and how each command behaves
+  at the edges.
+- `mintd <command> --help`: every flag, always current.
+- Lab members: the lab handbook walks through setup and each workflow, step by
+  step.
 
 ## Development
 
