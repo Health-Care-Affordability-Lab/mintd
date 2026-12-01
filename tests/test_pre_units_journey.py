@@ -1215,7 +1215,10 @@ def test_readme_produce_flow_commits_before_data_push(
         lambda **kw: GitCatalogClient(**kw, git_ops=git_ops),
     )
     publish_pipeline_payload(  # `dvc repro` + push; commits nothing
-        producer.work, producer.remote, FOREACH_FINAL_YAML, seed={"code/.keep": b""}
+        producer.work, producer.remote, FOREACH_FINAL_YAML,
+        seed={"code/.keep": b"", "README.md": b"", "requirements.txt": b"", "dvc_vars.yaml": b"",  # the scaffold's
+              "schemas/v1/schema.json": b"{}\n",  # files the README's `git add` names
+              ".gitignore": (Path(cli.__file__).parent / "files" / "gitignore.txt").read_bytes()},
     )
     write_dvc_config(producer.work, version_aware=False)
     subprocess.run(
@@ -1234,12 +1237,14 @@ def test_readme_produce_flow_commits_before_data_push(
     rc, out = register()
     assert rc == 1, out
     assert "the project has uncommitted changes:" in out
-    assert all(f in out for f in ("dvc.lock", "dvc.yaml", "metadata.json")), out
+    assert all(f in out for f in ("dvc.lock", "metadata.json")), out  # 8 of the 12 are named
 
     # The README's commit step, run exactly as written there...
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     commit = 'git commit -m "Produce the cleaned survey"'
-    for line in ("git status", "git add -A", commit):
+    add = ("git add .gitignore .dvcignore .dvc README.md requirements.txt metadata.json dvc.yaml dvc_vars.yaml"
+           " dvc.lock code schemas")
+    for line in ("git status", add, commit):
         assert f"\n{line}\n" in readme, f"README no longer says {line!r}"
         _git(shlex.split(line)[1:], cwd=producer.work)
     # ...after `dvc repro` and before the push, where a reader meets it.

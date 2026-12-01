@@ -86,9 +86,10 @@ cd data_my-cleaned-survey
 # Fill in metadata.json (below), put the source files in data/raw/, and build data/final/:
 dvc repro
 
-# Commit. The scaffold's .gitignore keeps data/ out of git.
+# Commit what the scaffold and dvc repro wrote, by path: `git add -A` would also
+# take any data file outside data/, which .gitignore doesn't cover.
 git status
-git add -A
+git add .gitignore .dvcignore .dvc README.md requirements.txt metadata.json dvc.yaml dvc_vars.yaml dvc.lock code schemas
 git commit -m "Produce the cleaned survey"
 # First time only: create the GitHub repo metadata.json names (repository.github_url), then
 # git remote add origin <that url> && git push -u origin main
@@ -104,9 +105,9 @@ mintd registry register
 mintd publish
 ```
 
-`git add -A` takes `schemas/v1/schema.json`, which lists the data's column
-names and types so the catalog can show them: check they're real names, not a
-first row of data.
+The commit takes `schemas/v1/schema.json`, which lists the data's column names
+and types so the catalog can show them: check they're real names, not a first
+row of data.
 
 ### What metadata.json needs
 
@@ -152,7 +153,7 @@ commit it came from (`--rev`; default: the producer's HEAD).
 `mintd data import` and `mintd data clone` are the same commands.
 
 ```bash
-mintd registry sync && mintd data list   # what the catalog holds
+mintd data list                          # what the catalog holds
 mintd import my-cleaned-survey           # its primary output, pinned
 mintd check --upgrades                   # has anything you import moved?
 mintd import my-cleaned-survey --bump    # move the pin when you're ready
