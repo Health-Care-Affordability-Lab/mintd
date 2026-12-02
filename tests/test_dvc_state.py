@@ -1065,17 +1065,32 @@ def test_an_md5_folder_out_is_checked_against_its_cached_list(tmp_path: Path) ->
     assert outs_materialized(tmp_path, [out]) is True
 
 
-def test_with_no_list_a_folder_only_has_to_be_non_empty_and_that_is_logged(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize("cached, landed, said", [
+    ("damaged", False, "the cached file list for data/final can't be used, so it hasn't landed"),
+    ("missing", True, "no file list for data/final; only checked it isn't empty"),
+    ("no-hash", True, "no file list for data/final; only checked it isn't empty"),
+], ids=["damaged", "missing", "no-hash"])
+def test_a_damaged_cached_list_has_not_landed_and_a_missing_one_falls_back_to_non_empty(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, cached: str, landed: bool, said: str,
 ) -> None:
-    """A tree md5 whose list isn't cached: the non-empty check, said so.
-    Mutation: drop the log line -> red."""
-    out = DvcOut(target="data/final.dvc", path="data/final", md5="a" * 32 + ".dir", is_dir=True)
-    _land(tmp_path, ["anything.csv"])
+    """The list names a.csv and b.csv; only a.csv is there. A cached list changed in place to name a.csv alone no
+    longer hashes to its name, and dvc never leaves one after a good pull, so the folder hasn't landed. With no list
+    in the cache mintd reads (dvc's cache may be set elsewhere), or no hash at all, the folder only has to be
+    non-empty. Each is logged. Mutations: let a damaged list fall back -> damaged, red; refuse a missing list too ->
+    missing, red; drop either log line -> its cases red."""
+    entries = [DvcFileEntry(md5=f"{i:032x}", relpath=f"{n}.csv", size=1) for i, n in enumerate("ab")]
+    tree = ensure_dir_manifest(tmp_path / "elsewhere", entries)
+    if cached == "damaged":
+        tree = ensure_dir_manifest(tmp_path / ".dvc" / "cache", entries)
+        listing = cache_path_for(tmp_path / ".dvc" / "cache", tree)
+        listing.chmod(0o644)
+        listing.write_text(json.dumps([{"md5": entries[0].md5, "relpath": "a.csv"}]), encoding="utf-8")
+    out = DvcOut(target="data/final.dvc", path="data/final", md5="" if cached == "no-hash" else tree, is_dir=True)
+    _land(tmp_path, ["a.csv"])
 
     with caplog.at_level(logging.INFO, logger="mintd._dvc_state"):
-        assert outs_materialized(tmp_path, [out]) is True
-    assert "no file list for data/final; only checked it isn't empty" in caplog.text
+        assert outs_materialized(tmp_path, [out]) is landed
+    assert said in caplog.text
 
 
 def test_unlisted_files_are_logged_by_name_up_to_five_and_do_not_fail(

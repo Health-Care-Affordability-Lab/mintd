@@ -262,21 +262,16 @@ def _pull(project: Path, targets: list[str] | None = None) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="DVC's trust of a read-only cache object, reproduced on POSIX")
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "Target: a cached .dir that does not hash to its name, left read-only as DVC leaves its cache objects. "
-    "mintd's own readers refuse it, and the fallback dvc pull lands both files when dvc's index cache holds "
-    "the tree; it trusts the damaged list only when that cache lacks it. Here it does, because the first "
-    "pull names two targets and the second names one, so pull returns normally with p2.csv missing; it should "
-    "land both files or exit non-zero. Follow-up work"
-))
 def test_a_pull_never_returns_normally_with_a_file_its_cached_tree_dropped(
     local_producer: LocalProducer, tmp_path: Path
 ) -> None:
     """A changed .dir in the clone's cache (valid JSON, p2.csv dropped, read-only
-    again), on the second pull: pull must repair it, so both files land, or
-    fail. Either fix flips this Target. It reaches dvc's trust of the list only
-    because dvc's index cache lacks the tree here: the first pull names both
-    targets, the second only the folder."""
+    again), on the second pull: the fallback dvc pull trusts it and lands only
+    p1.csv when dvc's index cache lacks the tree, as here (the first pull names
+    both targets, the second only the folder). The pull must then land both
+    files or fail; it fails, since a list that doesn't hash to its name can't
+    vouch for the folder. Mutation: let a damaged cached list fall back to the
+    non-empty check -> red."""
     from mintd._dvc_state import dvc_cache_dir
     from mintd.errors import MintdError
 

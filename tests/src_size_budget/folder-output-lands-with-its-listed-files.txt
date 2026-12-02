@@ -1,1 +1,1 @@
-+19: a folder output counts as landed only when its listed files are there at their recorded sizes
++20: a folder output counts as landed only when its listed files are there at their recorded sizes, and a hashed folder whose list isn't cached hasn't landed

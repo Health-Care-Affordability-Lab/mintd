@@ -438,7 +438,8 @@ class _FakeDvcOps:
                     # (e.g. the import-rescue lane seeded it plus the blobs),
                     # materialize the REAL entries by copying each cached blob
                     # to dest/relpath — byte-correct, like real dvc over a
-                    # populated cache. Otherwise stand in one file.
+                    # populated cache. Otherwise land nothing: dvc 3.67.1 can't
+                    # check a folder out without its list (exit 255, no files).
                     cache_dir = root / ".dvc" / "cache"
                     manifest = read_cached_dir_manifest(cache_dir, out.md5)
                     if manifest:
@@ -451,7 +452,7 @@ class _FakeDvcOps:
                             else:
                                 p.write_bytes(_stand_in(fe.size))
                         continue
-                    rels = [(".materialized", 0)]
+                    rels = []
                 for rel, size in rels:
                     p = dest / rel
                     p.parent.mkdir(parents=True, exist_ok=True)
@@ -723,6 +724,6 @@ class _FakeDvcOps:
 
 
 def _stand_in(size: int) -> bytes:
-    """A checked-out file's stand-in bytes: as many as the pointer records
-    (``0`` is "not recorded"), as dvc's real bytes are."""
-    return b"m" * size if size else b"materialized"
+    """A checked-out file's stand-in bytes: as many as the pointer records, as
+    dvc's real bytes are (none for ``0``, recorded or not)."""
+    return b"m" * size
