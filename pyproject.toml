@@ -94,6 +94,7 @@ line-length = 120
 
 [project.scripts]
 mintd = "mintd.cli:main"
+mx = "mintd.cli:main"
 
 [tool.ruff.lint]
 select = [

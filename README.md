@@ -42,6 +42,7 @@ install `uv` 0.13.9 if it is missing, then mintd on its own Python, with
 again to update (`uv tool upgrade mintd` doesn't apply). For one particular
 release, put `releases/download/vX.Y.Z/` in place of `releases/latest/download/`.
 `mintd --version` shows it worked, and says when a newer release is out.
+The install also adds `mx`, short for `mintd`: `mx data pull` is `mintd data pull`.
 [`RELEASING.md`](RELEASING.md) says what the install line checks.
 
 ## First-time setup
