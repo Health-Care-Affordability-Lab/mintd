@@ -48,8 +48,9 @@ def producer_holding(root: Path, name: str) -> tuple[Path, str]:
     _git(["init", "-q"], cwd=repo)
 
     def git_in(args: list[str], stdin: str) -> str:
-        return subprocess.run(["git", *args], cwd=repo, input=stdin, capture_output=True, text=True,
-                              check=True).stdout.strip()
+        # Bytes: in text mode Windows writes each "\n" as "\r\n", and mktree keeps the "\r" in the name.
+        return subprocess.run(["git", *args], cwd=repo, input=stdin.encode(), capture_output=True,
+                              check=True).stdout.decode().strip()
 
     blob = git_in(["hash-object", "-w", "--stdin"], "x\n")
     inner = git_in(["mktree"], f"100644 blob {blob}\tx\n")

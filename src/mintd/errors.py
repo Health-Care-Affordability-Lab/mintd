@@ -87,7 +87,7 @@ class CloneFailedHere(MintdError):
 #: error), a name in the producer's tree git won't write here (``invalid
 #: path``, in git's words and in dvc's), and the checkout git gave up on.
 _DISK_FULL = "No space left on device"
-_INVALID_PATH = re.compile(r"invalid path '([^']+)'")
+_INVALID_PATH = re.compile(r"invalid path '(.+)'\s*$", re.MULTILINE)  # to the line's last quote: git prints the path raw
 _CHECKOUT_FAILED = "Clone succeeded, but checkout failed"
 
 

@@ -1166,17 +1166,22 @@ def test_a_clone_of_a_producer_that_refuses_connections_is_unreachable(tmp_path:
 
 
 
+_INVALID = "from the producer's repo:\nits name isn't valid on this computer\nask the producer to rename it"
+
+
 @pytest.mark.parametrize(("name", "hint"), [
-    ("git~1", "git won't write 'git~1/x' from the producer's repo:\n"
-              "its name isn't valid on this computer\nask the producer to rename it"),
-    ("n" * 300, "git downloaded the repo but couldn't write its files here\ngit's message above says why"),
-], ids=["invalid-path", "name-too-long"])
+    pytest.param("git~1", f"git won't write 'git~1/x' {_INVALID}", id="invalid-path"),
+    pytest.param("n" * 300, "git downloaded the repo but couldn't write its files here\ngit's message above says why",
+                 id="name-too-long"),
+    pytest.param("a:b.docx", f"git won't write 'a:b.docx/x' {_INVALID}", id="windows-colon",
+                 marks=pytest.mark.skipif(sys.platform != "win32", reason="only Windows can't hold a colon")),
+])
 def test_a_clone_whose_checkout_fails_here_is_a_checkout_failure_not_an_unreachable_producer(
     tmp_path: Path, name: str, hint: str
 ) -> None:
     """Real git: a producer's tree holds a name that can't be checked out here
-    (on Windows, a colon in a file name; here `git~1`, which git refuses on
-    every OS, or a name too long for any file system). The clone downloads
+    (a colon in a file name, on Windows; `git~1`, which git refuses on every
+    OS; a name too long for any file system). The clone downloads
     everything, then "Clone succeeded, but checkout failed". That was an
     unreachable producer, with the hint to check the network and switch gh
     accounts. It says the checkout failed, and names the path git refused.
@@ -1196,6 +1201,19 @@ def test_a_clone_whose_checkout_fails_here_is_a_checkout_failure_not_an_unreacha
     assert str(err).startswith(f"clone to {dest} failed on this computer; partial clone left in place")
     assert err.hint == hint
 
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+def test_the_path_git_refused_is_named_whole(end: str) -> None:
+    """git prints the refused path raw between quotes, so a Windows file name
+    holding an apostrophe is cut short if the match stops at the first quote
+    after it; a line may end in CRLF. Mutation: match up to the first quote
+    -> 'docs/it', red."""
+    from mintd.errors import failed_here_hint
+
+    stderr = f"error: invalid path 'docs/it's: v2.docx'{end}fatal: unable to checkout working tree{end}"
+    assert (failed_here_hint(stderr, "/tmp", tmp=False) or "").startswith(
+        "git won't write \"docs/it's: v2.docx\" from the producer's repo:")
 
 def test_a_clone_onto_a_full_disk_names_the_folder_not_the_network(tmp_path: Path) -> None:
     """git's real words for a full disk. That was an unreachable producer. It
