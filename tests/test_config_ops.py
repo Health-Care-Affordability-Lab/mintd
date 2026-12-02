@@ -14,6 +14,7 @@ from moto import mock_aws
 from mintd._config import Config, ConfigError
 from mintd.config_ops import (
     ValidationStep,
+    _config_mapping,
     apply_from_file,
     apply_migrate_v1,
     apply_set_updates,
@@ -145,7 +146,7 @@ def test_apply_from_stdin_success_and_tty_guard(
 ) -> None:
     """Stdin mode: pipe → ok; TTY → ConfigError."""
     target = tmp_path / "cfg.yaml"
-    monkeypatch.setattr("sys.stdin", io.StringIO("registry_url: piped\n"))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"registry_url: piped\n")))
     monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
     cfg = apply_from_file(target, None)
     assert cfg.registry_url == "piped"
@@ -367,6 +368,28 @@ def test_apply_set_dry_run_still_validates(tmp_path: Path) -> None:
     with pytest.raises(ConfigError):
         apply_set_updates(p, [("unknown_field_xyz", "oranges")], write=False)
     assert not p.exists()
+
+
+@pytest.mark.parametrize("raw", [b"", b" \n\t\n", b"\xef\xbb\xbf", b"# only a comment\n"])
+def test_config_mapping_refuses_input_with_no_config(raw: bytes) -> None:
+    """Empty, blank, a BOM alone, or only comments: refused, so `--from` can't reset the config to defaults."""
+    with pytest.raises(ConfigError, match=r"^no config read from in\.yaml; nothing changed$"):
+        _config_mapping(raw, "in.yaml")
+
+
+@pytest.mark.parametrize("raw", [
+    "registry_url: x\n".encode("utf-16"),  # with a BOM, as Windows PowerShell 5.1's `>` writes
+    "registry_url: x\n".encode("utf-16-le"),  # without one: valid UTF-8, but full of NULs
+    b"registry_url: caf\xe9\n",  # Latin-1
+])
+def test_config_mapping_refuses_bytes_that_are_not_utf8(raw: bytes) -> None:
+    with pytest.raises(ConfigError, match=r"^in\.yaml isn't UTF-8; save it as UTF-8 \(in PowerShell, Out-File -Encoding utf8\)$"):
+        _config_mapping(raw, "in.yaml")
+
+
+def test_config_mapping_reads_utf8_with_a_bom() -> None:
+    """What PowerShell's `Out-File -Encoding utf8` writes: a BOM and CRLF line endings."""
+    assert _config_mapping(b"\xef\xbb\xbfregistry_url: x\r\n", "in.yaml") == {"registry_url": "x"}
 
 
 def test_apply_from_file_dry_run_does_not_write(tmp_path: Path) -> None:
