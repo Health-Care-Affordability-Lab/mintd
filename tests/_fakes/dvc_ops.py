@@ -438,8 +438,9 @@ class _FakeDvcOps:
                     # (e.g. the import-rescue lane seeded it plus the blobs),
                     # materialize the REAL entries by copying each cached blob
                     # to dest/relpath — byte-correct, like real dvc over a
-                    # populated cache. Otherwise land nothing: dvc 3.67.1 can't
-                    # check a folder out without its list (exit 255, no files).
+                    # populated cache. Otherwise land nothing: in a clone that
+                    # never fetched the list, dvc 3.67.1 can't check the folder
+                    # out (exit 255, no files).
                     cache_dir = root / ".dvc" / "cache"
                     manifest = read_cached_dir_manifest(cache_dir, out.md5)
                     if manifest:
