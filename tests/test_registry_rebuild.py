@@ -170,7 +170,7 @@ def test_the_registrys_fields_and_unknown_keys_are_never_copied(tmp_path: Path) 
     }
 
 
-def test_publish_stamps_never_reach_the_entry(tmp_path: Path) -> None:
+def test_a_products_own_stamps_never_reach_the_entry(tmp_path: Path) -> None:
     """Mutation: copy `outputs[].last_published` or `status.last_published_version`."""
     def stamped(m: dict[str, Any]) -> None:
         m["data_products"]["outputs"][0]["last_published"] = "2030-01-01"

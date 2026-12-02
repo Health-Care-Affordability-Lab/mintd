@@ -2068,7 +2068,7 @@ def test_the_live_tier_runs_only_read_only_commands(tmp_path: Path) -> None:
     with pytest.raises(HarnessError, match="read-only"):
         live("data", "push", cwd=tmp_path)
     with pytest.raises(HarnessError, match="read-only"):
-        live.start("registry", "register", "x", cwd=tmp_path)
+        live.start("register", "x", cwd=tmp_path)
     for argv in (["git", "push"], ["dvc", "push"], ["dvc", "gc"], ["git", "-c", "a=b", "clone"]):
         with pytest.raises(HarnessError, match="read-only"):
             run_read_only(argv, cwd=tmp_path, env={})  # an empty folder: a broken guard pushes nothing

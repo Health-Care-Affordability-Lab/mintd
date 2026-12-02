@@ -28,4 +28,3 @@ enclave.py::enclave_pull 23
 enclave.py::enclave_verify 18
 init.py::init_project 25
 metadata_migrate.py::migrate_v1_to_v2 25
-publish.py::_apply_publish 39

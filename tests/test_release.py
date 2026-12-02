@@ -52,12 +52,14 @@ def _origin(tmp_path: Path, proj: Path) -> Path:
 
 
 def _project(tmp_path: Path, version: str = "0.4.1", files: dict[str, str] | None = None) -> tuple[Path, Path]:
-    """A project with no DVC whose metadata.json says ``version``, committed and pushed to a bare origin."""
+    """A project with no DVC whose metadata.json says ``version``, and carries a key the model doesn't know,
+    committed and pushed to a bare origin."""
     proj = tmp_path / "proj"
     proj.mkdir()
     _init(proj)
     meta = json.loads(MINIMAL.read_text(encoding="utf-8"))
     meta["mint"]["version"] = version
+    meta["ownership"]["slack"] = "#lab-data"
     (proj / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     for rel, body in (files or {}).items():
         (proj / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -183,13 +185,15 @@ def test_an_enclave_resolves_its_products_through_the_catalog(tmp_path) -> None:
 # --- the states, with real git ----------------------------------------------------------------------------------------
 
 def test_a_release_commits_the_version_tags_it_and_pushes_both(tmp_path) -> None:
-    """Mutation: write with the platform newline -> CRLF on Windows, red there."""
+    """Mutations: write with the platform newline -> CRLF on Windows, red there; write the model's dump instead
+    of the raw JSON -> the user's `ownership.slack` is gone, red."""
     proj, origin = _project(tmp_path)
 
     done = _release(proj)
 
     assert (done.state, done.version, done.previous) == ("released", "0.4.2", "0.4.1")
-    assert json.loads((proj / "metadata.json").read_text(encoding="utf-8"))["mint"]["version"] == "0.4.2"
+    written = json.loads((proj / "metadata.json").read_text(encoding="utf-8"))
+    assert (written["mint"]["version"], written["ownership"]["slack"]) == ("0.4.2", "#lab-data")
     assert b"\r\n" not in (proj / "metadata.json").read_bytes()
     assert _git(["log", "-1", "--format=%s"], cwd=proj).strip() == "release v0.4.2"
     assert _git(["show", "--name-only", "--format=", "HEAD"], cwd=proj).split() == ["metadata.json"]

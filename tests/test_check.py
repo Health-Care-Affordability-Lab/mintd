@@ -1130,8 +1130,8 @@ def test_absent_at_pin_drift_message_states_the_difference_not_a_direction(
 
 def test_drift_ignores_last_published_stamps(tmp_path: Path):
     """M13c's falsifier, both directions: bytes changed with the stamp
-    unchanged is DRIFT (the user's case — producer committed, never ran
-    `mintd publish`); a restamp with the bytes unchanged is up_to_date."""
+    unchanged is DRIFT (the user's case — producer committed, never
+    released); a restamp with the bytes unchanged is up_to_date."""
     _write_metadata(tmp_path)
     _stage_dvc_fixture(tmp_path, "standalone_import.dvc", "standalone_import.dvc")
 
@@ -2377,7 +2377,7 @@ def test_enclave_catalog_resolve_failure_findings_are_labelled_too(tmp_path: Pat
 # `tests/test_producer.py` pins the same guard on both lanes under
 # `upgrades=True`. These are its `upgrades=False` siblings: an empty pin is a
 # pure manifest-validity fault needing no network, so gating it behind
-# `--upgrades` made plain `mintd check` (and `publish` / `registry register`,
+# `--upgrades` made plain `mintd check` (and `release` / `register`,
 # which both call `check_project(upgrades=False)`) render an unpinned import
 # as a clean `[info]` summary line and exit 0.
 #
@@ -2389,7 +2389,7 @@ def test_enclave_catalog_resolve_failure_findings_are_labelled_too(tmp_path: Pat
 # `rev_lock:` (YAML null) and a deleted `rev_lock` key are the two spellings a
 # hand-edit actually produces, and both used to escape this guard by crashing
 # before it: `DataDependency` took `repo["rev_lock"]` straight, so `check`
-# (and `publish` / `registry register`) died with a raw pydantic
+# (and `release` / `register`) died with a raw pydantic
 # `ValidationError` / `KeyError` traceback instead of reporting `pin_missing`.
 
 
@@ -2760,7 +2760,7 @@ def test_check_untracked_hint_names_the_pipeline_stage_when_dvc_yaml_declares_th
 def test_check_reports_an_unreadable_dvc_lock_instead_of_a_traceback(tmp_path: Path) -> None:
     """A dvc.lock dvc itself would reject (here: a bare-string out, valid YAML
     in the wrong shape) is this project's defect, reported as one error
-    finding that names the file -- `check`, `publish` and `register` all
+    finding that names the file -- `check`, `release` and `register` all
     route through the gate, and none of them may traceback on it.
 
     Mutation: make `_unreadable_dvc_files` accept any YAML shape -> the

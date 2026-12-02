@@ -1,4 +1,4 @@
-"""Atomic-write helpers shared by publish, config_ops, and fast-sync.
+"""Atomic-write helpers shared by release, init, config_ops, and fast-sync.
 
 Imports only stdlib (os, pathlib, uuid) — safe to import from anywhere.
 """
@@ -55,7 +55,7 @@ def _try_fsync_parent_dir(path: Path) -> None:
 # The default temp name must END in this, and it must stay a suffix the
 # scaffolded ignore files already match (`*.tmp`, in both `files/gitignore.txt`
 # and `files/dvcignore.txt`). A hard kill between the open and the rename
-# strands the temp, and `publish` commits through `commit_all`, which is
+# strands the temp, and `register` commits the registry cache through `commit_all`, which is
 # `git add -A` (`_registry_git_ops.py`). Under a non-matching tail those
 # orphans go from invisible to committed into the registry -- and changing the
 # scaffold templates instead would only reach repos scaffolded from then on,
@@ -76,7 +76,7 @@ def _atomic_write_text(
     slow filesystem.
 
     The temp name and its open flags are the load-bearing part, and all three
-    copies of this body (``publish._atomic_write_json``,
+    copies of this body (the old ``publish._atomic_write_json``,
     ``config_ops._atomic_write_yaml``, ``enclave.EnclaveManifest.save``) got
     them wrong. They derived the temp as
     ``path.with_suffix(path.suffix + ".tmp")`` and wrote it with

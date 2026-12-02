@@ -2,7 +2,7 @@
 
 Strategy: real local `git` for everything that's fast and authentic on the
 local machine (clone, fetch, reset, checkout, commit, push). Stubs only the
-`gh` operations (`open_pr`, `pr_exists_for_branch`).
+`gh` operation (`open_pr`).
 
 A test fixture sets up a local bare repo as the "remote", and `push_branch`
 pushes for real into that bare repo. `open_pr`:
@@ -17,9 +17,8 @@ This means: after `client.register(m)` against a fake-backed
 (the entry is on main). In production, the entry would not be visible
 until the human merged the PR.
 
-Set `auto_merge_pr=False` to model production instead — the PR stays open
-and `main` does not carry the entry, which is the state that exercises the
-reuse-the-open-PR path in `GitCatalogClient.update`.
+Set `auto_merge_pr=False` to model production instead: the PR stays open
+and `main` does not carry the entry.
 """
 
 from __future__ import annotations
@@ -69,12 +68,10 @@ class _FakeRegistryGitOps:
     reset_hard_calls: list[ResetHardCall] = field(default_factory=list)
     clone_calls: list[CloneCall] = field(default_factory=list)
     auto_merge_pr: bool = True
-    pr_exists_calls: list[str] = field(default_factory=list)
     tag_raises: Exception | None = None
     commit_all_raises: Exception | None = None
     push_with_tag_raises: Exception | None = None
     push_with_tag_calls: list[tuple[Path, str]] = field(default_factory=list)
-    force_dirty: bool = False
     current_commit_value: str = "abcdef0"
     access_checks: list[tuple[Path, str, bool]] = field(default_factory=list)
 
@@ -119,18 +116,6 @@ class _FakeRegistryGitOps:
         # Mirrors production: -B force-creates-or-resets so retries work.
         self._git(["checkout", "-B", branch], cwd=repo_dir)
 
-    def remote_branch_exists(self, repo_dir: Path, branch: str) -> bool:
-        out = self._git(
-            ["ls-remote", "--heads", "origin", f"refs/heads/{branch}"], cwd=repo_dir,
-        )
-        return bool(out.strip())
-
-    def checkout_remote_branch(self, repo_dir: Path, branch: str) -> None:
-        # Same three commands as production.
-        self._git(["fetch", "origin", branch], cwd=repo_dir)
-        self._git(["checkout", "-B", branch], cwd=repo_dir)
-        self._git(["reset", "--hard", "FETCH_HEAD"], cwd=repo_dir)
-
     def commit_all(self, repo_dir: Path, message: str) -> None:
         if self.commit_all_raises:
             raise self.commit_all_raises
@@ -174,23 +159,12 @@ class _FakeRegistryGitOps:
             self._git(["tag", "-a", name, "-m", message], cwd=work_dir)
         except subprocess.CalledProcessError as e:
             # The Protocol forbids a bare CalledProcessError reaching a
-            # caller, so make the same translation production does. publish
-            # routes on this type to tell an idempotent rerun from a real
-            # tag collision, and a fake that leaks the raw error hides the
-            # whole branch.
+            # caller, so make the same translation production does: a fake
+            # that leaks the raw error hides the typed collision.
             if "already exists" in (e.stderr or ""):
                 from mintd._registry_git_ops import GitTagAlreadyExists
                 raise GitTagAlreadyExists(name, str(work_dir)) from e
             raise
-
-    def tag_points_at_head(self, work_dir: Path, name: str) -> bool:
-        return name in self._git(["tag", "--points-at", "HEAD"], cwd=work_dir).split()
-
-    def is_working_tree_clean(self, work_dir: Path) -> bool:
-        if self.force_dirty:
-            return False
-        stdout = self._git(["status", "--porcelain"], cwd=work_dir)
-        return stdout.strip() == ""
 
     def uncommitted_pointers(self, work_dir: Path) -> list[str]:
         # Delegates: this fake's `_git` leaks `CalledProcessError`, and the CLI
@@ -304,11 +278,6 @@ class _FakeRegistryGitOps:
         if self.auto_merge_pr:
             self._git(["push", "origin", f"{branch}:{base}"], cwd=repo_dir)
         return pr.number
-
-    def pr_exists_for_branch(self, repo_dir: Path, branch: str) -> int | None:
-        self.pr_exists_calls.append(branch)
-        pr = self.open_prs.get(branch)
-        return pr.number if pr else None
 
     # ------------------------------------------------------------------
     # Helpers

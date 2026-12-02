@@ -36,7 +36,7 @@ from pydantic import ValidationError
 
 from .errors import MintdError
 from .model import Metadata
-from .publish import atomic_write_json
+from ._atomic import _atomic_write_text
 
 
 class MetadataMigrateError(Exception):
@@ -246,7 +246,7 @@ def apply_metadata_migration(
 ) -> MigrationReport:
     """Read ``path/metadata.json``, migrate, validate, atomically write.
 
-    ``path`` is a project directory (the same shape as ``mintd publish [PATH]``).
+    ``path`` is a project directory (the same shape as ``mintd register [PATH]``).
     Raises :class:`MetadataAlreadyV2` if the file's ``schema_version`` already
     starts with ``"2."``. Raises :class:`MetadataMigrateError` if the migrated
     dict fails :class:`Metadata` validation. Returns the
@@ -296,7 +296,7 @@ def apply_metadata_migration(
     report.dropped.extend(_find_dropped_keys(v2_data, modeled))
 
     if not dry_run:
-        atomic_write_json(metadata_path, canonical)
+        _atomic_write_text(metadata_path, canonical)
 
     return report
 

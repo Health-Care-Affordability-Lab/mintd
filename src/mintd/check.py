@@ -1,8 +1,8 @@
 """Unified project validation.
 
 This is the single source of validation findings for any mintd project.
-Other modules (publish, the `mintd registry register` preflight, the bump
-verbs) query check_project() instead of re-implementing checks.
+Other modules (release, the `mintd register` preflight, the bump verbs,
+a catalog rebuild) query check_project() instead of re-implementing checks.
 
 Findings are split into two sections, by which artifact they read
 (`CheckFinding.section` also admits "environment", which nothing emits):
@@ -22,7 +22,7 @@ Findings are split into two sections, by which artifact they read
 
 Findings carry one of three severities:
 
-  - error: blocks publish / blocks `mintd registry register`. The project is
+  - error: blocks `mintd release` and `mintd register`. The project is
     not in a valid state.
   - warning: surfaced to the user but does not block. Something is unusual
     or likely-wrong (e.g., the producer is unreachable, or its HEAD differs
@@ -357,7 +357,7 @@ def _producer_findings(project_path: Path, git_ops: RegistryGitOps | None = None
         # (`mintd init` creates one for every type but enclave); a bare
         # metadata.json is not a product that promised anything DVC-delivered.
         if (project_path / ".dvc").is_dir():
-            # `check`, `publish` and `register` all route through here. A
+            # `check`, `release` and `register` all route through here. A
             # dvc.yaml, dvc.lock or pointer file dvc itself would reject (a
             # bad merge's conflict markers, a hand edit) is this project's
             # defect to report by name -- not a traceback out of the gate, and
@@ -388,7 +388,7 @@ def _producer_findings(project_path: Path, git_ops: RegistryGitOps | None = None
                     project_path, pointers, inspection.dvc_remote_name or "", git_ops))
                 # A folder pointer's list read against the folder on disk:
                 # the only reference that shows a list cut at an entry, or
-                # recorded before files were added. Publish refuses it too.
+                # recorded before files were added. Release refuses it too.
                 try:
                     unlisted = unlisted_on_disk(project_path, [*pointers, *pushed_lockfiles(project_path)],
                                                 remote=inspection.dvc_remote_name or "")
@@ -1148,7 +1148,7 @@ def _check_data_products_delivery(
     Before this gate the producer's own `check` compared `primary` against
     `outputs[]` as text and never asked DVC: a product could declare a path
     DVC tracks nowhere, or one pushed before its remote became version-aware
-    (no S3 version IDs), pass `check`, publish, and hand every consumer an
+    (no S3 version IDs), pass `check`, be released, and hand every consumer an
     empty directory at exit 0.
 
     The declared set is the primary first, then `outputs[].path`, deduplicated
@@ -1431,9 +1431,8 @@ def _consumer_findings_from_dvc(
         #
         # Reading the pin needs no network, so this runs ABOVE the `upgrades`
         # gate: below it, plain `check` rendered an unpinned import as a clean
-        # `[info] imported <path> from <repo>@` and exited 0, and `publish` /
-        # `registry register` (both `check_project(upgrades=False)`) let it
-        # through.
+        # `[info] imported <path> from <repo>@` and exited 0, and the gates built
+        # on `check_project(upgrades=False)` let it through.
         # A pin that isn't a plain rev (`_producer_git_ops.is_plain_rev`) is refused
         # here too, naming its `.dvc` file: git would read `--exec=<cmd>` as an option.
         if not is_plain_rev(dep.contract_pin):
@@ -2168,8 +2167,8 @@ def _drift_finding_from_views(
 ) -> CheckFinding:
     """D-C: drift = the producer's DVC pointer md5 for your path differs
     pin-vs-HEAD. Producer *metadata* carries no per-output content identity
-    (`last_published` is a per-publish stamp), so bytes committed without a
-    `mintd publish` still count — the pointer is the ground truth.
+    (`last_published` was a per-publish stamp, and a release only tags), so bytes
+    committed without a release still count — the pointer is the ground truth.
 
     An unreadable pointer is `drift_unknown`, never `up_to_date`: silent
     degradation to "up to date" is the bug class this lane exists to kill.

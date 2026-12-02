@@ -14,7 +14,6 @@ This seam:
 from __future__ import annotations
 
 import functools
-import json
 import os
 import re
 import shlex
@@ -619,8 +618,6 @@ class RegistryGitOps(Protocol):
     def reset_hard(self, repo_dir: Path, ref: str) -> None: ...
     def checkout(self, repo_dir: Path, ref: str, *, force: bool = False) -> None: ...
     def checkout_new_branch(self, repo_dir: Path, branch: str) -> None: ...
-    def remote_branch_exists(self, repo_dir: Path, branch: str) -> bool: ...
-    def checkout_remote_branch(self, repo_dir: Path, branch: str) -> None: ...
     def index_entries(self, work_dir: Path, names: list[str]) -> dict[str, str]: ...
     def ignored_files(self, work_dir: Path, paths: list[str]) -> list[str]: ...
     def listed_files(self, work_dir: Path, paths: list[str]) -> list[str]: ...
@@ -629,8 +626,6 @@ class RegistryGitOps(Protocol):
     def push_branch(self, repo_dir: Path, branch: str) -> None: ...
     def push_with_tag(self, work_dir: Path, tag: str) -> None: ...
     def tag(self, work_dir: Path, name: str, message: str) -> None: ...
-    def tag_points_at_head(self, work_dir: Path, name: str) -> bool: ...
-    def is_working_tree_clean(self, work_dir: Path) -> bool: ...
     def uncommitted_pointers(self, work_dir: Path) -> list[str]: ...
     def uncommitted_files(self, work_dir: Path) -> list[str]: ...
     def current_commit(self, work_dir: Path) -> str: ...
@@ -661,7 +656,6 @@ class RegistryGitOps(Protocol):
         base: str = "main",
         head: str | None = None,
     ) -> int: ...
-    def pr_exists_for_branch(self, repo_dir: Path, branch: str) -> int | None: ...
     def require_github_access(self, work_dir: Path, remote: str = "origin", *, push: bool = False) -> None:
         """Before anything is written: GitHub access for where ``remote``
         fetches from, or with ``push`` for every URL it pushes to."""
@@ -774,36 +768,6 @@ class SubprocessRegistryGitOps:
         # origin/main baseline.
         self._git(["checkout", "-B", branch], cwd=repo_dir)
 
-    def remote_branch_exists(self, repo_dir: Path, branch: str) -> bool:
-        """Whether the registry already has ``branch``.
-
-        Asked of the remote, not of local refs: the registry cache is a
-        ``--depth=1`` (single-branch) clone, so local refs only ever know
-        about ``main``.
-        """
-        out = self._git(
-            ["ls-remote", "--heads", "origin", f"refs/heads/{branch}"],
-            cwd=repo_dir,
-        )
-        return bool(out.strip())
-
-    def checkout_remote_branch(self, repo_dir: Path, branch: str) -> None:
-        """Point the local ``branch`` at the registry's copy of it.
-
-        The refspec is explicit on purpose: the registry cache is a
-        ``--depth=1`` clone (see ``clone``), which implies ``--single-branch``,
-        so a plain ``fetch origin`` only ever updates ``origin/main`` and a
-        branch an earlier publish pushed is invisible locally.
-
-        ``reset --hard`` rather than ``checkout -B <branch> FETCH_HEAD``: the
-        cache carries an untracked ``.mintd_pending.json`` that the branch
-        tracks, and checkout refuses to overwrite untracked files while reset
-        clobbers them (the same trade ``ensure_fresh`` already makes).
-        """
-        self._git(["fetch", "origin", branch], cwd=repo_dir)
-        self._git(["checkout", "-B", branch], cwd=repo_dir)
-        self._git(["reset", "--hard", "FETCH_HEAD"], cwd=repo_dir)
-
     def commit_all(self, repo_dir: Path, message: str) -> None:
         self._git(["add", "-A"], cwd=repo_dir)
         self._git(["commit", "-m", message], cwd=repo_dir)
@@ -899,18 +863,6 @@ class SubprocessRegistryGitOps:
         """
         self._git(["push", "--atomic", "origin", "HEAD", f"refs/tags/{tag}"], cwd=work_dir)
 
-    def tag_points_at_head(self, work_dir: Path, name: str) -> bool:
-        """Is ``name`` an existing tag on the current commit?
-
-        Asked after ``tag`` reports a collision, to tell an idempotent rerun
-        (the tag a previous attempt left at this very commit) from a real one
-        (a tag of the same name somewhere else), and by `publish` before it
-        re-publishes a version the catalog already lists, as the sign of such
-        a rerun. Tag names cannot contain whitespace, so ``split()`` is an
-        exact match.
-        """
-        return name in self._git(["tag", "--points-at", "HEAD"], cwd=work_dir).split()
-
     def tag(self, work_dir: Path, name: str, message: str) -> None:
         try:
             self._git(["tag", "-a", name, "-m", message], cwd=work_dir)
@@ -918,10 +870,6 @@ class SubprocessRegistryGitOps:
             if "already exists" in e.stderr:
                 raise GitTagAlreadyExists(name, str(work_dir)) from e
             raise GitTagError(e.command, e.stderr) from e
-
-    def is_working_tree_clean(self, work_dir: Path) -> bool:
-        stdout = self._git(["status", "--porcelain"], cwd=work_dir)
-        return stdout.strip() == ""
 
     def uncommitted_pointers(self, work_dir: Path) -> list[str]:
         """The `.dvc` / `dvc.lock` files anywhere in the repo that differ
@@ -934,8 +882,8 @@ class SubprocessRegistryGitOps:
 
     def uncommitted_files(self, work_dir: Path) -> list[str]:
         """Everything `git status` shows: tracked changes and untracked files
-        not ignored, an untracked directory as one ``dir/`` entry. `registry
-        register` refuses on any, as `publish` does, because importers read
+        not ignored, an untracked directory as one ``dir/`` entry. `register`
+        refuses on any, as `release` does, because importers read
         the commit and no list of the files they need stays complete."""
         return self._uncommitted(work_dir, (), untracked="normal")
 
@@ -1184,16 +1132,6 @@ class SubprocessRegistryGitOps:
             return int(url.rsplit("/", 1)[-1])
         except (IndexError, ValueError) as e:
             raise GitOpError(["gh", "pr", "create"], f"could not parse PR number from: {url}") from e
-
-    def pr_exists_for_branch(self, repo_dir: Path, branch: str) -> int | None:
-        result = self._gh(
-            ["pr", "list", "--head", branch, "--state", "open", "--json", "number"],
-            cwd=repo_dir,
-        )
-        items = json.loads(result.strip() or "[]")
-        if not items:
-            return None
-        return int(items[0]["number"])
 
     # ------------------------------------------------------------------
     # Helpers

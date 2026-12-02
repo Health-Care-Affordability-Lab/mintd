@@ -39,7 +39,7 @@ MODULES = {
     "_templates/__init__.py", "_templates/_render.py", "_templates/engine.py", "_templates/languages.py",
     "_templates/scaffolds.py", "catalog.py", "check.py", "cli.py", "config_ops.py", "data.py", "data_ops.py",
     "enclave.py", "errors.py", "imports.py", "init.py", "metadata_migrate.py", "model.py",
-    "pending_registrations.py", "producer.py", "publish.py", "release.py", "schema_ops.py",
+    "pending_registrations.py", "producer.py", "release.py", "schema_ops.py",
 }
 
 
@@ -110,7 +110,7 @@ LAYER_CROSSINGS = {("_cache_ops", "cli")}
 
 
 def test_imports_point_down_the_layers() -> None:
-    """CLI, then operations, then boundary modules. Mutation: `_s3` importing `publish` -> red."""
+    """CLI, then operations, then boundary modules. Mutation: `_s3` importing `release` -> red."""
     edges = _imports()
     ops = {b for _, b in edges if not b.startswith("_")} - CORE - {"cli"}
     crossings = {(a, b) for a, b in edges
@@ -133,7 +133,7 @@ CYCLE_CLOSERS = {
     ("_cache_ops", "cli"), ("_producer_git_ops", "_registry_git_ops"), ("_registry_git_ops", "_producer_git_ops"),
     ("_registry_git_ops", "_subprocess"), ("catalog", "_catalog_cache"), ("catalog", "_catalog_serializer"),
     ("catalog", "check"), ("catalog", "model"), ("check", "data"), ("check", "enclave"),
-    ("errors", "_registry_git_ops"), ("publish", "data_ops"), ("_templates", "model"),
+    ("errors", "_registry_git_ops"), ("_templates", "model"),
 }
 
 
