@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 import pytest
 
-from tests._harness.access import REAL_RUN, is_access_check
+from tests._harness.access import answer_access_check, is_access_check
 
 from mintd._producer_git_ops import FetchError, GitArchiveFetcher
 
@@ -54,7 +54,8 @@ def _make_symlink_tar() -> bytes:
 class _Dispatcher:
     """Mock for `subprocess.run`. Routes by the first non-flag argument and
     respects the `text=` kwarg per the real subprocess contract. The access
-    check's commands pass through to the real one.
+    check's commands get the hermetic gh's and git's answers. Nothing runs
+    for real: a call the plan doesn't name raises at once, naming it.
     """
 
     def __init__(self, plan: dict[str, dict[str, Any]]) -> None:
@@ -63,7 +64,7 @@ class _Dispatcher:
 
     def __call__(self, argv: list[str], **kwargs: Any) -> Any:
         if is_access_check(argv):
-            return REAL_RUN(argv, **kwargs)
+            return answer_access_check(argv)
         self.calls.append(argv)
         subcmd = self._subcmd_for(argv)
         spec = self.plan.get(subcmd)
