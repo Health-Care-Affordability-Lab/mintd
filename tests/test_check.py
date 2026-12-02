@@ -3094,3 +3094,59 @@ def test_a_finding_names_its_file_else_its_field_else_the_project(source, field_
     finding = CheckFinding(severity="error", section="producer", message="m", kind="metadata_invalid",
                            source=source, field_path=field_path)
     assert finding.location == shown
+
+
+# ---------------------------------------------------------------------------
+# A producer's pointer at a pin, read as dvc reads it
+# ---------------------------------------------------------------------------
+
+
+def _import_findings(tmp_path: Path, producer_path: str, served: dict[str, tuple[bytes, bytes]]) -> list[CheckFinding]:
+    """`check --upgrades` consumer findings for an import of `producer_path`, the producer serving each file in
+    `served` as `(at the pin, at HEAD)` and no other."""
+    from tests._harness.consumer import Import, write_import
+
+    _write_metadata(tmp_path)
+    write_import(tmp_path, Import(name="demo-map", producer_url=_VIEW_REPO, pin=_PIN, producer_path=producer_path,
+                                  local_path="imported"))
+    views = {_PIN: _view_with_primary(producer_path, pin=_PIN), "": _view_with_primary(producer_path, pin=_HEAD)}
+    store = {(_VIEW_REPO, rev, name): body for name, pair in served.items() for rev, body in zip((_PIN, _HEAD), pair, strict=True)}
+    findings = check_project(tmp_path, upgrades=True, producer_view_factory=_factory_by_pin(views),
+                             fetcher=_fetcher_serving(store))
+    return [f for f in findings if f.section == "consumer"]
+
+
+def test_a_producer_pointer_naming_a_file_twice_is_unreadable_not_up_to_date(tmp_path: Path) -> None:
+    """A list naming a.csv twice answers for one file with two md5s: unreadable, never absent, which `bump` would
+    read as the producer dropping it. Mutations: a no-op `refuse_a_path_listed_twice` -> up_to_date, red; drop
+    `absent_so_far = False` where the refusal is caught -> "not published at the producer's HEAD", red."""
+    twice = _files_pointer(("a.csv", "a" * 32), ("a.csv", "b" * 32))
+
+    (finding,) = _import_findings(tmp_path, _OUT, {_OUT_PTR: (twice, twice)})
+    assert (finding.kind, "no readable .dvc or dvc.lock" in finding.message) == ("drift_unknown", True)
+
+
+def _lock(path: str, md5: str) -> bytes:
+    return f"schema: '2.0'\nstages:\n  build:\n    cmd: run\n    outs:\n    - path: {path}\n      md5: {md5}\n      size: 1\n".encode()
+
+
+#: A producer path -> each file the producer serves for it, built from its out's md5.
+_SERVED_WITH_NO = {
+    "outputs/NO/": {"outputs/NO.dvc": lambda md5: _files_pointer(("a.csv", md5), path="NO")},
+    "NO/": {"dvc.lock": lambda md5: _lock("NO", md5)},
+    "NO/final/": {"dvc.yaml": lambda md5: b"stages:\n  build:\n    wdir: NO\n    cmd: run\n    outs:\n    - final\n",
+                  "dvc.lock": lambda md5: _lock("final", md5)},
+}
+
+
+@pytest.mark.parametrize("producer_path", _SERVED_WITH_NO, ids=["dvc-file", "dvc-lock", "dvc-yaml-wdir"])
+@pytest.mark.parametrize("head_md5, kind", [("a" * 32, "up_to_date"), ("z" * 32, "drift")], ids=["unchanged", "moved"])
+def test_a_producer_file_at_a_pin_is_read_as_dvc_reads_it(tmp_path: Path, producer_path: str, head_md5: str,
+                                                          kind: str) -> None:
+    """dvc writes `path: NO` (a folder per country) unquoted in a `.dvc` file and `dvc.lock`, and `wdir: NO` in
+    `dvc.yaml`. Read as YAML 1.1, NO was the value false, so check couldn't tell whether the output changed.
+    Mutation: read any one of the three with `yaml.safe_load` again -> its two cases red."""
+    served = {name: (build("a" * 32), build(head_md5)) for name, build in _SERVED_WITH_NO[producer_path].items()}
+
+    assert [f.kind for f in _import_findings(tmp_path, producer_path, served)] == [kind]
+

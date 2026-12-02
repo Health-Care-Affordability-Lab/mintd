@@ -45,7 +45,7 @@ from pydantic import ValidationError
 # `_dvc_state` imports no mintd module but the leaf `errors`; `_cache_ops` imports `_dvc_state`,
 # so this module must never import `_cache_ops` at module level.
 from ._dvc_state import Delivery, DeliveryState, _all_dvc_outs, abbreviate, delivery, path_covers
-from ._pin_proof import unlisted_on_disk
+from ._pin_proof import Scope, unlisted_on_disk
 from ._push_verify import pushed_lockfiles
 from ._dvc_state import (
     PointerCutShort,
@@ -54,6 +54,7 @@ from ._dvc_state import (
     discover_all_outs,
     load12,
     normalize_target,
+    refuse_a_path_listed_twice,
     resolve_out,
     stage_wdir,
     wdir_map,
@@ -782,7 +783,7 @@ def _check_remote(
 
     from ._atomic import write_tree
     from ._dvc_state import dvc_cache_dir
-    from ._pin_proof import CacheHashes, prove_pins, publishable_scope
+    from ._pin_proof import CacheHashes, prove_pins
     from ._push_verify import (
         PushRefused,
         default_for_pins,
@@ -836,8 +837,9 @@ def _check_remote(
         for where, root, listed in roots:
             if where == "at HEAD":  # the working tree's are the offline screen's
                 findings.extend(_unreadable_at(root, listed, "at HEAD", project_path))
-            scope = publishable_scope(root, remote=remote.name, prefix=remote.prefix, cache_dir=cache.cache_dir,
-                                      dvc_files=listed)
+            scope, refused = _tree_pins(root, listed, where, remote=remote.name, prefix=remote.prefix,
+                                        cache_dir=cache.cache_dir)
+            findings.extend(refused)
             trees[where] = [e for e in scope.entries if in_scope(e.out)]
             bare[where] = [o for o in scope.unrecoverable if in_scope(o.path)]
     if nested:
@@ -896,6 +898,20 @@ def _check_remote(
                   else _remote_hint(project_path, pointer, label, severity)),
         ))
     return findings
+
+
+def _tree_pins(root: Path, listed: list[str], where: str, *, remote: str, prefix: str,
+               cache_dir: Path) -> tuple[Scope, list[CheckFinding]]:
+    """``check --remote``'s read of one tree's pins. A file the pin readers
+    refuse (a file list naming a path twice) leaves none of them read, and is
+    an error naming it."""
+    from ._pin_proof import publishable_scope
+
+    try:
+        return publishable_scope(root, remote=remote, prefix=prefix, cache_dir=cache_dir, dvc_files=listed), []
+    except PointerCutShort as exc:
+        return Scope(()), [CheckFinding(severity="error", section="producer", kind="remote_unchecked",
+                                        message=f"the pins {where} aren't checked: {exc}", hint=exc.hint)]
 
 
 def _unreadable_at(root: Path, pointers: list[str], where: str, project_path: Path) -> list[CheckFinding]:
@@ -963,7 +979,6 @@ def check_staged(project_path: Path, git_ops: RegistryGitOps | None = None) -> l
     from ._atomic import write_tree
     from ._dvc_invoke import dvc_root
     from ._dvc_state import DvcFileEntry, dir_manifest_md5, dvc_cache_dir
-    from ._pin_proof import publishable_scope
     from ._push_verify import PushRefused, default_for_pins, in_subrepo, pinned_remote
     from ._registry_git_ops import SubprocessRegistryGitOps
 
@@ -1045,27 +1060,17 @@ def check_staged(project_path: Path, git_ops: RegistryGitOps | None = None) -> l
                 severity="warning", section="producer", kind="staged_unchecked",
                 message=f"only the root dvc.lock is read, so the pins in {abbreviate(nested)} aren't checked",
             ))
-        scopes = {which: publishable_scope(root, remote=name, prefix="", cache_dir=dvc_cache_dir(project_path),
-                                           dvc_files=[p for p in (changed if which == "head" else dvc_files)
-                                                      if p.endswith(".dvc")])
-                  for which, root in roots.items()}
-        bare = {(o.pointer, o.path): _raw_out_md5(roots["staged"], o.pointer, o.stage, o.index)
-                for o in scopes["staged"].unrecoverable}
-        # HEAD's copy read as "no outs" would hide every ID it records. That
-        # matters only when the staged commit records a file with no ID.
-        could_drop = bool(bare) or any(not e.version_id for e in scopes["staged"].entries)
-        head_unreadable = _unreadable_dvc_files(  # a new pointer has no HEAD copy
-            roots["head"], [p for p in changed if p.endswith(".dvc") and (roots["head"] / p).is_file()])
-        if could_drop and head_unreadable:
-            return [*findings, *(f for rel, why in head_unreadable for f in unchecked(
-                f"HEAD's {rel} can't be read ({why}), so the IDs it records can't be compared",
-                hint="run mintd data push, which records the IDs, then commit"))]
+        pins = _pins_to_compare(roots, dvc_files, changed, remote=name, cache_dir=dvc_cache_dir(project_path),
+                                unchecked=unchecked)
+        if isinstance(pins, list):
+            return [*findings, *pins]
+        staged_scope, head_scope, bare = pins
     # A file's ID is dropped when HEAD records one for its bytes and no staged
     # entry for those bytes at that key still does (two pointers can record one key).
-    pinned = {(e.path, e.md5) for e in scopes["head"].entries if e.version_id}  # HEAD's, by S3 identity
-    kept = {(e.path, e.md5) for e in scopes["staged"].entries if e.version_id}
+    pinned = {(e.path, e.md5) for e in head_scope.entries if e.version_id}  # HEAD's, by S3 identity
+    kept = {(e.path, e.md5) for e in staged_scope.entries if e.version_id}
     dropped: dict[str, list[str]] = {}
-    for e in scopes["staged"].entries:
+    for e in staged_scope.entries:
         if not e.version_id and (e.path, e.md5) in pinned - kept:
             dropped.setdefault(e.pointer, []).append(e.path)
     # A staged folder out recorded as a bare .dir md5 whose tree isn't cached
@@ -1073,7 +1078,7 @@ def check_staged(project_path: Path, git_ops: RegistryGitOps | None = None) -> l
     # same files, and every ID HEAD recorded for them is gone.
     for (pointer, out), md5 in bare.items():
         # once per file: two of HEAD's pointers can record the same folder
-        files = list({(e.relpath, e.md5): e for e in scopes["head"].entries if e.out == out}.values())
+        files = list({(e.relpath, e.md5): e for e in head_scope.entries if e.out == out}.values())
         tree = dir_manifest_md5([DvcFileEntry(md5=e.md5, relpath=e.relpath or "", size=e.size or 0) for e in files])
         lost = [e.path for e in files if e.version_id and (e.path, e.md5) not in kept]
         if files and md5 == tree and lost:
@@ -1083,6 +1088,43 @@ def check_staged(project_path: Path, git_ops: RegistryGitOps | None = None) -> l
         message=f"{pointer} drops S3 version IDs from {len(paths)} unchanged file(s) ({abbreviate(sorted(paths))})",
         hint="run mintd data push, which puts them back, then commit",
     ) for pointer, paths in sorted(dropped.items()))]
+
+
+def _pins_to_compare(
+    roots: dict[str, Path], dvc_files: list[str], changed: list[str], *, remote: str, cache_dir: Path,
+    unchecked: Callable[..., list[CheckFinding]],
+) -> tuple[Scope, Scope, dict[tuple[str, str], str]] | list[CheckFinding]:
+    """For ``check_staged``: the staged and HEAD pins to compare, with the
+    staged folder outs recorded as a bare tree hash (their md5s); or what to
+    report instead. That's nothing when the commit records every file's ID,
+    since it then drops none whatever HEAD's copies say. Otherwise it's why a
+    tree can't be read: HEAD's copy of a changed pointer dvc couldn't read
+    (screened before HEAD is read, since read as "no outs" it would hide
+    every ID it records), or a file the pin readers refuse past the screens,
+    such as a lock with no dvc.yaml, which dvc never opens."""
+    from ._pin_proof import publishable_scope
+
+    try:
+        staged = publishable_scope(roots["staged"], remote=remote, prefix="", cache_dir=cache_dir,
+                                   dvc_files=dvc_files)
+    except PointerCutShort as exc:
+        return unchecked(str(exc), hint=exc.hint)
+    bare = {(o.pointer, o.path): _raw_out_md5(roots["staged"], o.pointer, o.stage, o.index)
+            for o in staged.unrecoverable}
+    if not bare and all(e.version_id for e in staged.entries):
+        return []
+    hint = "run mintd data push, which records the IDs, then commit"
+    head_unreadable = _unreadable_dvc_files(  # a new pointer has no HEAD copy
+        roots["head"], [p for p in changed if p.endswith(".dvc") and (roots["head"] / p).is_file()])
+    if head_unreadable:
+        return [f for rel, why in head_unreadable for f in unchecked(
+            f"HEAD's {rel} can't be read ({why}), so the IDs it records can't be compared", hint=hint)]
+    try:
+        head = publishable_scope(roots["head"], remote=remote, prefix="", cache_dir=cache_dir,
+                                 dvc_files=[p for p in changed if p.endswith(".dvc")])
+    except PointerCutShort as exc:
+        return unchecked(f"HEAD's copies can't be read ({exc}), so the IDs they record can't be compared", hint=hint)
+    return staged, head, bare
 
 
 def _check_data_products_delivery(
@@ -1753,11 +1795,17 @@ def _pointer_md5(
                     absent_so_far = False
                 continue
             try:
-                data = yaml.safe_load(raw)
-            except yaml.YAMLError:
+                data = _producer_doc(raw)
+            except ValueError:
                 absent_so_far = False
                 continue
-        md5 = _match_out_md5(data, clean, base_dir=base_dir)
+        try:
+            md5 = _match_out_md5(data, clean, base_dir=base_dir)
+        except PointerCutShort:
+            # A file list naming a path twice answers for one file with two
+            # md5s: unreadable, never a pick of one entry.
+            absent_so_far = False
+            continue
         # A `.outs` digest is a SET identity over the outs beneath the path;
         # with a stage dropped the set is incomplete, and a missing member
         # would read as "vanished" — drift that `bump` acts on. An exact or
@@ -1768,6 +1816,19 @@ def _pointer_md5(
         # A readable document with no matching out is absence evidence.
     memo[key] = verdict = _POINTER_ABSENT if absent_so_far else None
     return verdict
+
+
+def _producer_doc(raw: bytes) -> Any:
+    """A file fetched from the producer at a pin, read as dvc reads it
+    (``load12``, YAML 1.2), as every local reader of a pointer already does.
+    PyYAML's YAML 1.1 reads an unquoted ``NO`` or ``on`` as a boolean, and a
+    path dvc wrote that way never matched. ValueError when it isn't UTF-8 YAML."""
+    from ruamel.yaml import YAMLError
+
+    try:
+        return load12(raw.decode("utf-8"))
+    except (YAMLError, UnicodeDecodeError) as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _pointer_candidates(clean: str) -> list[tuple[str, str]]:
@@ -1813,10 +1874,10 @@ def _resolved_lock(
         return memo[key]
     result: tuple[Any, bool] | None
     try:
-        data = yaml.safe_load(fetcher.fetch_path_at(repo, pin, "dvc.lock"))
+        data = _producer_doc(fetcher.fetch_path_at(repo, pin, "dvc.lock"))
     except FetchError as e:
         result = ({}, False) if e.reason == FetchError.Reason.PATH_MISSING else None
-    except yaml.YAMLError:
+    except ValueError:
         result = None
     else:
         # `dvc.lock` records each out relative to its stage's `wdir`, and the
@@ -1851,12 +1912,12 @@ def _stage_wdirs(
         return memo[key]
     resolved: dict[str, str | None] | None
     try:
-        resolved = wdir_map(yaml.safe_load(fetcher.fetch_path_at(repo, pin, "dvc.yaml")))
+        resolved = wdir_map(_producer_doc(fetcher.fetch_path_at(repo, pin, "dvc.yaml")))
     except FetchError as e:
         # Only "the file is not there" is evidence about the producer; every
         # other reason is evidence about the network.
         resolved = {} if e.reason == FetchError.Reason.PATH_MISSING else None
-    except yaml.YAMLError:
+    except ValueError:
         resolved = None
     memo[key] = resolved
     return resolved
@@ -1922,6 +1983,9 @@ def _out_identity(out: dict[str, Any], subpath: str = "") -> str | None:
     """
     md5 = out.get("md5")
     files = out.get("files")
+    if isinstance(files, list):
+        refuse_a_path_listed_twice("the producer's pointer", f"the file list of {out.get('path')}",
+                                   [e.get("relpath") for e in files if isinstance(e, dict)])
     if subpath:
         if isinstance(files, list):
             beneath: list[tuple[str, str]] = []

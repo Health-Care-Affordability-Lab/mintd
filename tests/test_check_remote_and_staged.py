@@ -783,23 +783,26 @@ def _damaged(good: str, damage: str) -> bytes:
     """A pointer dvc would refuse: a merge's conflict markers, cut short
     before its out's path (the cut-short rule's case), not UTF-8 (Latin-1,
     as an editor may save it), with a key twice (PyYAML takes it, dvc's
-    ruamel refuses it), or an impossible date (ruamel raises ValueError)."""
+    ruamel refuses it), an impossible date (ruamel raises ValueError), or
+    a file list naming a.csv twice with two md5s (a merge resolved by hand)."""
     return {"conflict-markers": f"<<<<<<< ours\n{good}=======\n{good}>>>>>>> theirs\n".encode(),
             "cut-short": good[:good.index("  path:")].encode(),
             "not-utf-8": b"# caf\xe9\n" + good.encode(),
             "duplicate-key": f"{good}meta: 1\nmeta: 2\n".encode(),
-            "impossible-date": f"{good}meta:\n  reviewed: 2023-02-29\n".encode()}[damage]
+            "impossible-date": f"{good}meta:\n  reviewed: 2023-02-29\n".encode(),
+            "listed-twice": good.replace("relpath: b.csv", "relpath: a.csv").encode()}[damage]
 
 
-@pytest.mark.parametrize("damage", ["conflict-markers", "not-utf-8", "duplicate-key", "impossible-date"])
+@pytest.mark.parametrize("damage", ["conflict-markers", "not-utf-8", "duplicate-key", "impossible-date",
+                                    "listed-twice"])
 def test_remote_names_a_pointer_it_cant_read_at_head(pushed, damage: str) -> None:
     """A merge left conflict markers in HEAD's pointer (or it was saved as
-    Latin-1) and the working tree was fixed but not committed: importers
-    read the damaged one.
+    Latin-1, or resolved by hand into a list naming a file twice) and the
+    working tree was fixed but not committed: importers read the damaged one.
 
     Mutations: skip the screen at HEAD -> read as no outs, nothing, red;
     write the scratch tree without surrogateescape -> UnicodeEncodeError,
-    red.
+    red; read HEAD's pins with no guard -> listed-twice raises, red.
     """
     proj, *_ = pushed
     good = (proj / "data" / "final.dvc").read_text()
@@ -810,6 +813,32 @@ def test_remote_names_a_pointer_it_cant_read_at_head(pushed, damage: str) -> Non
     assert finding.severity == "error" and finding.message.startswith("could not read data/final.dvc at HEAD: ")
     if damage == "not-utf-8":
         assert finding.message.endswith(": not UTF-8 text (dvc writes UTF-8)")
+
+
+_LOCK_LISTING_A_PATH_TWICE = (
+    "schema: '2.0'\nstages:\n  build:\n    cmd: run\n    outs:\n    - path: data/out\n      hash: md5\n      files:\n"
+    f"      - relpath: a.csv\n        md5: {_md5(b'a')}\n        size: 1\n"
+    f"      - relpath: a.csv\n        md5: {_md5(b'b')}\n        size: 1\n")
+_TWICE = "the file list of data/out lists a path twice, which dvc never writes"
+
+
+@pytest.mark.parametrize("damage", ["a-working-tree-pointer", "a-head-lock-with-no-dvc-yaml"])
+def test_remote_names_the_pins_it_cant_read(pushed, damage: str) -> None:
+    """A file list naming a path twice leaves that tree's pins unread, an error naming the file: the working tree's
+    pointer (the offline screen names it too) or a HEAD lock with no dvc.yaml, which no screen reads as dvc does.
+    Mutations, each red: no guard on the read -> both raise; skip the tree without a finding -> both pass."""
+    proj, *_ = pushed
+    if damage == "a-working-tree-pointer":
+        (proj / "data" / "final.dvc").write_bytes(_damaged((proj / "data" / "final.dvc").read_text(), "listed-twice"))
+        want = ("in the working tree aren't checked: data/final.dvc is cut short or damaged: "
+                "the file list of data/final lists a path twice, which dvc never writes")
+    else:
+        (proj / "dvc.lock").write_text(_LOCK_LISTING_A_PATH_TWICE)
+        _commit(proj)
+        (proj / "dvc.lock").unlink()
+        want = f"at HEAD aren't checked: dvc.lock is cut short or damaged: {_TWICE}"
+    (finding,) = [f for f in check_project(proj, remote=True) if f.kind == "remote_unchecked"]
+    assert (finding.severity, finding.message) == ("error", f"the pins {want}")
 
 
 @pytest.mark.parametrize("where", ["a-pointer", "dvc-yaml"])
@@ -1320,6 +1349,40 @@ def test_staged_screens_the_head_copies_its_comparison_reads(tmp_path: Path, hea
         assert got == []
     else:
         assert [f.message.split(" can't be read")[0] for f in got] == [f"can't check the staged commit: HEAD's {want}"]
+
+
+@pytest.mark.parametrize("head, staged, want", [
+    ("pointer", "fixed", None),
+    ("pointer", "removed", None),
+    ("pointer", "no-ids", "HEAD's data/final.dvc can't be read ("),
+    ("lock", "no-ids", f"HEAD's copies can't be read (dvc.lock is cut short or damaged: {_TWICE}), so the IDs they "
+                       "record can't be compared"),
+    (None, "lock", f"dvc.lock is cut short or damaged: {_TWICE}"),
+], ids=["head-pointer-fixed", "head-pointer-removed", "head-pointer-no-ids", "head-lock-no-ids", "staged-lock"])
+def test_staged_names_a_file_list_naming_a_path_twice(tmp_path: Path, head: str | None, staged: str,
+                                                      want: str | None) -> None:
+    """A list naming a path twice in HEAD's pointer (a merge resolved by hand), or in a root dvc.lock with no
+    dvc.yaml (dvc never opens one, so no screen reads it as dvc does), is named, never raised; a commit that fixes or
+    removes HEAD's pointer drops nothing. Mutations, each red: read HEAD's pins before ruling out a drop -> fixed and
+    removed raise; screen HEAD after reading them -> head-pointer-no-ids; no guard on a tree's read -> its lock case."""
+    proj, files = _pinned_repo(tmp_path)
+    if head == "pointer":
+        (proj / "data" / "final.dvc").write_bytes(_damaged((proj / "data" / "final.dvc").read_text(), "listed-twice"))
+    elif head == "lock":
+        (proj / "dvc.lock").write_text(_LOCK_LISTING_A_PATH_TWICE)
+    if head:
+        _commit(proj)
+    if staged == "removed":
+        _git(proj, "rm", "-q", "data/final.dvc")
+    elif staged == "lock":
+        (proj / "dvc.lock").write_text(_LOCK_LISTING_A_PATH_TWICE)
+        _git(proj, "add", "dvc.lock")
+    else:
+        _folder_pointer(proj, "final", {rel: (md5, vid if staged == "fixed" else None) for rel, (md5, vid) in files.items()})
+        _git(proj, "add", "data/final.dvc")
+    got = check_staged(proj)
+    assert [(f.severity, f.kind) for f in got] == ([] if want is None else [("error", "staged_unchecked")])
+    assert all(f.message.startswith(f"can't check the staged commit: {want}") for f in got), got
 
 
 @pytest.mark.parametrize("setting", ['version_aware = "true"', "worktree = true"])
