@@ -52,10 +52,11 @@ def _make_symlink_tar() -> bytes:
 
 
 class _Dispatcher:
-    """Mock for `subprocess.run`. Routes by the first non-flag argument and
-    respects the `text=` kwarg per the real subprocess contract. The access
-    check's commands get the hermetic gh's and git's answers. Nothing runs
-    for real: a call the plan doesn't name raises at once, naming it.
+    """Mock for `subprocess.run`. Routes by the first of `archive`, `clone`,
+    `fetch` and `show` in the call, and respects the `text=` kwarg per the
+    real subprocess contract. The access check's commands get the hermetic
+    gh's and git's answers. Nothing runs for real: a call the plan doesn't
+    name raises at once, naming it.
     """
 
     def __init__(self, plan: dict[str, dict[str, Any]]) -> None:
