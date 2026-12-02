@@ -562,6 +562,19 @@ def test_init_rolls_back_a_dvc_init_cut_short_and_the_rerun_runs_it_again(tmp_pa
     assert rerun.dvc_calls == [project_path]
     assert not (project_path / ".mintd-init-incomplete").exists()
 
+def test_init_leaves_a_users_dvc_file_alone_when_dvc_init_fails(tmp_path: Path) -> None:
+    """A committed file named .dvc makes dvc init fail; the rollback is only for a .dvc/ this init made."""
+    class _Refuses(_FakeInitOps):
+        def dvc_init(self, target_dir: Path) -> None:
+            raise InitOpError("dvc init failed: '.dvc' exists")
+
+    (tmp_path / ".dvc").write_text("the user's own file\n", encoding="utf-8")
+    refuses = _Refuses()
+    with pytest.raises(InitOpError):
+        init_project(project_type="data", name="foo", target_dir=tmp_path, use_current_repo=True, ops=refuses)
+    assert (tmp_path / ".dvc").read_text(encoding="utf-8") == "the user's own file\n"
+    assert refuses.git_unstage_calls == []
+
 def _complete_tree(tmp_path: Path, *, full_name: str = "data_foo") -> Path:
     """Render a full scaffold so the resume predicate is actually reachable.
 
@@ -1888,12 +1901,15 @@ def test_subprocess_init_ops_turns_a_timeout_into_one_error(
 ) -> None:
     """Each git and dvc call init makes runs at the given limit, and running out of it is an InitOpError."""
     import subprocess
+    from mintd._dvc_invoke import dvc_env
+    from mintd._git_invoke import git_env
     from mintd._init_ops import SubprocessInitOps
 
     limits: list[float] = []
 
     def fake_run(argv, **kwargs):
         limits.append(kwargs["timeout"])
+        assert kwargs["env"] == (git_env() if argv[0] == "git" else dvc_env())  # the runner passes its caller's env on
         if word in argv:
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
         return subprocess.CompletedProcess(argv, 0, "", "")

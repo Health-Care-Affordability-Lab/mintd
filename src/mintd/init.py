@@ -78,11 +78,14 @@ def _undo_dvc_init(project_path: Path, ops: InitOps) -> None:
 
 def _dvc_init(project_path: Path, ops: InitOps) -> None:
     """``dvc init``. One that fails or runs out of time can leave a .dvc/, and a resume skips dvc init when one
-    exists, so it is removed as the storage step's rollback removes it."""
+    exists, so it is removed as the storage step's rollback removes it. Only when nothing was at .dvc before: a
+    user's own .dvc file or link is neither removed nor unstaged."""
+    made_here = not os.path.lexists(project_path / ".dvc")
     try:
         ops.dvc_init(project_path)
     except Exception:
-        _undo_dvc_init(project_path, ops)
+        if made_here:
+            _undo_dvc_init(project_path, ops)
         raise
 
 
