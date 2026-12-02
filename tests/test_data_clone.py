@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
@@ -122,7 +123,7 @@ def test_clone_and_pull_product_happy_path(
     _register(client)
     dvc = _FakeDvcOps()
     git = _NoopCloneGitOps()
-    git.tracks = ("outputs/main.parquet",)
+    git.tracks = ("data/final", "data/raw", "outputs/main.parquet")
 
     dest = clone_and_pull_product(
         client, dvc, git, _fast(),
@@ -135,8 +136,10 @@ def test_clone_and_pull_product_happy_path(
     assert git.clone_calls[0].branch is None
     assert git.clone_calls[0].url == "https://github.com/example-org/demo-map"
     assert len(dvc.pull_calls) == 1
-    # Default pulls every DISCOVERED output; --primary narrows to the primary.
-    assert dvc.pull_calls[0].targets == ["outputs/main.parquet.dvc"]
+    # The default pulls the primary only, not the declared data/final or the
+    # raw folder the product also tracks. Mutations: targets=None, or the
+    # declared outputs, by default -> red.
+    assert dvc.pull_calls[0].targets == ["outputs/main.parquet"]
 
 
 def test_clone_and_pull_product_with_explicit_dest(
@@ -150,7 +153,7 @@ def test_clone_and_pull_product_with_explicit_dest(
 
     dest_arg = tmp_path / "x"
     dest = clone_and_pull_product(
-        client, dvc, git, _fast(), name="demo-map", dest=dest_arg,
+        client, dvc, git, _fast(), all_outputs=True, name="demo-map", dest=dest_arg,
     )
 
     assert dest.dest == dest_arg.resolve()
@@ -167,53 +170,36 @@ def test_clone_and_pull_product_with_rev(
     git = _NoopCloneGitOps()
 
     clone_and_pull_product(
-        client, dvc, git, _fast(), name="demo-map", rev="v1.2",
+        client, dvc, git, _fast(), all_outputs=True, name="demo-map", rev="v1.2",
     )
 
     assert git.clone_calls[0].branch == "v1.2"
 
 
-def test_clone_and_pull_product_default_pulls_all_outputs(
+def test_clone_and_pull_product_all_pulls_everything_dvc_tracks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Default (no flags) pulls every tracked output — dvc pull with targets=None."""
+    """`--all` pulls every out DVC tracks, raw data included, which the default
+    leaves out. Mutation: `--all` resolved like the default -> red."""
     monkeypatch.chdir(tmp_path)
     client = InMemoryCatalogClient()
     _register(client)
     dvc = _FakeDvcOps()
     git = _NoopCloneGitOps()
-    git.tracks = ("outputs/main.parquet",)
+    git.tracks = ("data/final", "data/raw")
 
     clone_and_pull_product(
-        client, dvc, git, _fast(), name="demo-map",
+        client, dvc, git, _fast(), name="demo-map", all_outputs=True,
     )
 
-    assert dvc.pull_calls[0].targets == ["outputs/main.parquet.dvc"]
-
-
-def test_clone_and_pull_product_with_primary_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``primary_only=True`` narrows the dvc pull to the primary path."""
-    monkeypatch.chdir(tmp_path)
-    client = InMemoryCatalogClient()
-    _register(client)
-    dvc = _FakeDvcOps()
-    git = _NoopCloneGitOps()
-    git.tracks = ("outputs/main.parquet",)
-
-    clone_and_pull_product(
-        client, dvc, git, _fast(), name="demo-map", primary_only=True,
-    )
-
-    assert dvc.pull_calls[0].targets == ["outputs/main.parquet"]
+    assert dvc.pull_calls[0].targets == ["data/final.dvc", "data/raw.dvc"]
 
 
 def test_clone_and_pull_product_normalizes_windows_primary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """--primary: a catalog primary stored with backslashes, a leading
-    './', or a trailing '/' still resolves to the posix .dvc target."""
+    """The default: a primary stored with backslashes, a leading './', or a
+    trailing '/' still resolves to the posix .dvc target."""
     monkeypatch.chdir(tmp_path)
     client = InMemoryCatalogClient()
 
@@ -225,9 +211,7 @@ def test_clone_and_pull_product_normalizes_windows_primary(
     git = _NoopCloneGitOps()
     git.tracks = ("outputs/main.parquet",)
 
-    clone_and_pull_product(
-        client, dvc, git, _fast(), name="demo-map", primary_only=True,
-    )
+    clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
 
     assert dvc.pull_calls[0].targets == ["outputs/main.parquet"]
 
@@ -250,25 +234,6 @@ def test_clone_and_pull_product_refuses_existing_nonempty_dest(
         )
     assert "non-empty" in str(exc.value)
     assert str(pre_existing.resolve()) in str(exc.value)
-
-
-def test_clone_and_pull_product_raises_when_no_primary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``primary_only=True`` on an entry with no primary raises clearly."""
-    monkeypatch.chdir(tmp_path)
-    client = InMemoryCatalogClient()
-
-    def _drop_primary(d: dict[str, Any]) -> None:
-        d["data_products"]["primary"] = None
-
-    _register(client, mutate=_drop_primary)
-
-    with pytest.raises(MissingPrimaryDataProduct):
-        clone_and_pull_product(
-            client, _FakeDvcOps(), _NoopCloneGitOps(), _fast(),
-            name="demo-map", primary_only=True,
-        )
 
 
 class _AssertNotFetchedClient:
@@ -312,7 +277,7 @@ def test_clone_and_pull_product_strips_legacy_prefix_in_dest(
     dvc = _FakeDvcOps()
     git = _NoopCloneGitOps()
 
-    dest = clone_and_pull_product(client, dvc, git, _fast(), name="data_demo-survey")
+    dest = clone_and_pull_product(client, dvc, git, _fast(), all_outputs=True, name="data_demo-survey")
 
     assert dest.dest == (tmp_path / "data_demo-survey").resolve()
 
@@ -331,7 +296,7 @@ def test_clone_and_pull_product_code_type_uses_bare_name(
     dvc = _FakeDvcOps()
     git = _NoopCloneGitOps()
 
-    dest = clone_and_pull_product(client, dvc, git, _fast(), name="foo")
+    dest = clone_and_pull_product(client, dvc, git, _fast(), all_outputs=True, name="foo")
 
     assert dest.dest == (tmp_path / "foo").resolve()
 
@@ -387,7 +352,7 @@ def test_clone_and_pull_product_passes_the_clone_dest_as_cwd(
     git.tracks = ("outputs/main.parquet",)
 
     clone_and_pull_product(
-        client, dvc, git, _fast(), name="demo-map",
+        client, dvc, git, _fast(), all_outputs=True, name="demo-map",
     )
 
     assert [c.cwd for c in dvc.pull_calls] == [tmp_path / "data_demo-map"]
@@ -420,7 +385,7 @@ def test_clone_and_pull_product_never_changes_the_process_cwd(
     with pytest.raises(DvcOpError):
         clone_and_pull_product(
             client, _DvcPullErrorOps(), git, _fast(),
-            name="demo-map",
+            all_outputs=True, name="demo-map",
         )
 
     assert Path.cwd() == tmp_path  # restored even on failure
@@ -550,28 +515,6 @@ def test_clone_and_pull_product_normalizes_path_spellings(
     assert dvc.pull_calls[0].targets == ["data/final/a.csv", "data/final/b.csv"]
 
 
-def test_clone_and_pull_product_paths_plus_primary_is_usage_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """paths + primary_only conflict fails fast — before the registry
-    round-trip and before anything touches the filesystem."""
-    monkeypatch.chdir(tmp_path)
-    dvc = _FakeDvcOps()
-    git = _NoopCloneGitOps()
-
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        clone_and_pull_product(
-            _AssertNotFetchedClient(),  # type: ignore[arg-type]
-            dvc, git, _fast(),
-            name="demo-map",
-            paths=["data/final/"],
-            primary_only=True,
-        )
-
-    assert git.clone_calls == []
-    assert dvc.pull_calls == []
-
-
 def test_clone_and_pull_product_unknown_path_lists_tracked_outputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -611,30 +554,6 @@ def test_clone_and_pull_product_unknown_path_lists_tracked_outputs(
     )
     assert len(git.clone_calls) == 1
     assert dvc.pull_calls[0].targets == ["data/final/a.csv", "data/final/b.csv"]
-
-
-def test_clone_and_pull_product_missing_primary_fails_before_clone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """primary_only=True with no catalog primary fails before the clone —
-    same pre-clone placement as the --path validation."""
-    monkeypatch.chdir(tmp_path)
-    client = InMemoryCatalogClient()
-
-    def _drop_primary(d: dict[str, Any]) -> None:
-        d["data_products"]["primary"] = None
-
-    _register(client, mutate=_drop_primary)
-    git = _NoopCloneGitOps()
-
-    with pytest.raises(MissingPrimaryDataProduct):
-        clone_and_pull_product(
-            client, _FakeDvcOps(), git, _fast(),
-            name="demo-map", primary_only=True,
-        )
-
-    assert git.clone_calls == []
-    assert not (tmp_path / "data_demo-map").exists()
 
 
 # ---------- --rev pinned: validate against the cloned metadata.json ------
@@ -762,7 +681,7 @@ def _primary_is_final(d: dict[str, Any]) -> None:
 def test_clone_primary_directory_prefix_expands_to_the_tracked_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """--primary on a directory primary tracked as per-file outs: dvc receives
+    """The default, on a directory primary tracked as per-file outs: dvc receives
     the outs, not the directory. `strict_targets` reproduces dvc's rejection
     of 'data/final' over per-file pointers, so an unexpanded selector raises
     DvcPullError here. Mutation: delete the expansion -> red. Real-dvc twin:
@@ -776,22 +695,22 @@ def test_clone_primary_directory_prefix_expands_to_the_tracked_files(
     git = _NoopCloneGitOps()
     git.tracks = ("data/final/a.csv", "data/final/b.csv")
 
-    clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", primary_only=True)
+    clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
 
     assert dvc.pull_calls[0].targets == ["data/final/a.csv", "data/final/b.csv"]
 
 
 @pytest.mark.parametrize(
     "select",
-    [{"primary_only": True}, {"paths": ["data/final/"]}],
-    ids=["primary", "path-default-rev"],
+    [{}, {"paths": ["data/final/"]}],
+    ids=["default-primary", "path-default-rev"],
 )
 def test_clone_unresolvable_selector_raises_and_removes_the_clone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, select: dict[str, Any]
 ) -> None:
     """The repo tracks nothing at, above or beneath the selected path: raise
     UnknownProductPath naming the repo's real outs and remove the clone so the
-    corrected retry is not blocked -- for --primary and default-rev --path,
+    corrected retry is not blocked -- for the default's primary and default-rev --path,
     not just --rev --path. Mutations: drop the rmtree -> dest-absent assert
     and the retry (ImportDestinationExists) red; drop the raise -> red."""
     monkeypatch.chdir(tmp_path)
@@ -807,10 +726,11 @@ def test_clone_unresolvable_selector_raises_and_removes_the_clone(
     assert "data/final" in str(exc.value)
     assert "data/other.csv" in str(exc.value)
     assert "stale" in str(exc.value)
+    assert "catalog entry" not in str(exc.value), "the default's primary comes from the clone, not the catalog"
     # The listed outs are DVC's, not the catalog's, so `--path` would refuse
     # them pre-clone: the hint must not send the user there.
     assert exc.value.hint is not None
-    assert "drop --path/--primary" in exc.value.hint
+    assert "pass --all" in exc.value.hint
     assert "pass --path" not in exc.value.hint
     assert len(git.clone_calls) == 1  # past the catalog pre-filter: the clone happened
     assert dvc.pull_calls == []
@@ -1009,46 +929,11 @@ def test_clone_repeated_spellings_of_one_stale_subpath_count_once(
     assert result.pull_error_count == 1
 
 
-def test_clone_rev_primary_subpath_that_never_lands_blames_the_rev_not_the_producer(
+def test_clone_default_takes_the_primary_from_the_rev_it_clones(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`--rev --primary` where the HEAD primary is a sub-path of the rev's one
-    directory out and does not land: the post-pull error must say the rev
-    may predate the primary, like the pre-pull rejection does — not blame
-    the producer's metadata. Mutation: drop the rev branch of the post-pull
-    hint -> red."""
-    from tests._fakes.reporter import RecordingReporter
-
-    monkeypatch.chdir(tmp_path)
-    client = InMemoryCatalogClient()
-
-    def _primary_is_sub(d: dict[str, Any]) -> None:
-        d["data_products"]["primary"] = "data/final/sub/"
-
-    _register(client, mutate=_primary_is_sub)
-    dvc = _FakeDvcOps()
-    git = _MetadataWritingGitOps({"primary": "data/final/", "outputs": [{"path": "data/final/"}]})
-    git.tracks = ("data/final",)
-    reporter = RecordingReporter()
-
-    result = clone_and_pull_product(
-        client, dvc, git, _fast(), name="demo-map", rev="v1.0", primary_only=True,
-        reporter=reporter,
-    )
-
-    assert result.pull_error_count == 1
-    hints = [e[2] or "" for e in reporter.events if e[0] == "error"]
-    assert any("predate the primary" in h for h in hints), hints
-    assert all("registry update" not in h for h in hints)
-
-
-def test_clone_rev_primary_unresolvable_names_the_rev_not_a_stale_catalog(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`--rev` + `--primary`: the primary comes from the HEAD catalog and the
-    clone is at an older rev that may predate it. The message must say that,
-    not diagnose a stale catalog and send the producer to republish.
-    Mutation: drop the `rev` branch of the message -> red."""
+    """`--rev`: the primary comes from the cloned metadata.json at that rev,
+    not the HEAD catalog. Mutation: take the catalog's primary -> red."""
     monkeypatch.chdir(tmp_path)
     client = InMemoryCatalogClient()
     _register(client, mutate=_primary_is_final)
@@ -1056,15 +941,9 @@ def test_clone_rev_primary_unresolvable_names_the_rev_not_a_stale_catalog(
     git = _MetadataWritingGitOps({"primary": "data/old.parquet", "outputs": []})
     git.tracks = ("data/old.parquet",)
 
-    with pytest.raises(UnknownProductPath) as exc:
-        clone_and_pull_product(
-            client, dvc, git, _fast(), name="demo-map", rev="v1.0", primary_only=True,
-        )
+    clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", rev="v1.0")
 
-    assert "predate the primary" in str(exc.value)
-    assert "stale" not in str(exc.value)
-    assert "data/old.parquet" in str(exc.value)
-    assert not (tmp_path / "data_demo-map").exists()
+    assert dvc.pull_calls[0].targets == ["data/old.parquet"]
 
 
 def test_clone_rev_path_declared_at_that_rev_but_untracked_is_a_stale_declaration(
@@ -1106,9 +985,7 @@ def test_clone_rejection_keeps_a_pre_existing_empty_dest(
     mine.mkdir()
 
     with pytest.raises(UnknownProductPath):
-        clone_and_pull_product(
-            client, dvc, git, _fast(), name="demo-map", primary_only=True, dest=mine,
-        )
+        clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", dest=mine)
 
     assert mine.is_dir()
     assert list(mine.iterdir()) == []
@@ -1117,19 +994,19 @@ def test_clone_rejection_keeps_a_pre_existing_empty_dest(
 def test_clone_and_pull_product_no_flags_unchanged_with_paths_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """paths=None + primary_only=False keeps the pull-everything default."""
+    """paths=None is the default: the primary only."""
     monkeypatch.chdir(tmp_path)
     client = InMemoryCatalogClient()
     _register(client)
     dvc = _FakeDvcOps()
     git = _NoopCloneGitOps()
-    git.tracks = ("outputs/main.parquet",)
+    git.tracks = ("data/final", "outputs/main.parquet")
 
     clone_and_pull_product(
         client, dvc, git, _fast(), name="demo-map", paths=None,
     )
 
-    assert dvc.pull_calls[0].targets == ["outputs/main.parquet.dvc"]
+    assert dvc.pull_calls[0].targets == ["outputs/main.parquet"]
 
 
 # ---------- _resolve_paths precedence matrix (shared import/clone) -------
@@ -1147,40 +1024,25 @@ _ENTRY: dict[str, Any] = {
 
 
 @pytest.mark.parametrize(
-    ("path", "all_outputs", "expected"),
+    ("path", "expected"),
     [
         # explicit single path (import --path) wins over primary fallback
-        ("data/final/", False, ["data/final/"]),
+        ("data/final/", ["data/final/"]),
         # explicit path list (clone --path, repeatable) is passed through
-        (["a", "b"], False, ["a", "b"]),
-        # all_outputs returns every outputs[].path
-        (
-            None,
-            True,
-            ["data/final/", "data/intermediate/markets/defs_30min.parquet"],
-        ),
+        (["a", "b"], ["a", "b"]),
         # neither → primary fallback
-        (None, False, ["outputs/main.parquet"]),
+        (None, ["outputs/main.parquet"]),
     ],
 )
-def test_resolve_paths_precedence_matrix(
-    path: str | list[str] | None, all_outputs: bool, expected: list[str]
-) -> None:
-    assert (
-        _resolve_paths(_ENTRY, path=path, all_outputs=all_outputs, name="x")
-        == expected
-    )
+def test_resolve_paths_precedence_matrix(path: str | list[str] | None, expected: list[str]) -> None:
+    """`--all` isn't resolved here: it reads the producer's tree, not the catalog."""
+    assert _resolve_paths(_ENTRY, path=path, name="x") == expected
 
 
 def test_resolve_paths_no_primary_raises_with_hint() -> None:
     entry: dict[str, Any] = {"data_products": {"primary": None, "outputs": []}}
     with pytest.raises(MissingPrimaryDataProduct, match="pass --path or --all"):
-        _resolve_paths(entry, path=None, all_outputs=False, name="x")
-    with pytest.raises(MissingPrimaryDataProduct, match="drop --primary"):
-        _resolve_paths(
-            entry, path=None, all_outputs=False, name="x",
-            missing_primary_hint="drop --primary to pull all tracked outputs",
-        )
+        _resolve_paths(entry, path=None, name="x")
 
 
 # ---------- slice 26: reporter threaded through to data_pull -----------
@@ -1210,7 +1072,7 @@ def test_clone_and_pull_product_forwards_reporter_to_data_pull(
 
     clone_and_pull_product(
         client, _FakeDvcOps(), _NoopCloneGitOps(), _fast(),
-        name="demo-map",
+        all_outputs=True, name="demo-map",
         reporter=reporter,
     )
 
@@ -1240,7 +1102,7 @@ def test_clone_and_pull_product_propagates_pull_error_count(
             targets_pulled=1, total_bytes=0, elapsed_s=0.1, error_count=3,
         ),
     )
-    result = clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
+    result = clone_and_pull_product(client, dvc, git, _fast(), all_outputs=True, name="demo-map")
     assert result.pull_error_count == 3
 
 
@@ -1254,7 +1116,7 @@ def test_clone_and_pull_product_clean_pull_error_count_zero(
     dvc = _FakeDvcOps()
     git = _NoopCloneGitOps()
 
-    result = clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
+    result = clone_and_pull_product(client, dvc, git, _fast(), all_outputs=True, name="demo-map")
     assert result.pull_error_count == 0
 
 
@@ -1300,3 +1162,233 @@ def test_a_clone_of_a_producer_that_refuses_connections_is_unreachable(tmp_path:
 
     assert _clone_failure(ei.value, repo_url=url, rev="main", dest=tmp_path / "dst").reason \
         == ProducerError.Reason.UNREACHABLE
+
+
+def test_clone_all_with_path_is_a_usage_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--all` pulls everything, so narrowing it is a contradiction, refused
+    before the clone. Mutation: drop the check -> no error, red."""
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    git = _NoopCloneGitOps()
+    with pytest.raises(ValueError, match="--all pulls everything"):
+        clone_and_pull_product(client, _FakeDvcOps(), git, _fast(), name="demo-map", all_outputs=True,
+                               paths=["data/final/"])
+    assert git.clone_calls == []
+
+
+def test_clone_of_a_product_with_no_primary_holds_its_code_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No primary, nothing pulled by default, and the clone says so and names
+    --all. Mutations: pull everything when there's no primary, or let an empty
+    target list reach dvc -> red."""
+    from mintd._console import Reporter
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: d["data_products"].update(primary=None))
+    dvc = _FakeDvcOps()
+    git = _NoopCloneGitOps()
+    git.tracks = ("data/raw",)
+
+    result = clone_and_pull_product(
+        client, dvc, git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    # No dvc pull at all: `dvc pull` with no targets would pull everything.
+    assert dvc.pull_calls == []
+    assert result.pull_error_count == 0
+    assert "has no primary, so the clone holds its code only (--all pulls everything)" in capsys.readouterr().err
+
+
+def test_clone_default_pulls_only_a_primary_inside_a_folder_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A primary that is one file of a folder out: the default pulls that file, not the folder.
+    Mutation: resolve a covered selection to its whole out -> red."""
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: d["data_products"].update(primary="data/final/a.csv"))
+    dvc = _FakeDvcOps()
+    git = _NoopCloneGitOps()
+    git.tracks = ("data/final",)
+
+    clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
+
+    assert dvc.pull_calls[0].targets == ["data/final/a.csv"]
+
+
+def test_clone_default_accepts_a_primary_git_keeps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A primary kept in git, which DVC tracks nothing at: the clone already holds it, so the default pulls
+    nothing, keeps the clone and says so once. Mutations: drop the kept-in-git check -> UnknownProductPath, the
+    clone removed, red; drop the line -> red. A primary neither in git nor DVC is still refused
+    (test_clone_unresolvable_selector_..._clone)."""
+    from mintd._console import Reporter
+
+    class _KeepsPrimaryInGit(_NoopCloneGitOps):
+        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+            super().clone(url, dest, shallow=shallow, branch=branch)
+            (Path(dest) / "outputs").mkdir()
+            (Path(dest) / "outputs" / "main.parquet").write_bytes(b"kept in git")
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    dvc = _FakeDvcOps()
+    git = _KeepsPrimaryInGit()
+    git.tracks = ("data/raw",)
+
+    result = clone_and_pull_product(
+        client, dvc, git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    assert dvc.pull_calls == []
+    assert result.pull_error_count == 0
+    assert (result.dest / "outputs" / "main.parquet").read_bytes() == b"kept in git"
+    assert "primary outputs/main.parquet is kept in git, so the clone already holds it" in capsys.readouterr().err
+
+
+def test_clone_default_refuses_a_primary_that_is_not_a_string(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A v1 list primary at `--rev` is refused as import refuses it, and the clone is removed; it never reads
+    as "no primary". Mutation: treat a non-string primary as none -> exit 0 with the code only, red."""
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    dvc = _FakeDvcOps()
+    git = _MetadataWritingGitOps({"primary": ["data/final/"], "outputs": []})
+    git.tracks = ("data/final",)
+
+    with pytest.raises(UnknownProductPath, match="non-string data_products.primary") as exc:
+        clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", rev="v1.0")
+
+    assert exc.value.hint == "ask the producer to run 'mintd update metadata'"
+    assert dvc.pull_calls == []
+    assert not (tmp_path / "data_demo-map").exists()
+
+
+@pytest.mark.parametrize("where", ["../outside.csv", "absolute"], ids=["dotdot", "absolute"])
+def test_clone_default_refuses_a_primary_outside_the_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """A primary that points outside the clone, at a file that exists there, is not kept in git: refused, the
+    clone removed, as before. Mutation: drop the inside-the-clone check -> accepted, exit 0, red."""
+    monkeypatch.chdir(tmp_path)
+    outside = tmp_path / "outside.csv"
+    outside.write_bytes(b"not the product's")
+    primary = str(outside) if where == "absolute" else where
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: d["data_products"].update(primary=primary))
+    dvc = _FakeDvcOps()
+    git = _NoopCloneGitOps()
+    git.tracks = ("data/raw",)
+
+    with pytest.raises(UnknownProductPath):
+        clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
+
+    assert dvc.pull_calls == []
+    assert not (tmp_path / "data_demo-map").exists()
+    assert outside.read_bytes() == b"not the product's"
+
+
+def test_clone_default_refuses_a_primary_folder_holding_only_a_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A primary folder git keeps with only a `.gitkeep` in it holds no data: refused, the clone removed, as
+    before. Mutation: count a placeholder as the primary's data -> accepted, exit 0, red."""
+
+    class _KeepsAnEmptyFolder(_NoopCloneGitOps):
+        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+            super().clone(url, dest, shallow=shallow, branch=branch)
+            (Path(dest) / "data" / "final").mkdir(parents=True)
+            (Path(dest) / "data" / "final" / ".gitkeep").write_bytes(b"")
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_primary_is_final)
+    dvc = _FakeDvcOps()
+    git = _KeepsAnEmptyFolder()
+    git.tracks = ("data/raw",)
+
+    with pytest.raises(UnknownProductPath):
+        clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
+
+    assert dvc.pull_calls == []
+    assert not (tmp_path / "data_demo-map").exists()
+
+
+def test_clone_default_pulls_a_primary_folder_whose_files_dvc_tracks_beside_git_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A primary folder with a git file (a README) and a DVC out in it is not kept in git: the out is pulled.
+    Mutation: drop `and not outs_matching(...)` from the kept-in-git check -> nothing pulled, red."""
+
+    class _ReadmeBesideAnOut(_NoopCloneGitOps):
+        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+            super().clone(url, dest, shallow=shallow, branch=branch)
+            (Path(dest) / "data" / "final" / "README.md").write_text("about the data\n")
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_primary_is_final)
+    dvc = _FakeDvcOps()
+    git = _ReadmeBesideAnOut()
+    git.tracks = ("data/final/a.csv",)
+
+    clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
+
+    assert dvc.pull_calls[0].targets == ["data/final/a.csv"]
+
+
+@pytest.mark.parametrize("primary", [[], 0], ids=["empty-list", "zero"])
+def test_clone_default_refuses_an_empty_non_string_primary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, primary: object
+) -> None:
+    """An empty list or 0 is a primary that isn't a string, not a missing one: refused as the other non-strings,
+    the clone removed. Mutation: read a falsy primary as none -> exit 0 with the code only, red."""
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    dvc = _FakeDvcOps()
+    git = _MetadataWritingGitOps({"primary": primary, "outputs": []})
+
+    with pytest.raises(UnknownProductPath, match="non-string data_products.primary"):
+        clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", rev="v1.0")
+
+    assert dvc.pull_calls == []
+    assert not (tmp_path / "data_demo-map").exists()
+
+
+@pytest.mark.parametrize("shape", ["nul-byte", "symlink-loop"])
+def test_clone_default_refuses_a_primary_that_is_not_a_usable_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """A primary with a NUL byte, or one that is a self-looping symlink, is refused and the clone removed, like
+    the other refusals, whichever refusal names it: Python 3.13's resolve() no longer raises on a loop, so the
+    stale-declaration one does there, and on Windows the NUL byte fails in scandir, not resolve(). Mutation: let
+    the path probing's error escape -> the clone stays, red."""
+    if shape == "symlink-loop" and sys.platform == "win32":
+        pytest.skip("creating a symlink needs a privilege Windows runners lack")
+
+    class _LoopingPrimary(_MetadataWritingGitOps):
+        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+            super().clone(url, dest, shallow=shallow, branch=branch)
+            if shape == "symlink-loop":
+                (Path(dest) / "data").mkdir(exist_ok=True)
+                (Path(dest) / "data" / "loop").symlink_to("loop")
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    dvc = _FakeDvcOps()
+    git = _LoopingPrimary({"primary": "data/fi\x00nal" if shape == "nul-byte" else "data/loop", "outputs": []})
+
+    with pytest.raises(UnknownProductPath):
+        clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", rev="v1.0")
+
+    assert dvc.pull_calls == []
+    assert not (tmp_path / "data_demo-map").exists()

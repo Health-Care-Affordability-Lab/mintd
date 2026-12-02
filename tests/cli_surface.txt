@@ -23,11 +23,11 @@ mintd import  --jobs  store type=int
 mintd import  --timeout  store type=float
 mintd import  --dvc-arg  append default=[]
 mintd clone
-mintd clone  one of: --primary | --path
+mintd clone  one of: --all | --path
 mintd clone  <name>  store
 mintd clone  --dest  store type=Path
 mintd clone  --rev  store
-mintd clone  --primary  storetrue nargs=0 default=False
+mintd clone  --all  storetrue nargs=0 default=False
 mintd clone  --path  append
 mintd clone  --jobs  store type=int
 mintd clone  --timeout  store type=float
@@ -59,11 +59,11 @@ mintd data pull  --jobs  store type=int
 mintd data pull  --path  store type=Path default=Path('.')
 mintd data pull  --dvc-arg  append default=[]
 mintd data clone
-mintd data clone  one of: --primary | --path
+mintd data clone  one of: --all | --path
 mintd data clone  <name>  store
 mintd data clone  --dest  store type=Path
 mintd data clone  --rev  store
-mintd data clone  --primary  storetrue nargs=0 default=False
+mintd data clone  --all  storetrue nargs=0 default=False
 mintd data clone  --path  append
 mintd data clone  --jobs  store type=int
 mintd data clone  --timeout  store type=float

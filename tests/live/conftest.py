@@ -1,7 +1,7 @@
 """The live tier: a PR's mintd against real products, read-only, run by hand.
 
-It checks what the stories check, on the lab's real storage: a clone lands
-every tracked file and each matches its md5, a second pull downloads nothing,
+It checks what the stories check, on the lab's real storage: a `clone --all`
+lands every tracked file and each matches its md5, a second pull downloads nothing,
 an import lands the primary, a killed clone restarts and finishes, and how long
 a clone takes against plain `git clone` + `dvc pull`. Run it on a lab Linux box
 with a large disk before merging a PR that changes the download or push paths.
@@ -208,10 +208,11 @@ def product(request: pytest.FixtureRequest, catalog: Path) -> Product:
 
 @pytest.fixture(scope="module")
 def cloned(product: Product, live: LiveMintd, tmp_path_factory: pytest.TempPathFactory):
-    """One `mintd data clone` of the product, shared by the checks that read it."""
+    """One `mintd data clone --all` of the product, shared by the checks that read it: a plain clone brings only the
+    primary, and these checks, and the timing against `git clone` + `dvc pull`, are about everything."""
     dest = tmp_path_factory.mktemp("clone") / "product"
     started = time.monotonic()
-    run = live("data", "clone", product.name, "--dest", str(dest), cwd=dest.parent)
+    run = live("data", "clone", product.name, "--all", "--dest", str(dest), cwd=dest.parent)
     seconds = time.monotonic() - started
     SEEN[product.name] = SEEN[product.name].stricter(dest)  # before any check reads what landed
     assert run.returncode == 0, run.stderr

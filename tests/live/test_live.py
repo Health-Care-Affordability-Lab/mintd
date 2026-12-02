@@ -96,7 +96,7 @@ def test_import_lands_the_primary(product, cloned, live, fresh_project) -> None:
 def test_a_killed_clone_restarts_and_finishes(product, live, tmp_path) -> None:
     dest = tmp_path / "product"
     cache = dest / ".dvc" / "cache" / "files" / "md5"
-    with live.start("data", "clone", product.name, "--dest", str(dest), cwd=tmp_path) as run:
+    with live.start("data", "clone", product.name, "--all", "--dest", str(dest), cwd=tmp_path) as run:
         while run.proc.poll() is None and not _whole_objects(cache):
             time.sleep(0.2)
         SEEN[product.name] = SEEN[product.name].stricter(dest)

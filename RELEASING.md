@@ -25,7 +25,8 @@ with write access can edit a release):
    output, not the exit code. On a Mac, run `export TMPDIR=$(cd "${TMPDIR:-/tmp}" && pwd -P)` first: until mintd
    resolves the temp folder itself, its path through /var gives false holds. If this release carries
    `clone --all` (#158), set `CLONE_ALL_RELEASE` in the catalog repo's site generator to it before promoting, since
-   the handbook's install fetches `releases/latest`.
+   the handbook's install fetches `releases/latest`. Until then, each promotion also sets `CURRENT_LINES_RELEASE` in
+   that generator to the promoted release, so the catalog page names the mintd it describes.
 4. Review deployments → tick `release` → Approve and deploy. Or Reject: nothing reaches users.
 
 One release runs at a time: a second press waits for the first's yes or no. A read-only run of the live tier on the lab Linux box before promoting is still worth doing, as

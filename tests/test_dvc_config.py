@@ -322,7 +322,7 @@ def test_clone_matches_a_path_with_no_default_remote_and_leaves_the_refusal_to_p
     (tmp_path / ".dvc" / "config").write_text(f"{R}    url = s3://b/p\n")
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "x.csv.dvc").write_text("outs:\n- md5: 0123456789abcdef0123456789abcdef\n  path: x.csv\n")
-    targets, _ = _resolve_targets_in_clone(tmp_path, targets=["data/x.csv"], name="p", rev_primary=False)
+    targets, _ = _resolve_targets_in_clone(tmp_path, targets=["data/x.csv"], name="p")
     assert targets == ["data/x.csv"]
 
 

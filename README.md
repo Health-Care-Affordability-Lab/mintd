@@ -141,15 +141,17 @@ commit it came from (`--rev`; default: the producer's HEAD).
 |---|---|
 | `mintd import <name>` | the primary output |
 | `mintd import <name> --path <path>` | only that dataset or folder, declared as an output or not (repeatable) |
-| `mintd import <name> --all` | every output in the product's `data_products.outputs`; a tracked folder no output declares is left out |
+| `mintd import <name> --all` | everything the product's DVC tracks, raw and intermediate data included |
 
-**Get a product's whole project, code and data, to read or work on** with
-`mintd clone`. A data product's clone lands in `./data_<name>/`.
+**Get a product's whole project, its code and primary output, to read** with
+`mintd clone`. A data product's clone lands in `./data_<name>/`. To rerun its
+pipeline (`dvc repro`), which needs the raw and intermediate data too, clone
+with `--all`, or run `mintd data pull` in the clone.
 
 | Command | Brings |
 |---|---|
-| `mintd clone <name>` | a full git clone of the producer's repo, with every DVC-tracked output pulled |
-| `mintd clone <name> --primary` | the same clone, with only the primary output pulled; `--path` pulls only declared outputs |
+| `mintd clone <name>` | a full git clone of the producer's repo, with its primary output pulled |
+| `mintd clone <name> --all` | the same clone, with everything DVC tracks pulled, raw and intermediate data included |
 
 `mintd data import` and `mintd data clone` are the same commands.
 
@@ -177,7 +179,7 @@ mintd import my-cleaned-survey --bump    # move the pin when you're ready
 ```
 mintd init     {data|code|project|enclave} NAME   Scaffold a new project
 mintd import   NAME [--path P…] [--all] [--rev R] Bring a product's primary output into this project, pinned
-mintd clone    NAME [--primary | --path P…]       Get a product's whole project in its own folder
+mintd clone    NAME [--all | --path P…] [--rev R] Get a product's whole project in its own folder
 mintd check    [path] [--upgrades] [--remote [--all] | --staged]
                                                   Validate metadata, output delivery + (optionally) pins;
                                                   --remote asks S3 for every pinned version; --staged checks a commit for dropped IDs
