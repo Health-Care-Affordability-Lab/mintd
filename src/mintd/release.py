@@ -14,7 +14,7 @@ The states, decided before any write, with V the `mint.version` at HEAD and R th
   finishes a release whose push was refused, with no second commit;
 - unfinished: v<V> isn't on origin, R isn't V, and either HEAD is a release commit for V (its subject
   `release v<V>`) or a local v<V> exists, wherever it points (a refused push, then more commits); refused,
-  naming `mintd release <V>`, so no version is skipped;
+  naming `mintd release <V>`, after `git tag -d v<V>` when that tag isn't at HEAD, so no version is skipped;
 - normal: R above V; write, commit, tag, push.
 """
 
@@ -248,11 +248,13 @@ def release_project(project: Path, requested: str | None, *, metadata: Metadata,
             hint="pick the next version: mintd release patch (or minor, major, X.Y.Z)" if on_origin[tag]
             else f"delete it with git tag -d {tag} if it's yours, then rerun mintd release {version}",
         )
-    if version != current and on_origin[current_tag] is None and (
-            git_ops.head_subject(project) == f"release {current_tag}"
-            or git_ops.local_tag_target(project, current_tag) is not None):
-        raise ReleaseError(f"{current_tag} was started here but never reached origin",
-                           hint=f"finish it: mintd release {current}")
+    if version != current and on_origin[current_tag] is None:
+        stale = git_ops.local_tag_target(project, current_tag)
+        if stale is not None or git_ops.head_subject(project) == f"release {current_tag}":
+            # Off HEAD, that tag would refuse `mintd release <V>` (taken here): name its removal first.
+            first = f"git tag -d {current_tag}, then " if stale not in (None, here) else ""
+            raise ReleaseError(f"{current_tag} was started here but never reached origin",
+                               hint=f"finish it: {first}mintd release {current}")
 
     tracks, multipart = _data_check(project, client=client, git_ops=git_ops, aws_profile=aws_profile)
     state: Literal["released", "tag_only"] = "tag_only" if version == current else "released"

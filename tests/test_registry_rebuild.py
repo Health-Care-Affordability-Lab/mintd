@@ -196,7 +196,8 @@ def test_a_products_own_stamps_never_reach_the_entry(tmp_path: Path) -> None:
     ("0.3.0", None, "", ""),
     ("0.2.0", [], "1.0.0", "1.0.0"),
     ("0.2.0", [], "0.1.0", "0.2.0"),
-], ids=["annotated", "lightweight", "untagged", "never-lower", "above"])
+    ("0.3.0", None, "0.1.0", "0.1.0"),
+], ids=["annotated", "lightweight", "untagged", "never-lower", "above", "untagged-over-set"])
 def test_a_version_whose_tag_is_on_origin_reaches_the_entry(
     tmp_path: Path, version: str, tag: list[str] | None, shown: str, want: str,
 ) -> None:
@@ -204,7 +205,8 @@ def test_a_version_whose_tag_is_on_origin_reaches_the_entry(
     is on the product's origin, and never lowers or blanks a set value.
     Mutations: take `mint.version` without the tag -> "untagged" reads 0.3.0;
     let a lower one through -> "never-lower" reads 0.2.0; read only the peeled
-    line -> "lightweight" stays blank."""
+    line -> "lightweight" stays blank; blank a set value when the tag is
+    missing -> "untagged-over-set" reads ''."""
     repo, _ = _product(tmp_path, "demo", _meta("demo", lambda m: m["mint"].update(version=version)))
     if tag is not None:
         _git(repo, "tag", *tag, f"v{version}")

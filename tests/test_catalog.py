@@ -24,7 +24,7 @@ from mintd.catalog import (
     InMemoryCatalogClient,
     RegisterResult,
 )
-from mintd._registry_git_ops import GhAuthError, GhNotInstalled
+from mintd._registry_git_ops import GhAuthError, GhNotInstalled, GitOpError, PRConflictError
 from mintd.model import Metadata
 
 from tests._fakes.registry_git_ops import _FakeRegistryGitOps
@@ -254,13 +254,19 @@ def test_catalog_register_updates_status_between_phases(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("gh_fails", [GhNotInstalled("No such file or directory: 'gh'"), GhAuthError("gh: not logged in")],
-                         ids=["no-gh", "signed-out"])
-def test_a_registration_gh_couldnt_open_takes_its_branch_back(
-    tmp_path: Path, remote_registry_empty: Path, gh_fails: Exception,
+@pytest.mark.parametrize("gh_fails, kept", [
+    (GhNotInstalled("No such file or directory: 'gh'"), False),
+    (GhAuthError("gh: not logged in"), False),
+    (PRConflictError("register/proj", 7), True),
+    (GitOpError(["gh", "pr", "create"], "could not parse PR number from: https://example.invalid/pull/x"), True),
+], ids=["no-gh", "signed-out", "pr-exists", "pr-number-unreadable"])
+def test_register_takes_its_branch_back_only_when_gh_opened_no_pr(
+    tmp_path: Path, remote_registry_empty: Path, gh_fails: Exception, kept: bool,
 ) -> None:
-    """The branch is pushed before gh runs. Left on the registry, it refuses the rerun the error's hint asks for.
-    Mutation: keep the branch -> it is still on the registry, red."""
+    """The branch is pushed before gh runs. Missing or signed out, gh opened no PR, and the branch left on the
+    registry refuses the rerun the error's hint asks for. Any other gh failure may follow a PR that names it, so it
+    stays. Mutations: keep the branch -> "no-gh" and "signed-out" red; take it back on any gh error -> "pr-exists"
+    and "pr-number-unreadable" red."""
 
     class _NoGh(_FakeRegistryGitOps):
         def open_pr(self, repo_dir: Path, **kw: Any) -> int:
@@ -273,5 +279,6 @@ def test_a_registration_gh_couldnt_open_takes_its_branch_back(
 
     with pytest.raises(type(gh_fails)):
         register(_NoGh())
-    assert _git(["ls-remote", str(remote_registry_empty), "refs/heads/register/proj"]) == ""
-    assert register(_FakeRegistryGitOps()).pr_number is not None
+    assert (_git(["ls-remote", str(remote_registry_empty), "refs/heads/register/proj"]) != "") is kept
+    if not kept:
+        assert register(_FakeRegistryGitOps()).pr_number is not None

@@ -1,1 +1,1 @@
--433: mintd publish and mintd registry update are gone; mintd release (+298) tags a version, and a catalog rebuild shows it
+-432: mintd publish and mintd registry update are gone; mintd release (+298) tags a version, and a catalog rebuild shows it

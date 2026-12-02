@@ -348,15 +348,17 @@ def test_either_sign_of_an_unfinished_release_refuses_the_next(tmp_path, left) -
         _git(["commit", "-q", "--amend", "-m", "bump the version"], cwd=proj)
         _git(["tag", "-f", "-a", "v0.4.2", "-m", "by hand"], cwd=proj)
     hook.unlink()
-    with pytest.raises(ReleaseError, match="v0.4.2 was started here but never reached origin"):
+    with pytest.raises(ReleaseError, match="v0.4.2 was started here but never reached origin") as raised:
         _release(proj)
-    assert _tags(origin) == []
+    assert raised.value.hint == "finish it: mintd release 0.4.2" and _tags(origin) == []
+    assert _release(proj, "0.4.2").state == "tag_only" and _tags(origin) == ["v0.4.2"]  # the hint finishes it
 
 
 def test_a_local_tag_origin_lacks_refuses_the_next_wherever_it_points(tmp_path) -> None:
     """A refused push, then another commit: HEAD isn't the release commit any more, but the local v0.4.2 that origin
-    lacks still says the release never got there. `mintd release 0.4.2` finishes it once that tag is moved to HEAD.
-    Mutation: read the local tag only at HEAD -> a bare release makes v0.4.3 and v0.4.2 never reaches origin, red."""
+    lacks still says the release never got there. The hint gives both steps, since `mintd release 0.4.2` alone
+    refuses a tag here at another commit. Mutations: read the local tag only at HEAD -> a bare release makes v0.4.3
+    and v0.4.2 never reaches origin, red; name only `mintd release 0.4.2` -> red."""
     proj, origin = _project(tmp_path)
     hook = _refuse_pushes(origin)
     with pytest.raises(ReleaseError, match="origin refused"):
@@ -365,11 +367,9 @@ def test_a_local_tag_origin_lacks_refuses_the_next_wherever_it_points(tmp_path) 
     _git(["commit", "-q", "--allow-empty", "-m", "later"], cwd=proj)
     with pytest.raises(ReleaseError, match="v0.4.2 was started here but never reached origin") as raised:
         _release(proj)
-    assert raised.value.hint == "finish it: mintd release 0.4.2" and _tags(origin) == []
+    assert raised.value.hint == "finish it: git tag -d v0.4.2, then mintd release 0.4.2" and _tags(origin) == []
 
-    with pytest.raises(ReleaseError, match="tag v0.4.2 already exists here, at another commit"):
-        _release(proj, "0.4.2")
-    _git(["tag", "-d", "v0.4.2"], cwd=proj)
+    _git(["tag", "-d", "v0.4.2"], cwd=proj)  # the hint's two steps, in turn
     assert _release(proj, "0.4.2").state == "tag_only" and _tags(origin) == ["v0.4.2"]
 
 
