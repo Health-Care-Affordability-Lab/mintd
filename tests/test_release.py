@@ -353,6 +353,34 @@ def test_either_sign_of_an_unfinished_release_refuses_the_next(tmp_path, left) -
     assert _tags(origin) == []
 
 
+def test_a_local_tag_origin_lacks_refuses_the_next_wherever_it_points(tmp_path) -> None:
+    """A refused push, then another commit: HEAD isn't the release commit any more, but the local v0.4.2 that origin
+    lacks still says the release never got there. `mintd release 0.4.2` finishes it once that tag is moved to HEAD.
+    Mutation: read the local tag only at HEAD -> a bare release makes v0.4.3 and v0.4.2 never reaches origin, red."""
+    proj, origin = _project(tmp_path)
+    hook = _refuse_pushes(origin)
+    with pytest.raises(ReleaseError, match="origin refused"):
+        _release(proj)
+    hook.unlink()
+    _git(["commit", "-q", "--allow-empty", "-m", "later"], cwd=proj)
+    with pytest.raises(ReleaseError, match="v0.4.2 was started here but never reached origin") as raised:
+        _release(proj)
+    assert raised.value.hint == "finish it: mintd release 0.4.2" and _tags(origin) == []
+
+    with pytest.raises(ReleaseError, match="tag v0.4.2 already exists here, at another commit"):
+        _release(proj, "0.4.2")
+    _git(["tag", "-d", "v0.4.2"], cwd=proj)
+    assert _release(proj, "0.4.2").state == "tag_only" and _tags(origin) == ["v0.4.2"]
+
+
+def test_a_local_tag_origin_has_doesnt_hold_back_the_next(tmp_path) -> None:
+    """Mutation: refuse on any local v<V>, on origin or not -> every release after the first is refused, red."""
+    proj, origin = _project(tmp_path)
+    _release(proj)
+    _git(["commit", "-q", "--allow-empty", "-m", "later"], cwd=proj)
+    assert _release(proj).version == "0.4.3" and _tags(origin) == ["v0.4.2", "v0.4.3"]
+
+
 def test_a_failed_tag_says_what_it_left_and_rerunning_that_version_finishes(tmp_path) -> None:
     """Mutation: let git's error through -> a raw GitTagError, whose hint is about GitHub access, red."""
     proj, origin = _project(tmp_path)
@@ -449,6 +477,24 @@ def test_a_multipart_file_passes_on_its_version_id_and_the_cli_says_so(
 
 
 # --- the CLI ----------------------------------------------------------------------------------------------------------
+
+def test_already_released_names_a_tag_metadata_json_doesnt_carry(tmp_path, capsys) -> None:
+    """v0.4.2 tagged by hand at HEAD while metadata.json says 0.4.1: nothing to do, and exit 0, but the catalog reads
+    mint.version and would keep showing 0.4.1. Mutation: drop the line -> red."""
+    proj, _ = _project(tmp_path)
+    for tag in ("v0.4.1", "v0.4.2"):
+        _git(["tag", tag], cwd=proj)
+        _git(["push", "-q", "origin", tag], cwd=proj)
+    assert cli.main(["release", "--path", str(proj), "0.4.1"]) == 0
+    err = " ".join(capsys.readouterr().err.split())
+    assert "already released: v0.4.1 is on origin at HEAD" in err and "mint.version" not in err
+
+    assert cli.main(["release", "--path", str(proj)]) == 0
+    err = " ".join(capsys.readouterr().err.split())
+    assert "already released: v0.4.2 is on origin at HEAD" in err
+    assert ("metadata.json's mint.version is 0.4.1, not 0.4.2, so the catalog keeps showing 0.4.1: set it to 0.4.2, "
+            "commit, then git push") in err
+
 
 def test_the_cli_shows_a_dry_run_and_a_refusal(tmp_path, capsys) -> None:
     proj, _ = _project(tmp_path)

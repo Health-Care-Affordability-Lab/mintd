@@ -7,13 +7,14 @@ where importers read it (what `mintd check --remote --all` proves), so a tag nev
 
 The states, decided before any write, with V the `mint.version` at HEAD and R the version asked for:
 
-- released here: v<R> is on origin at HEAD; nothing to do;
+- released here: v<R> is on origin at HEAD; nothing to do. When R isn't V (a tag made by hand), the CLI says
+  metadata.json still carries V, which is what the catalog shows;
 - taken: v<R> is on origin, or here, at another commit; refused;
 - tag only: R is V and v<V> isn't on origin; HEAD is tagged (or a local v<V> there adopted) and pushed. This
   finishes a release whose push was refused, with no second commit;
-- unfinished: HEAD is a release commit for V (its subject `release v<V>`, or a local v<V> on it) that never
-  reached origin, and R isn't V; refused, naming `mintd release <V>`. Only HEAD is read: once another commit is
-  on top of it, a bare release makes the next version and v<V> stays a local tag, never on origin;
+- unfinished: v<V> isn't on origin, R isn't V, and either HEAD is a release commit for V (its subject
+  `release v<V>`) or a local v<V> exists, wherever it points (a refused push, then more commits); refused,
+  naming `mintd release <V>`, so no version is skipped;
 - normal: R above V; write, commit, tag, push.
 """
 
@@ -249,7 +250,7 @@ def release_project(project: Path, requested: str | None, *, metadata: Metadata,
         )
     if version != current and on_origin[current_tag] is None and (
             git_ops.head_subject(project) == f"release {current_tag}"
-            or git_ops.local_tag_target(project, current_tag) == here):
+            or git_ops.local_tag_target(project, current_tag) is not None):
         raise ReleaseError(f"{current_tag} was started here but never reached origin",
                            hint=f"finish it: mintd release {current}")
 

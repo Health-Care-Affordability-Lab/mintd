@@ -2822,6 +2822,10 @@ def _handle_release(args: argparse.Namespace) -> int:
     if done.multipart:
         reporter.warn("multipart files' checksums couldn't be compared without them in the cache; "
                       "their S3 version IDs fix the exact objects")
+    if done.state == "already" and done.version != done.previous:
+        # A tag made by hand: the catalog reads mint.version, so it would never show this one.
+        reporter.warn(f"metadata.json's mint.version is {done.previous}, not {done.version}, so the catalog keeps "
+                      f"showing {done.previous}: set it to {done.version}, commit, then git push")
     tag, short = f"v{done.version}", done.commit[:7]
     if reporter.json_mode:
         reporter.result({"project": done.name, "version": done.version, "tag": tag, "state": done.state,
