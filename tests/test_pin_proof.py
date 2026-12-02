@@ -6,9 +6,10 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
-from mintd._dvc_state import cache_path_for
+from mintd._dvc_state import PointerCutShort, cache_path_for
 from mintd._s3 import HeadVerdict, probe_versions
 from mintd._pin_proof import CacheHashes, Entry, hash_cache_object, plan_repair, prove, publishable_scope
 
@@ -187,3 +188,17 @@ def test_hash_cache_object_small_file_has_no_multipart_etag(tmp_path: Path) -> N
     f = tmp_path / "f"
     f.write_bytes(b"hello")
     assert hash_cache_object(f) == (_md5(b"hello"), None, 5)
+
+
+@pytest.mark.parametrize("named, detail", [(("a.csv", "a.csv"), "lists a path twice, which dvc never writes"),
+                                           ((None, None), "has an incomplete entry, with no path")],
+                         ids=["a-path-listed-twice", "no-path"])
+def test_a_file_list_dvc_never_writes_is_refused_naming_the_pointer(tmp_path: Path, named: tuple, detail: str) -> None:
+    """Pin proof reads pointers past the pointer readers' check: a list naming a.csv twice would put two entries,
+    two keys' proofs, on one file; two entries with no path would read, as text, as one path twice. Mutations: a
+    no-op ``refuse_a_path_listed_twice`` -> both red; drop its no-path test -> "lists a path twice", red."""
+    files = [{"md5": md5, "size": 1} | ({} if rel is None else {"relpath": rel})
+             for rel, md5 in zip(named, ("b" * 32, "c" * 32), strict=True)]
+    _write(tmp_path, "data/final.dvc", {"outs": [{"path": "final", "files": files}]})
+    with pytest.raises(PointerCutShort, match=f"the file list of data/final {detail}"):
+        _scope(tmp_path, ["data/final.dvc"])
