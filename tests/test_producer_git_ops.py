@@ -14,6 +14,7 @@ from typing import Any, Callable
 import pytest
 
 from tests._harness.access import REAL_RUN, is_access_check
+from tests._harness.failed_here import GIT_DISK_FULL, GITHUB_NO_ARCHIVE, producer_holding
 
 from mintd._producer_git_ops import FetchError, GitArchiveFetcher
 
@@ -793,3 +794,42 @@ def test_a_plain_rev_still_reads(tmp_path: Path, pin: str) -> None:
 
     assert GitArchiveFetcher().fetch_path_at(str(repo), rev, "a.txt") == b"a"
 
+
+
+def test_a_checkout_git_refuses_here_is_this_computers_failure_not_an_unreachable_producer(tmp_path: Path) -> None:
+    """Real git: the tree at the pin holds a name git won't check out here
+    (`git~1`; on Windows, a colon in a file name too). `checkout_at`, which an
+    import that landed nothing runs to read the producer's DVC state, called
+    that an unreachable producer, whose hint sends the user to the network and
+    another gh account. Mutation: drop the `failed_here_hint` check in
+    `_run_clone` -> FetchError(unreachable), red."""
+    from mintd.errors import CloneFailedHere
+
+    repo, sha = producer_holding(tmp_path, "git~1")
+    with pytest.raises(CloneFailedHere) as raised:
+        GitArchiveFetcher().checkout_at(str(repo), sha, tmp_path / "tree")
+    assert "invalid path 'git~1/x'" in str(raised.value)  # git's own words
+    assert (raised.value.hint or "").startswith("git won't write 'git~1/x' from the producer's repo:")
+
+
+def test_a_full_disk_in_the_fallback_clone_is_this_computers_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub turns `git archive` away, so the metadata read clones into a
+    temporary folder, and the disk is full: that was an unreachable producer.
+    `ProducerView.at` is how `check` and `data clone`/`import --rev` read a
+    producer, so neither says "unreachable" now. Mutation: drop the
+    `failed_here_hint` check in `_run_clone` -> ProducerError, red."""
+    import tempfile
+
+    from mintd.errors import CloneFailedHere
+    from mintd.producer import ProducerView
+
+    _install(monkeypatch, _Dispatcher({
+        "archive": {"returncode": 128, "stderr": GITHUB_NO_ARCHIVE},
+        "clone": {"returncode": 128, "stderr": GIT_DISK_FULL},
+    }))
+    with pytest.raises(CloneFailedHere) as raised:
+        ProducerView.at(REPO, PIN, fetcher=GitArchiveFetcher(), cache_dir=tmp_path / "cache")
+    assert raised.value.hint == (f"the disk holding {tempfile.gettempdir()} is full\n"
+                                 "free space there, or set TMPDIR to a folder on a disk with room")

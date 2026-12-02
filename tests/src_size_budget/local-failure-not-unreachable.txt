@@ -1,0 +1,1 @@
++33: a clone that fails on this computer (a full disk, a name git will not check out) says so instead of calling the producer unreachable, and the account hint asks gh which logged-in account can see the repo before naming one

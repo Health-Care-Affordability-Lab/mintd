@@ -7,10 +7,12 @@ Only this module shells out to `git` for producer-side operations (fetching
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 
 from ._git_invoke import git_env
+from .errors import CloneFailedHere, failed_here_hint
 import tarfile
 import tempfile
 from enum import StrEnum
@@ -210,12 +212,12 @@ class GitArchiveFetcher:
             ["git", "-C", str(dest), "fetch", "--depth=1", "origin", pin],
             ["git", "-C", str(dest), "checkout", "--quiet", "FETCH_HEAD"],
         ):
-            self._run_clone(argv, repo=repo, pin=pin, path="")
+            self._run_clone(argv, repo=repo, pin=pin, path="", into=dest)
 
     def _fallback_clone(self, repo: str, pin: str, path: str) -> bytes:
         with tempfile.TemporaryDirectory() as tmp:
-            self._run_clone(["git", "clone", "--depth=1", "--filter=blob:none", "--no-checkout", repo, tmp], repo=repo, pin=pin, path=path)
-            self._run_clone(["git", "-C", tmp, "fetch", "--depth=1", "origin", pin], repo=repo, pin=pin, path=path)
+            self._run_clone(["git", "clone", "--depth=1", "--filter=blob:none", "--no-checkout", repo, tmp], repo=repo, pin=pin, path=path, into=tmp)
+            self._run_clone(["git", "-C", tmp, "fetch", "--depth=1", "origin", pin], repo=repo, pin=pin, path=path, into=tmp)
             show = _run(
                 ["git", "-C", tmp, "show", f"{pin}:{path}"],
                 timeout=self.timeout,
@@ -235,7 +237,10 @@ class GitArchiveFetcher:
                 raise FetchError.path_missing(repo, pin, detail="show returned empty")
             return show.stdout
 
-    def _run_clone(self, argv: list[str], *, repo: str, pin: str, path: str) -> None:
+    def _run_clone(self, argv: list[str], *, repo: str, pin: str, path: str, into: str | Path) -> None:
+        """Run one step of a clone into the temporary folder ``into``. A step
+        that failed on this computer (a full disk, a name git won't check out
+        here) raises ``CloneFailedHere``: the producer is not unreachable."""
         result = _run(
             argv,
             timeout=self.timeout,
@@ -245,6 +250,8 @@ class GitArchiveFetcher:
         )
         if result.returncode != 0:
             stderr_text = result.stderr
+            if (here := failed_here_hint(stderr_text, os.path.dirname(into), tmp=True)) is not None:
+                raise CloneFailedHere(f"git couldn't write {repo} @ {pin} into {into}: {stderr_text.strip()}", hint=here)
             if _classify_path_missing(stderr_text, path):
                 raise FetchError.path_missing(repo, pin, detail=stderr_text.strip())
             classified = _classify_stderr(stderr_text)

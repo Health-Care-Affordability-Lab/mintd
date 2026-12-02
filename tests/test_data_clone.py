@@ -23,6 +23,7 @@ from mintd.model import Metadata
 from mintd.producer import ProducerError
 
 from tests._fakes.dvc_ops import _FakeDvcOps
+from tests._harness.failed_here import GIT_DISK_FULL, producer_holding
 from tests._fakes.fast_sync_ops import _FakeFastSyncOps
 from tests._fakes.registry_git_ops import CloneCall, _FakeRegistryGitOps
 
@@ -1163,6 +1164,51 @@ def test_a_clone_of_a_producer_that_refuses_connections_is_unreachable(tmp_path:
     assert _clone_failure(ei.value, repo_url=url, rev="main", dest=tmp_path / "dst").reason \
         == ProducerError.Reason.UNREACHABLE
 
+
+
+@pytest.mark.parametrize(("name", "hint"), [
+    ("git~1", "git won't write 'git~1/x' from the producer's repo:\n"
+              "its name isn't valid on this computer\nask the producer to rename it"),
+    ("n" * 300, "git downloaded the repo but couldn't write its files here\ngit's message above says why"),
+], ids=["invalid-path", "name-too-long"])
+def test_a_clone_whose_checkout_fails_here_is_a_checkout_failure_not_an_unreachable_producer(
+    tmp_path: Path, name: str, hint: str
+) -> None:
+    """Real git: a producer's tree holds a name that can't be checked out here
+    (on Windows, a colon in a file name; here `git~1`, which git refuses on
+    every OS, or a name too long for any file system). The clone downloads
+    everything, then "Clone succeeded, but checkout failed". That was an
+    unreachable producer, with the hint to check the network and switch gh
+    accounts. It says the checkout failed, and names the path git refused.
+    Mutation: drop the `failed_here_hint` check in `_clone_failure` -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+    from mintd.data import _clone_failure
+    from mintd.errors import CloneFailedHere
+
+    src, _ = producer_holding(tmp_path, name)
+    url, dest = f"file://{src.as_posix()}", tmp_path / "dst"
+    with pytest.raises(GitOpError) as ei:
+        SubprocessRegistryGitOps().clone(url, dest, shallow=False)
+    assert "Clone succeeded, but checkout failed" in ei.value.stderr  # git's own words, not a stand-in
+
+    err = _clone_failure(ei.value, repo_url=url, rev=None, dest=dest)
+    assert isinstance(err, CloneFailedHere), err
+    assert str(err).startswith(f"clone to {dest} failed on this computer; partial clone left in place")
+    assert err.hint == hint
+
+
+def test_a_clone_onto_a_full_disk_names_the_folder_not_the_network(tmp_path: Path) -> None:
+    """git's real words for a full disk. That was an unreachable producer. It
+    names the folder the clone went into and how to clone elsewhere.
+    Mutation: drop the `failed_here_hint` check in `_clone_failure` -> red."""
+    from mintd.data import _clone_failure
+    from mintd.errors import CloneFailedHere
+
+    dest = tmp_path / "data_demo"
+    failed = GitOpError(["git", "clone", "https://github.com/example-lab/demo", str(dest)], GIT_DISK_FULL)
+    err = _clone_failure(failed, repo_url="https://github.com/example-lab/demo", rev=None, dest=dest)
+    assert isinstance(err, CloneFailedHere), err
+    assert err.hint == f"the disk holding {tmp_path} is full\nfree space there, or clone to a disk with room: --dest <dir>"
 
 def test_clone_all_with_path_is_a_usage_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`--all` pulls everything, so narrowing it is a contradiction, refused

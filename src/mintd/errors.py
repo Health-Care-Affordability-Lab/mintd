@@ -74,3 +74,33 @@ class MintdError(Exception):
             self.hint = hint
         if exit_code is not None:
             self.exit_code = exit_code
+
+
+class CloneFailedHere(MintdError):
+    """git reached the producer's repository, and the clone failed on this
+    computer (``failed_here_hint`` says how). Raised in place of an unreachable
+    producer, whose hint sends the user to the network or another gh account."""
+
+
+#: What git and dvc print when a clone fails on this computer, not at the
+#: producer: the OS's words for a full disk (dvc's ``[Errno 28]``, git's write
+#: error), a name in the producer's tree git won't write here (``invalid
+#: path``, in git's words and in dvc's), and the checkout git gave up on.
+_DISK_FULL = "No space left on device"
+_INVALID_PATH = re.compile(r"invalid path '([^']+)'")
+_CHECKOUT_FAILED = "Clone succeeded, but checkout failed"
+
+
+def failed_here_hint(stderr: str, folder: str, *, tmp: bool) -> str | None:
+    """What to do when ``stderr`` shows a clone failed on this computer, or
+    None when it shows no such cause. ``folder`` is where the clone went: with
+    ``tmp``, the temporary folder, which TMPDIR moves."""
+    if _DISK_FULL in stderr:
+        room = "set TMPDIR to a folder on a disk with room" if tmp else "clone to a disk with room: --dest <dir>"
+        return f"the disk holding {folder} is full\nfree space there, or {room}"
+    if bad := _INVALID_PATH.search(stderr):
+        return (f"git won't write {bad[1]!r} from the producer's repo:\n"
+                "its name isn't valid on this computer\nask the producer to rename it")
+    if _CHECKOUT_FAILED in stderr:
+        return "git downloaded the repo but couldn't write its files here\ngit's message above says why"
+    return None

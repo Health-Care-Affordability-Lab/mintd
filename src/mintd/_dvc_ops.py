@@ -20,7 +20,7 @@ from ._console import Reporter
 from ._dvc_invoke import dvc_cmd, dvc_env
 from ._paths import inside
 from ._subprocess import StreamResult, run_streaming
-from .errors import MintdError, unreachable_repo_hint
+from .errors import MintdError, failed_here_hint, unreachable_repo_hint
 
 
 class DvcOpError(MintdError):
@@ -30,7 +30,7 @@ class DvcOpError(MintdError):
     actionable recovery command; ``None`` on every subclass except the ones
     that populate it (currently ``DvcNotInstalled``, ``DvcPushError``,
     ``DvcRepoPathError``, ``DvcStorageKeyError``, ``DvcImportPathNotFound``,
-    ``DvcImportRepoUnreachable``, ``DvcImportRevRefused``,
+    ``DvcImportRepoUnreachable``, ``DvcImportCloneFailedHere``, ``DvcImportRevRefused``,
     ``DvcImportStorageMissing`` and enclave's ``EnclavePullError``). Where it
     is ``None``, a verb's ``_hint(...)`` supplies one.
 
@@ -174,6 +174,19 @@ class DvcImportRepoUnreachable(DvcOpError):
 
     def __init__(self, message: str, repo_url: str) -> None:
         super().__init__(message, hint=unreachable_repo_hint(repo_url))
+
+
+class DvcImportCloneFailedHere(DvcOpError):
+    """`dvc import` reached the producer's repository, and its clone failed on
+    this computer: the disk filled, or a name in the producer's tree can't be
+    written here (``errors.failed_here_hint``). Not an unreachable repo."""
+
+    wrote_nothing = True
+
+
+#: The folder dvc cloned into, from its "Failed to clone repo <url> to <dir>: <why>"
+#: (dvc 3.67 quotes both; the line in a report from Linux had no quotes).
+_DVC_CLONE_DIR = re.compile(r"Failed to clone repo '?\S+?'? to '?(.+?)'?: ")
 
 
 class DvcImportRevRefused(DvcOpError):
@@ -632,6 +645,10 @@ class SubprocessDvcOps:
             # Before the path checks: a git error such as "Unable to find
             # remote helper" would otherwise read as a missing path.
             if "Failed to clone repo" in stderr:
+                into = _DVC_CLONE_DIR.search(stderr)  # dvc clones into a folder under TMPDIR first
+                here = failed_here_hint(stderr, os.path.dirname(into[1]) if into else "TMPDIR", tmp=True)
+                if here is not None:
+                    raise DvcImportCloneFailedHere(failed, hint=here)
                 raise DvcImportRepoUnreachable(failed, source)
             if "No storage files available" in stderr:
                 raise DvcImportStorageMissing(failed)

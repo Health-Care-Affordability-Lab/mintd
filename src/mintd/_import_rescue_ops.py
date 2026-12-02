@@ -61,7 +61,7 @@ from ._fast_sync_ops import (
 )
 from ._s3 import _DRIFT_404_CODES, ClientError, available, create_client as _create_s3_client
 from ._producer_git_ops import FetchError, GitArchiveFetcher
-from .errors import MintdError, strip_userinfo, unreachable_repo_hint
+from .errors import CloneFailedHere, MintdError, strip_userinfo, unreachable_repo_hint
 
 if TYPE_CHECKING:
     from ._console import Reporter
@@ -156,6 +156,8 @@ def _resolve_producer(
             )
         reason, hint = _fetch_error_reason(exc, dep.producer_repo)
         return None, RescueResult(ok=False, reason=reason, hint=hint)
+    except CloneFailedHere as exc:  # this computer's failure (a full disk), not the producer's
+        return None, RescueResult(ok=False, reason=str(exc), hint=exc.hint)
 
     config_text = config_bytes.decode("utf-8", errors="replace")
     try:

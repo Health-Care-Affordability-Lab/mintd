@@ -35,7 +35,7 @@ from ._templates import project_full_name
 from .catalog import CatalogClient, CatalogNotFound
 from .check import CheckFinding, _head_unreadable_finding, check_project, consumer_walk_failure
 from .data_ops import _dvc_stage_names, data_pull
-from .errors import MintdError, unreachable_repo_hint
+from .errors import CloneFailedHere, MintdError, failed_here_hint, unreachable_repo_hint
 from .imports import DataDependency, NotAnImportError
 from ._producer_git_ops import _classify_stderr
 from .producer import (
@@ -788,13 +788,16 @@ def _resolve_clone_dest(
     return Path.cwd() / project_full_name(project_type, base)
 
 
-def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Path) -> ProducerError:
+def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Path) -> MintdError:
     """A failed `git clone`, sorted the way every other producer read is: a
     branch, tag or SHA the reachable repo lacks is a missing pin; anything
-    else is an unreachable producer."""
+    else is an unreachable producer. First, a clone that failed on this
+    computer (a full disk, a name git won't check out here) says so."""
     if isinstance(exc, GitHubAccessMissing):  # refused before git ran: nothing was cloned
         return ProducerError.unreachable(repo_url, rev or "HEAD", str(exc))
     detail = f"clone to {dest} failed; partial clone left in place: {exc}"
+    if (here := failed_here_hint(exc.stderr, str(dest.parent), tmp=False)) is not None:
+        return CloneFailedHere(f"clone to {dest} failed on this computer; partial clone left in place: {exc}", hint=here)
     if _classify_stderr(exc.stderr) is FetchError.Reason.PIN_MISSING:
         return ProducerError.pin_missing(repo_url, rev or "HEAD", detail)
     return ProducerError.unreachable(repo_url, rev or "HEAD", detail)
