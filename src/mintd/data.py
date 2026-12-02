@@ -810,13 +810,13 @@ def _kept_in_git(dest: Path, primary: str) -> bool:
     Right after the clone every file there is git's, since the destination was absent or empty. A path outside
     the clone (`../x`, an absolute path) never counts; one that can't be resolved (a NUL byte, a symlink loop)
     is refused, so the caller removes the clone."""
-    try:
+    try:  # resolve() raises on a NUL byte or (before 3.13) a symlink loop; Windows' scandir, on a NUL byte
         root, where = dest.resolve(), (dest / primary).resolve()
+        if where == root or not where.is_relative_to(root):
+            return False
+        files = [where] if where.is_file() else [p for p in where.rglob("*") if p.is_file()]
     except (ValueError, OSError, RuntimeError) as exc:
         raise UnknownProductPath(f"the primary {primary!r} is not a usable path ({exc})") from exc
-    if where == root or not where.is_relative_to(root):
-        return False
-    files = [where] if where.is_file() else [p for p in where.rglob("*") if p.is_file()]
     return any(p.name not in _NOT_KEPT_DATA for p in files)
 
 

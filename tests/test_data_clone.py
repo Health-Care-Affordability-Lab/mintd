@@ -1367,8 +1367,10 @@ def test_clone_default_refuses_an_empty_non_string_primary(
 def test_clone_default_refuses_a_primary_that_is_not_a_usable_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
-    """A primary with a NUL byte, or one that is a self-looping symlink, can't be resolved: refused and the
-    clone removed, like the other refusals. Mutation: let resolve()'s error escape -> the clone stays, red."""
+    """A primary with a NUL byte, or one that is a self-looping symlink, is refused and the clone removed, like
+    the other refusals, whichever refusal names it: Python 3.13's resolve() no longer raises on a loop, so the
+    stale-declaration one does there, and on Windows the NUL byte fails in scandir, not resolve(). Mutation: let
+    the path probing's error escape -> the clone stays, red."""
     if shape == "symlink-loop" and sys.platform == "win32":
         pytest.skip("creating a symlink needs a privilege Windows runners lack")
 
@@ -1385,7 +1387,7 @@ def test_clone_default_refuses_a_primary_that_is_not_a_usable_path(
     dvc = _FakeDvcOps()
     git = _LoopingPrimary({"primary": "data/fi\x00nal" if shape == "nul-byte" else "data/loop", "outputs": []})
 
-    with pytest.raises(UnknownProductPath, match="not a usable path"):
+    with pytest.raises(UnknownProductPath):
         clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", rev="v1.0")
 
     assert dvc.pull_calls == []
