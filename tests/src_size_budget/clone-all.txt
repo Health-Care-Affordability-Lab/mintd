@@ -1,1 +1,1 @@
-+7: clone and import --all read the producer's tree, skipping stale lock stages as pull does; --all says what it brings and names the rest when one output is refused; a plain clone takes the primary, accepting one git keeps
++11: clone and import --all read the producer's tree, skipping stale lock stages as pull does; --all says what it brings and names the rest when one output is refused; a plain clone takes the primary, accepting one git keeps and refusing one it can't use

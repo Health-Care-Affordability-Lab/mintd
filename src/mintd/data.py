@@ -608,17 +608,19 @@ def _resolve_paths(
         return [path] if isinstance(path, str) else list(path)
 
     primary = data_products.get("primary")
+    if primary is not None and not isinstance(primary, str):
+        # `metadata_migrate.py` documents v1 files where `primary` is a LIST.
+        # Unmigrated, it reaches `p.rstrip("/")` in `import_product` (and the
+        # pull targets in `clone_and_pull_product`) as an AttributeError. An
+        # empty list, 0 or false is refused too: it is not a missing primary.
+        raise UnknownProductPath(
+            f"{name!r} has a non-string data_products.primary "
+            f"({primary!r}); the producer's metadata.json needs migrating",
+            hint="ask the producer to run 'mintd update metadata'",
+        )
     if not primary:
         raise MissingPrimaryDataProduct(
             f"catalog entry {name!r} has no data_products.primary; pass --path or --all"
-        )
-    if not isinstance(primary, str):
-        # `metadata_migrate.py` documents v1 files where `primary` is a LIST.
-        # Unmigrated, it reaches `p.rstrip("/")` in `import_product` (and the
-        # pull targets in `clone_and_pull_product`) as an AttributeError.
-        raise UnknownProductPath(
-            f"catalog entry {name!r} has a non-string data_products.primary "
-            f"({primary!r}); the producer's metadata.json needs migrating"
         )
     return [primary]
 
@@ -751,7 +753,7 @@ def _resolve_targets_in_clone(
             listed = ", ".join(sorted(dvc_tracked_paths(dest, remote_name))) or "<none>"
             cause = "the declaration is stale: the producer's metadata.json does not match what DVC tracks"
             raise UnknownProductPath(
-                f"catalog entry {name!r} declares {declared!r}, but the cloned "
+                f"{name!r} declares {declared!r}, but the cloned "
                 f"repo tracks nothing at, above, or beneath it ({cause}); "
                 f"outs tracked in the clone: {listed}",
                 hint=(
@@ -804,13 +806,18 @@ _NOT_KEPT_DATA = frozenset({".gitkeep", ".keep", ".gitignore"})
 
 def _kept_in_git(dest: Path, primary: str) -> bool:
     """Whether the clone holds the primary itself: a file at or inside it, within the clone, that is not a
-    placeholder, a `.gitignore` or a DVC pointer. Right after the clone every file there is git's, since the
-    destination was absent or empty. A path outside the clone (`../x`, an absolute path) never counts."""
-    root, where = dest.resolve(), (dest / primary).resolve()
+    placeholder or a `.gitignore` (a DVC pointer there makes `outs_matching` match, so it is pulled instead).
+    Right after the clone every file there is git's, since the destination was absent or empty. A path outside
+    the clone (`../x`, an absolute path) never counts; one that can't be resolved (a NUL byte, a symlink loop)
+    is refused, so the caller removes the clone."""
+    try:
+        root, where = dest.resolve(), (dest / primary).resolve()
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise UnknownProductPath(f"the primary {primary!r} is not a usable path ({exc})") from exc
     if where == root or not where.is_relative_to(root):
         return False
     files = [where] if where.is_file() else [p for p in where.rglob("*") if p.is_file()]
-    return any(p.name not in _NOT_KEPT_DATA and p.suffix != ".dvc" for p in files)
+    return any(p.name not in _NOT_KEPT_DATA for p in files)
 
 
 def _primary_target(dest: Path, fallback: dict[str, Any], *, name: str, reporter: "Reporter | None") -> list[str]:
@@ -819,7 +826,7 @@ def _primary_target(dest: Path, fallback: dict[str, Any], *, name: str, reporter
     refuses it. Nothing to pull when there is no primary (said once: the code only) or when git keeps it
     (`_kept_in_git`, said once) and DVC tracks nothing at, above or beneath it."""
     entry = _cloned_metadata_entry(dest, fallback=fallback)
-    if not _section(entry, "data_products").get("primary"):
+    if _section(entry, "data_products").get("primary") in (None, ""):
         if reporter is not None:
             reporter.info(f"{name} has no primary, so the clone holds its code only (--all pulls everything)")
         return []

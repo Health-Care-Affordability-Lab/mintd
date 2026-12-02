@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
@@ -725,6 +726,7 @@ def test_clone_unresolvable_selector_raises_and_removes_the_clone(
     assert "data/final" in str(exc.value)
     assert "data/other.csv" in str(exc.value)
     assert "stale" in str(exc.value)
+    assert "catalog entry" not in str(exc.value), "the default's primary comes from the clone, not the catalog"
     # The listed outs are DVC's, not the catalog's, so `--path` would refuse
     # them pre-clone: the hint must not send the user there.
     assert exc.value.hint is not None
@@ -1261,9 +1263,10 @@ def test_clone_default_refuses_a_primary_that_is_not_a_string(
     git = _MetadataWritingGitOps({"primary": ["data/final/"], "outputs": []})
     git.tracks = ("data/final",)
 
-    with pytest.raises(UnknownProductPath, match="non-string data_products.primary"):
+    with pytest.raises(UnknownProductPath, match="non-string data_products.primary") as exc:
         clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", rev="v1.0")
 
+    assert exc.value.hint == "ask the producer to run 'mintd update metadata'"
     assert dvc.pull_calls == []
     assert not (tmp_path / "data_demo-map").exists()
 
@@ -1313,6 +1316,77 @@ def test_clone_default_refuses_a_primary_folder_holding_only_a_placeholder(
 
     with pytest.raises(UnknownProductPath):
         clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
+
+    assert dvc.pull_calls == []
+    assert not (tmp_path / "data_demo-map").exists()
+
+
+def test_clone_default_pulls_a_primary_folder_whose_files_dvc_tracks_beside_git_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A primary folder with a git file (a README) and a DVC out in it is not kept in git: the out is pulled.
+    Mutation: drop `and not outs_matching(...)` from the kept-in-git check -> nothing pulled, red."""
+
+    class _ReadmeBesideAnOut(_NoopCloneGitOps):
+        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+            super().clone(url, dest, shallow=shallow, branch=branch)
+            (Path(dest) / "data" / "final" / "README.md").write_text("about the data\n")
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_primary_is_final)
+    dvc = _FakeDvcOps()
+    git = _ReadmeBesideAnOut()
+    git.tracks = ("data/final/a.csv",)
+
+    clone_and_pull_product(client, dvc, git, _fast(), name="demo-map")
+
+    assert dvc.pull_calls[0].targets == ["data/final/a.csv"]
+
+
+@pytest.mark.parametrize("primary", [[], 0], ids=["empty-list", "zero"])
+def test_clone_default_refuses_an_empty_non_string_primary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, primary: object
+) -> None:
+    """An empty list or 0 is a primary that isn't a string, not a missing one: refused as the other non-strings,
+    the clone removed. Mutation: read a falsy primary as none -> exit 0 with the code only, red."""
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    dvc = _FakeDvcOps()
+    git = _MetadataWritingGitOps({"primary": primary, "outputs": []})
+
+    with pytest.raises(UnknownProductPath, match="non-string data_products.primary"):
+        clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", rev="v1.0")
+
+    assert dvc.pull_calls == []
+    assert not (tmp_path / "data_demo-map").exists()
+
+
+@pytest.mark.parametrize("shape", ["nul-byte", "symlink-loop"])
+def test_clone_default_refuses_a_primary_that_is_not_a_usable_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """A primary with a NUL byte, or one that is a self-looping symlink, can't be resolved: refused and the
+    clone removed, like the other refusals. Mutation: let resolve()'s error escape -> the clone stays, red."""
+    if shape == "symlink-loop" and sys.platform == "win32":
+        pytest.skip("creating a symlink needs a privilege Windows runners lack")
+
+    class _LoopingPrimary(_MetadataWritingGitOps):
+        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+            super().clone(url, dest, shallow=shallow, branch=branch)
+            if shape == "symlink-loop":
+                (Path(dest) / "data").mkdir(exist_ok=True)
+                (Path(dest) / "data" / "loop").symlink_to("loop")
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    dvc = _FakeDvcOps()
+    git = _LoopingPrimary({"primary": "data/fi\x00nal" if shape == "nul-byte" else "data/loop", "outputs": []})
+
+    with pytest.raises(UnknownProductPath, match="not a usable path"):
+        clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", rev="v1.0")
 
     assert dvc.pull_calls == []
     assert not (tmp_path / "data_demo-map").exists()
