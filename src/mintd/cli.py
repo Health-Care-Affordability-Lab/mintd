@@ -2709,7 +2709,8 @@ def _handle_register(args: argparse.Namespace) -> int:
                 f"the registry refused branch {exc.branch} for {name!r}",
                 hint=(
                     "an earlier registration PR is probably still open on it: check "
-                    f"`gh pr list --head {exc.branch}` on the registry, then rerun `mintd register` "
+                    f"`gh pr list --head {exc.branch}` on the registry. If none is, delete the branch "
+                    f"(git push {config.registry_url} --delete {exc.branch}). Then rerun `mintd register` "
                     "(safe to retry; nothing in this project changed)"
                 ),
             ) from exc

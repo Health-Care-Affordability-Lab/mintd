@@ -12,7 +12,8 @@ The states, decided before any write, with V the `mint.version` at HEAD and R th
 - tag only: R is V and v<V> isn't on origin; HEAD is tagged (or a local v<V> there adopted) and pushed. This
   finishes a release whose push was refused, with no second commit;
 - unfinished: HEAD is a release commit for V (its subject `release v<V>`, or a local v<V> on it) that never
-  reached origin, and R isn't V; refused, so no version is skipped;
+  reached origin, and R isn't V; refused, naming `mintd release <V>`. Only HEAD is read: once another commit is
+  on top of it, a bare release makes the next version and v<V> stays a local tag, never on origin;
 - normal: R above V; write, commit, tag, push.
 """
 
@@ -160,6 +161,19 @@ def _judge(findings: list[CheckFinding]) -> bool:
     return any(f.kind == "remote_multipart_unchecked" for f in findings)
 
 
+def _git_says(stderr: str) -> str:
+    """What git and origin said, in one line: origin's own `remote:` lines and the first refusal git reports
+    (`! [rejected] … (fetch first)`); without those, git's error lines. Never git's hints, nor its closing
+    `failed to push some refs`, which names no reason."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    said = [s for s in (line[len("remote:"):].strip() for line in lines if line.startswith("remote:")) if s]
+    said += [line for line in lines if line.startswith("! [")][:1]
+    if not said:
+        said = [line for line in lines if line.startswith(("error:", "fatal:"))
+                and not line.startswith("error: failed to push some refs")]
+    return "; ".join(said) or (lines[-1] if lines else "")
+
+
 def _commit_version(project: Path, version: str, git_ops: RegistryGitOps) -> str:
     """Write ``version`` into metadata.json's `mint.version`, commit that file alone, and return the new HEAD."""
     path = project / "metadata.json"
@@ -246,13 +260,18 @@ def release_project(project: Path, requested: str | None, *, metadata: Metadata,
     if state == "released":
         here = _commit_version(project, version, git_ops)
     if local is None:
-        git_ops.tag(project, tag, f"{name} {tag}")
+        try:
+            git_ops.tag(project, tag, f"{name} {tag}")
+        except GitOpError as exc:
+            # The version commit stays: rerunning at that version tags it (the tag-only state) and pushes both.
+            made = "the version commit is here, untagged" if state == "released" else "nothing was committed"
+            raise ReleaseError(f"git couldn't tag {tag}: {_git_says(exc.stderr or str(exc))}; {made}, and nothing was pushed",
+                               hint=f"fix the cause, then mintd release {version}") from exc
     try:
         git_ops.push_with_tag(project, tag)
     except GitOpError as exc:
-        reason = (exc.stderr or str(exc)).strip().splitlines()[-1:] or [str(exc)]
         raise ReleaseError(
-            f"origin refused the release commit and tag {tag}: {reason[0]}",
+            f"origin refused the release commit and tag {tag}: {_git_says(exc.stderr or str(exc))}",
             hint=(f"{specific_hint(exc)}\n" if specific_hint(exc) else "")
             + f"the commit and tag {tag} are here, and origin has neither. If origin moved: git pull --rebase, "
             f"then git tag -d {tag}, then mintd release {version}. Otherwise fix the cause, then mintd release {version}",

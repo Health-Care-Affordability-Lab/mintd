@@ -24,9 +24,11 @@ from mintd.catalog import (
     InMemoryCatalogClient,
     RegisterResult,
 )
+from mintd._registry_git_ops import GhAuthError, GhNotInstalled
 from mintd.model import Metadata
 
 from tests._fakes.registry_git_ops import _FakeRegistryGitOps
+from tests._harness.git import _git
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -248,11 +250,28 @@ def test_catalog_register_updates_status_between_phases(
 
 
 # ---------------------------------------------------------------------------
-# Reusing an already-open update PR (git backend only — InMemoryCatalogClient
-# has no PR lifecycle). Setup shape: register with the fake's default
-# auto_merge_pr=True so the entry lands on main, then flip it off so the
-# update PR stays genuinely open, the way production looks while a registry
-# admin has not merged yet.
+# A registration whose PR gh couldn't open
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("gh_fails", [GhNotInstalled("No such file or directory: 'gh'"), GhAuthError("gh: not logged in")],
+                         ids=["no-gh", "signed-out"])
+def test_a_registration_gh_couldnt_open_takes_its_branch_back(
+    tmp_path: Path, remote_registry_empty: Path, gh_fails: Exception,
+) -> None:
+    """The branch is pushed before gh runs. Left on the registry, it refuses the rerun the error's hint asks for.
+    Mutation: keep the branch -> it is still on the registry, red."""
+
+    class _NoGh(_FakeRegistryGitOps):
+        def open_pr(self, repo_dir: Path, **kw: Any) -> int:
+            raise gh_fails
+
+    def register(git_ops: _FakeRegistryGitOps) -> RegisterResult:
+        client = GitCatalogClient(registry_repo_url=str(remote_registry_empty), work_dir=tmp_path / "cache",
+                                  git_ops=git_ops)
+        return client.register(_load_metadata(name="proj"))
+
+    with pytest.raises(type(gh_fails)):
+        register(_NoGh())
+    assert _git(["ls-remote", str(remote_registry_empty), "refs/heads/register/proj"]) == ""
+    assert register(_FakeRegistryGitOps()).pr_number is not None

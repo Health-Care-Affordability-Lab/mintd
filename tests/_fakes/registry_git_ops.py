@@ -145,6 +145,9 @@ class _FakeRegistryGitOps:
     def push_branch(self, repo_dir: Path, branch: str) -> None:
         self._git(["push", "-u", "origin", branch], cwd=repo_dir)
 
+    def delete_remote_branch(self, repo_dir: Path, branch: str) -> None:
+        self._git(["push", "origin", "--delete", branch], cwd=repo_dir)
+
     def push_with_tag(self, work_dir: Path, tag: str) -> None:
         if self.push_with_tag_raises:
             raise self.push_with_tag_raises

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from mintd import cli
-from mintd._registry_git_ops import SubprocessRegistryGitOps
+from mintd._registry_git_ops import GitHubAccessMissing, GitOpError, GitTagError, SubprocessRegistryGitOps
 from mintd.check import CheckFinding
 from mintd.model import Metadata
 from mintd.release import (
@@ -21,6 +21,7 @@ from mintd.release import (
     ReleaseError,
     VersionNotIncreasing,
     _data_check,
+    _git_says,
     _judge,
     _resolve_version,
     _tracked_pointers,
@@ -230,6 +231,14 @@ def _rival(tmp_path: Path, origin: Path) -> None:
     _git(["push", "-q", "origin", "main"], cwd=rival)
 
 
+def _refuse_pushes(origin: Path) -> Path:
+    """A hook on ``origin`` that refuses every push and says why, as a protected branch does. Returns it."""
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_bytes(b"#!/bin/sh\necho 'protected branch: pull request required' >&2\nexit 1\n")  # LF, for Git for Windows' sh
+    hook.chmod(0o755)
+    return hook
+
+
 @pytest.mark.parametrize("setup, message", [
     (lambda tmp, proj, origin: (proj / "notes.txt").write_text("draft\n"), "release needs a clean tree: notes.txt"),
     (lambda tmp, proj, origin: _git(["switch", "-q", "-c", "feature"], cwd=proj),
@@ -262,16 +271,55 @@ def test_a_tag_taken_elsewhere_is_refused_before_writing(tmp_path) -> None:
     assert _head(proj) == before
 
 
+def test_a_tag_left_here_at_another_commit_is_refused_before_writing(tmp_path) -> None:
+    """A tag a rebase or a hand left here, never pushed. Mutation: refuse only origin's -> the release commits, tags
+    nothing (the tag exists) and pushes the old one: v0.4.2 lands on origin at the wrong commit, red."""
+    proj, origin = _project(tmp_path)
+    _git(["tag", "-a", "v0.4.2", "-m", "by hand"], cwd=proj)
+    _git(["commit", "-q", "--allow-empty", "-m", "later"], cwd=proj)
+    _git(["push", "-q", "origin", "main"], cwd=proj)
+    before = _head(proj)
+    with pytest.raises(ReleaseError, match="tag v0.4.2 already exists here, at another commit") as raised:
+        _release(proj)
+    assert raised.value.hint == "delete it with git tag -d v0.4.2 if it's yours, then rerun mintd release 0.4.2"
+    assert _head(proj) == before and _tags(origin) == []
+
+
+class _NoPushAccess(_FakeRegistryGitOps):
+    def require_github_access(self, work_dir, remote="origin", *, push=False):
+        raise GitHubAccessMissing("git@github.com:example-lab/product.git", hint="run gh auth login")
+
+
+class _TagsUnreadable(_FakeRegistryGitOps):
+    def remote_tag_target(self, work_dir, *tags):
+        raise GitOpError(["git", "ls-remote", "origin"], "fatal: unable to access 'origin': Could not resolve host")
+
+
+@pytest.mark.parametrize("git_ops, refusal", [
+    (_NoPushAccess, GitHubAccessMissing), (_TagsUnreadable, ReleaseError),
+], ids=["no-push-access", "tags-unreadable"])
+def test_what_git_cant_confirm_refuses_before_writing(tmp_path, git_ops, refusal) -> None:
+    """Push access is asked before anything else is read, and a tag probe git can't answer is never a free tag.
+    Mutations: drop the access check, or read a failed probe as "no tag" -> the release commits, tags and pushes,
+    red."""
+    proj, origin = _project(tmp_path)
+    before = _head(proj)
+    with pytest.raises(refusal) as raised:
+        _release(proj, git_ops=git_ops())
+    if refusal is ReleaseError:
+        assert str(raised.value).startswith("can't read origin's tags: ")
+    assert _head(proj) == before and _tags(proj) == [] and _tags(origin) == []
+
+
 def test_a_refused_push_is_finished_by_releasing_that_version(tmp_path) -> None:
     """The push refused: the commit and tag stay here, origin has neither. A bare release then names the stranded
     version, and releasing it finishes with no second commit. Mutation: let the bare release go on -> it makes
     v0.4.3 past the stranded v0.4.2, red."""
     proj, origin = _project(tmp_path)
-    hook = origin / "hooks" / "pre-receive"
-    hook.write_bytes(b"#!/bin/sh\nexit 1\n")  # LF, so Git for Windows' sh runs it
-    hook.chmod(0o755)
-    with pytest.raises(ReleaseError, match="origin refused the release commit and tag v0.4.2"):
+    hook = _refuse_pushes(origin)
+    with pytest.raises(ReleaseError, match="origin refused the release commit and tag v0.4.2: ") as refused:
         _release(proj)
+    assert "protected branch: pull request required" in str(refused.value)  # origin's reason, not git's last line
     stranded = _head(proj)
     assert _tags(origin) == [] and _tags(proj) == ["v0.4.2"]
 
@@ -283,6 +331,59 @@ def test_a_refused_push_is_finished_by_releasing_that_version(tmp_path) -> None:
     done = _release(proj, "0.4.2")
     assert done.state == "tag_only" and _head(proj) == stranded
     assert _tags(origin) == ["v0.4.2"] and _git(["rev-parse", "main"], cwd=origin).strip() == stranded
+
+
+@pytest.mark.parametrize("left", ["the-subject", "the-tag"])
+def test_either_sign_of_an_unfinished_release_refuses_the_next(tmp_path, left) -> None:
+    """A refused push leaves HEAD a release commit two ways: its subject `release v0.4.2`, and the tag v0.4.2 on it.
+    Either alone is enough. Mutations: read only the tag, or only the subject -> a bare release makes v0.4.3 past
+    the stranded v0.4.2, red."""
+    proj, origin = _project(tmp_path)
+    hook = _refuse_pushes(origin)
+    with pytest.raises(ReleaseError, match="origin refused"):
+        _release(proj)
+    if left == "the-subject":
+        _git(["tag", "-d", "v0.4.2"], cwd=proj)
+    else:
+        _git(["commit", "-q", "--amend", "-m", "bump the version"], cwd=proj)
+        _git(["tag", "-f", "-a", "v0.4.2", "-m", "by hand"], cwd=proj)
+    hook.unlink()
+    with pytest.raises(ReleaseError, match="v0.4.2 was started here but never reached origin"):
+        _release(proj)
+    assert _tags(origin) == []
+
+
+def test_a_failed_tag_says_what_it_left_and_rerunning_that_version_finishes(tmp_path) -> None:
+    """Mutation: let git's error through -> a raw GitTagError, whose hint is about GitHub access, red."""
+    proj, origin = _project(tmp_path)
+    unsigned = GitTagError(["git", "tag", "-a", "v0.4.2"], "error: gpg failed to sign the data\nfatal: failed to write tag object")
+    with pytest.raises(ReleaseError) as raised:
+        _release(proj, git_ops=_FakeRegistryGitOps(tag_raises=unsigned))
+    assert str(raised.value) == ("git couldn't tag v0.4.2: error: gpg failed to sign the data; fatal: failed to write "
+                                 "tag object; the version commit is here, untagged, and nothing was pushed")
+    assert raised.value.hint == "fix the cause, then mintd release 0.4.2"
+    assert _git(["log", "-1", "--format=%s"], cwd=proj).strip() == "release v0.4.2" and _tags(origin) == []
+
+    done = _release(proj, "0.4.2")
+    assert done.state == "tag_only" and _tags(origin) == ["v0.4.2"]
+
+
+@pytest.mark.parametrize("stderr, said", [
+    ("remote: protected branch: pull request required        \nTo ../origin.git\n"
+     " ! [remote rejected] HEAD -> main (pre-receive hook declined)\n ! [remote rejected] v1 -> v1 (pre-receive hook declined)\n"
+     "error: failed to push some refs to '../origin.git'\n",
+     "protected branch: pull request required; ! [remote rejected] HEAD -> main (pre-receive hook declined)"),
+    ("error: atomic push failed for ref refs/heads/main. status: 5\nTo ../origin.git\n"
+     " ! [rejected]        HEAD -> main (fetch first)\nerror: failed to push some refs to '../origin.git'\n"
+     "hint: Updates were rejected because the remote contains work that you do not\n",
+     "! [rejected]        HEAD -> main (fetch first)"),
+    ("fatal: Authentication failed for 'https://github.com/example-lab/product.git/'\n",
+     "fatal: Authentication failed for 'https://github.com/example-lab/product.git/'"),
+    ("", ""),
+], ids=["hook", "behind", "auth", "nothing"])
+def test_git_says_gives_origins_reason_not_gits_last_line(stderr, said) -> None:
+    """Mutation: back to the last line -> `failed to push some refs` and a git hint, red."""
+    assert _git_says(stderr) == said
 
 
 def test_a_failed_commit_puts_metadata_json_back(tmp_path) -> None:

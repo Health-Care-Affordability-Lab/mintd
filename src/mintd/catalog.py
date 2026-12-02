@@ -380,12 +380,23 @@ class GitCatalogClient:
         self._git_ops.push_branch(self._work_dir, branch)
         if reporter:
             reporter.update_status("Opening PR...")
-        return self._git_ops.open_pr(
-            self._work_dir,
-            title=pr_title,
-            body=pr_body,
-            head=branch,
-        )
+        from ._registry_git_ops import GhAuthError, GhNotInstalled, GitOpError
+
+        try:
+            return self._git_ops.open_pr(
+                self._work_dir,
+                title=pr_title,
+                body=pr_body,
+                head=branch,
+            )
+        except (GhAuthError, GhNotInstalled):
+            # gh never ran, or ran signed out, so no PR names the branch: take it back, or the rerun the error's
+            # hint asks for is refused on it. Best effort: the error being raised is the one to show.
+            try:
+                self._git_ops.delete_remote_branch(self._work_dir, branch)
+            except GitOpError:
+                pass
+            raise
 
     def _record_pending(
         self,

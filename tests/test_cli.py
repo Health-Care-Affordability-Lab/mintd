@@ -3865,7 +3865,8 @@ def test_cli_register_branch_exists_names_branch(
     assert len(errs) == 1
     _, msg, hint = errs[0]
     assert "register/test_project" in msg
-    assert hint is not None and "gh pr list" in hint
+    # No PR open on it is the dead end: the hint says how to clear the branch, too.
+    assert hint is not None and "gh pr list" in hint and "--delete register/test_project" in hint
     assert "Traceback" not in capsys.readouterr().err
 
 
