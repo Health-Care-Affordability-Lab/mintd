@@ -320,7 +320,8 @@ def test_every_function_that_spawns_git_passes_an_explicit_env() -> None:
     import ast
 
     src = Path(__file__).resolve().parents[1] / "src" / "mintd"
-    spawners = {"run", "Popen", "run_streaming"}
+    # `_run_step` is init's runner (`_init_ops.SubprocessInitOps`), called with the literal argv and the env.
+    spawners = {"run", "Popen", "run_streaming", "_run_step"}
     offenders: list[str] = []
     checked = 0
 
