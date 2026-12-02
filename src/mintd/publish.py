@@ -458,7 +458,7 @@ def _apply_publish(
     if reporter is not None:
         reporter.update_status("Pushing to origin...")
     try:
-        git_ops.push_with_tags(project_path)
+        git_ops.push_with_tag(project_path, tag_name)
     except GitOpError as exc:
         raise ProjectPushFailed(
             f"git push to origin failed: {exc}",

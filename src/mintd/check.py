@@ -155,6 +155,7 @@ class CheckFinding:
         "remote_pin_wrong_bytes",
         "remote_pin_unpinned",
         "remote_unchecked",
+        "remote_multipart_unchecked",
         "remote_unreadable",
         "remote_not_checked",
         "staged_drops_version_ids",
@@ -734,15 +735,19 @@ def _untracked_pipeline_inputs(
     return findings
 
 
-_RemoteKind = Literal["remote_pin_missing", "remote_pin_wrong_bytes", "remote_pin_unpinned", "remote_unchecked"]
+_RemoteKind = Literal[
+    "remote_pin_missing", "remote_pin_wrong_bytes", "remote_pin_unpinned", "remote_unchecked", "remote_multipart_unchecked",
+]
 
 _REMOTE_VERDICTS: dict[str, tuple[Literal["error", "warning"], _RemoteKind, str]] = {
     "missing": ("error", "remote_pin_missing", "its recorded S3 version isn't at its key"),
     "wrong_bytes": ("error", "remote_pin_wrong_bytes", "its recorded S3 version holds other bytes"),
     "unpinned": ("error", "remote_pin_unpinned", "versioning is suspended, so its recorded version is null"),
     "inconclusive": ("error", "remote_unchecked", "S3 gave no clear answer for its recorded version"),
-    "unproven": ("warning", "remote_unchecked", "its multipart upload can't be proven without the file in the cache"),
-    "size_only": ("warning", "remote_unchecked", "its multipart upload matches by size only"),
+    # Only a pin is probed, so these two always carry a version ID, which fixes the object: their own kind lets
+    # `release` pass them while a nested lock or an inconclusive answer, `remote_unchecked`, still stops it.
+    "unproven": ("warning", "remote_multipart_unchecked", "its multipart upload can't be proven without the file in the cache"),
+    "size_only": ("warning", "remote_multipart_unchecked", "its multipart upload matches by size only"),
     # only where the offline unpinned finding doesn't report it (_check_remote), never twice
     "no_id": ("error", "remote_pin_unpinned", "it records no S3 version ID, so importers can't fetch it"),
 }

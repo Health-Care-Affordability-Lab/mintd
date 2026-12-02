@@ -189,6 +189,7 @@ mintd share    put|get                             Ephemeral per-user file hando
 mintd enclave  add|remove|bump|pull|package|verify|list   package: incremental, --resend re-ships
 mintd registry register|update|status|sync|rebuild   Catalog operations; rebuild: each entry from its product
 mintd publish  [version] [--dry-run] [-y]         Cut a versioned release
+mintd release  [patch|minor|major|X.Y.Z] [--dry-run]   Tag a version: metadata.json, commit, tag, push
 mintd config   show|setup|validate
 mintd update   metadata [path]                    Migrate v1 metadata.json → v2
 ```

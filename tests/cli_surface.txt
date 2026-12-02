@@ -183,6 +183,10 @@ mintd publish  --dry-run  storetrue nargs=0 default=False
 mintd publish  --yes, -y  storetrue nargs=0 default=False
 mintd publish  --message, -m  store
 mintd publish  --path  store type=Path default=Path('.')
+mintd release
+mintd release  <version>  store nargs=?
+mintd release  --dry-run  storetrue nargs=0 default=False
+mintd release  --path  store type=Path default=Path('.')
 mintd config
 mintd config  <config_command>  subcommand
 mintd config show

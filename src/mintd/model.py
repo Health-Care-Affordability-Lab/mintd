@@ -8,6 +8,7 @@ that earlier drafts encoded has been dropped — the catalog is "metadata
 minus a small exclude list" (see CATALOG_EXCLUDED_PATHS below).
 """
 
+import re
 import types
 from datetime import datetime
 from enum import StrEnum
@@ -66,6 +67,16 @@ CATALOG_EXCLUDED_PATHS: frozenset[str] = frozenset({
 class Mint(BaseModel):
     version: Annotated[str, Owner.MINTD]
     commit_hash: Annotated[str, Owner.MINTD]
+
+
+_RELEASE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+
+
+def release_tuple(version: str) -> tuple[int, int, int] | None:
+    """A release version as (major, minor, patch): plain MAJOR.MINOR.PATCH, as `mint.version` holds and
+    `mintd release` tags; None for anything else. `release` and a catalog rebuild compare versions with it."""
+    found = _RELEASE.match(version or "")
+    return (int(found[1]), int(found[2]), int(found[3])) if found else None
 
 
 class Project(BaseModel):

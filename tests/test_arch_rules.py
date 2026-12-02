@@ -39,7 +39,7 @@ MODULES = {
     "_templates/__init__.py", "_templates/_render.py", "_templates/engine.py", "_templates/languages.py",
     "_templates/scaffolds.py", "catalog.py", "check.py", "cli.py", "config_ops.py", "data.py", "data_ops.py",
     "enclave.py", "errors.py", "imports.py", "init.py", "metadata_migrate.py", "model.py",
-    "pending_registrations.py", "producer.py", "publish.py", "schema_ops.py",
+    "pending_registrations.py", "producer.py", "publish.py", "release.py", "schema_ops.py",
 }
 
 

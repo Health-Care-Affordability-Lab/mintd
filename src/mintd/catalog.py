@@ -671,7 +671,10 @@ def _rebuild_entry(
         except (WallTimeoutExceeded, OSError) as exc:
             return Rebuilt(name, rel, "unreachable", why=f"can't read the repository ({type(exc).__name__})")
         why, meta, mintd_error = _refusal(product, catalog, unreadable)
-    reports = _reports(entry, meta) if meta is not None else ()
+        # While the clone exists: the version a tag on the product's origin vouches for.
+        released, unread = (_released_version(git_ops, product, meta, entry)
+                            if why is None and meta is not None else (None, None))
+    reports = (*(_reports(entry, meta) if meta is not None else ()), *([unread] if unread else []))
     new = copy.deepcopy(entry)
     source = dict(new.get("source") or {})
     if why is not None:
@@ -682,6 +685,8 @@ def _rebuild_entry(
         assert meta is not None
         _copy_leaves(new, meta.model_dump(mode="json"))
         new.setdefault("status", {})["last_updated"] = date
+        if released is not None:
+            new["status"]["last_published_version"] = released
         source.pop("held", None)
         source["commit"] = sha
     new["source"] = source
@@ -695,6 +700,28 @@ def _rebuild_entry(
     changes = tuple(_dict_diff(entry, new))
     return Rebuilt(name, rel, "held" if why else "updated", commit=sha, why=why, changes=changes, reports=reports,
                    mintd_error=mintd_error)
+
+
+def _released_version(
+    git_ops: "RegistryGitOps", product: Path, meta: "Metadata", entry: dict[str, Any],
+) -> tuple[str | None, str | None]:
+    """The product's `mint.version`, when it is above the entry's version and its tag is on the product's
+    origin (`mintd release` pushed it); and a report line when that tag couldn't be read. Anything else keeps the
+    entry's value: never lower, never blank. Not above the entry's: no probe, so a released product costs
+    nothing. The tag isn't checked to be on the default branch: a one-commit clone has no history to check."""
+    from ._registry_git_ops import GitOpError
+    from .model import release_tuple
+
+    version = meta.mint.version
+    new = release_tuple(version)
+    old = release_tuple(str((entry.get("status") or {}).get("last_published_version") or ""))
+    if new is None or (old is not None and new <= old):
+        return None, None
+    try:
+        found = git_ops.remote_tag_target(product, f"v{version}")[f"v{version}"]
+    except GitOpError:
+        return None, f"can't read v{version}'s tag on the product's origin; the version shown is the entry's"
+    return (version if found else None), None
 
 
 def _refusal(

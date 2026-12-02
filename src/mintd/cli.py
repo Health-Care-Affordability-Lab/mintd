@@ -121,6 +121,7 @@ from .init import init_project
 from .model import Metadata
 from .pending_registrations import PendingRegistrations
 from .producer import MissingPrimaryDataProduct, ProducerError
+from .release import ReleaseBlocked, release_project
 from .publish import (
     PublishBlocked,
     PublishNonInteractive,
@@ -853,6 +854,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_publish.add_argument("--message", "-m")
     p_publish.add_argument("--path", type=Path, default=Path("."))
     p_publish.set_defaults(_handler=_handle_publish)
+
+    p_release = subs.add_parser(
+        "release", help="Tag a version: raise mint.version, commit it, tag vX.Y.Z and push the commit with the tag",
+    )
+    p_release.add_argument("version", nargs="?",
+                           help="patch (the default), minor, major, or a version MAJOR.MINOR.PATCH")
+    p_release.add_argument("--dry-run", action="store_true", dest="dry_run",
+                           help="Run every check and say what would happen; write nothing")
+    p_release.add_argument("--path", type=Path, default=Path("."), help="Project root (default: current directory)")
+    p_release.set_defaults(_handler=_handle_release)
 
     p_config = subs.add_parser("config", help="Inspect, edit, and validate mintd config")
     p_config_sub = p_config.add_subparsers(dest="config_command")
@@ -2884,6 +2895,51 @@ def _handle_publish(args: argparse.Namespace) -> int:
         reporter.success(
             f"✓ published {preview.project_name} v{result.version} — tag {tag}{pr_clause}{prefix_clause}"
         )
+    return 0
+
+
+def _handle_release(args: argparse.Namespace) -> int:
+    """Release the project: every check first, then the version commit, its tag and one push (`release.py`)."""
+    reporter = getattr(args, "_reporter", None) or Reporter()
+    config = Config.load()
+    metadata = _load_metadata_with_schema_hint(args.path / "metadata.json")
+    try:
+        client = _resolve_catalog_client(config)  # an enclave's approved products resolve through it
+    except ConfigError:
+        client = None
+    try:
+        with reporter.status("Checking the release…"):
+            done = release_project(args.path, args.version, metadata=metadata, git_ops=_resolve_git_ops(config),
+                                   client=client, aws_profile=config.aws_profile_name, dry_run=args.dry_run)
+    except ReleaseBlocked as exc:
+        reporter.error(str(exc), hint=exc.hint)
+        for f in exc.findings[:5]:
+            reporter.info(f"  [{f.severity}] {f.location}: {f.message}")
+            if f.hint:
+                reporter.info(_finding_hint(f.hint))
+        if len(exc.findings) > 5:
+            reporter.info(f"  ... and {len(exc.findings) - 5} more")
+        return 1
+    if done.multipart:
+        reporter.warn("multipart files' checksums couldn't be compared without them in the cache; "
+                      "their S3 version IDs fix the exact objects")
+    tag, short = f"v{done.version}", done.commit[:7]
+    if reporter.json_mode:
+        reporter.result({"project": done.name, "version": done.version, "tag": tag, "state": done.state,
+                         "branch": done.branch, "commit": done.commit, "dry_run": done.dry_run})
+        return 0
+    data = "the data at HEAD is on S3 (mintd check --remote --all)" if done.tracks_data else "it tracks no data"
+    if done.state == "already":
+        reporter.info(f"already released: {tag} is on origin at HEAD")
+    elif done.dry_run and done.state == "tag_only":
+        reporter.info(f"release {done.name} {tag} at {short} on {done.branch}: tag only, no version commit; {data}")
+        reporter.info("(dry run: nothing written)")
+    elif done.dry_run:
+        reporter.info(f"release {done.name} {done.previous} -> {done.version} from {done.branch} at {short}: {data}")
+        reporter.info("(dry run: nothing written)")
+    else:
+        reporter.success(f"✓ released {done.name} {tag}: the commit and tag {tag} are on origin/{done.branch}; "
+                         f"the catalog shows {done.version} after its next run")
     return 0
 
 

@@ -72,8 +72,8 @@ class _FakeRegistryGitOps:
     pr_exists_calls: list[str] = field(default_factory=list)
     tag_raises: Exception | None = None
     commit_all_raises: Exception | None = None
-    push_with_tags_raises: Exception | None = None
-    push_with_tags_calls: list[Path] = field(default_factory=list)
+    push_with_tag_raises: Exception | None = None
+    push_with_tag_calls: list[tuple[Path, str]] = field(default_factory=list)
     force_dirty: bool = False
     current_commit_value: str = "abcdef0"
     access_checks: list[tuple[Path, str, bool]] = field(default_factory=list)
@@ -160,11 +160,11 @@ class _FakeRegistryGitOps:
     def push_branch(self, repo_dir: Path, branch: str) -> None:
         self._git(["push", "-u", "origin", branch], cwd=repo_dir)
 
-    def push_with_tags(self, work_dir: Path) -> None:
-        if self.push_with_tags_raises:
-            raise self.push_with_tags_raises
-        self.push_with_tags_calls.append(Path(work_dir))
-        self._git(["push", "--atomic", "--follow-tags", "origin", "HEAD"], cwd=work_dir)
+    def push_with_tag(self, work_dir: Path, tag: str) -> None:
+        if self.push_with_tag_raises:
+            raise self.push_with_tag_raises
+        self.push_with_tag_calls.append((Path(work_dir), tag))
+        self._git(["push", "--atomic", "origin", "HEAD", f"refs/tags/{tag}"], cwd=work_dir)
 
     def tag(self, work_dir: Path, name: str, message: str) -> None:
         if self.tag_raises:
@@ -258,6 +258,27 @@ class _FakeRegistryGitOps:
     def remote_default_branch(self, work_dir: Path, remote: str) -> str | None:
         from mintd._registry_git_ops import SubprocessRegistryGitOps
         return SubprocessRegistryGitOps().remote_default_branch(work_dir, remote)
+
+    # `release`'s reads: real git through the production seam, like the ones above.
+    def remote_head(self, work_dir: Path, remote: str) -> tuple[str, str] | None:
+        from mintd._registry_git_ops import SubprocessRegistryGitOps
+        return SubprocessRegistryGitOps().remote_head(work_dir, remote)
+
+    def remote_tag_target(self, work_dir: Path, *tags: str) -> dict[str, str | None]:
+        from mintd._registry_git_ops import SubprocessRegistryGitOps
+        return SubprocessRegistryGitOps().remote_tag_target(work_dir, *tags)
+
+    def local_tag_target(self, work_dir: Path, tag: str) -> str | None:
+        from mintd._registry_git_ops import SubprocessRegistryGitOps
+        return SubprocessRegistryGitOps().local_tag_target(work_dir, tag)
+
+    def is_ancestor(self, work_dir: Path, sha: str) -> bool:
+        from mintd._registry_git_ops import SubprocessRegistryGitOps
+        return SubprocessRegistryGitOps().is_ancestor(work_dir, sha)
+
+    def head_subject(self, work_dir: Path) -> str:
+        from mintd._registry_git_ops import SubprocessRegistryGitOps
+        return SubprocessRegistryGitOps().head_subject(work_dir)
 
     # ------------------------------------------------------------------
     # gh (stubbed)

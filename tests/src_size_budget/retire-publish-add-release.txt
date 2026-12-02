@@ -1,0 +1,1 @@
++278: mintd release (raise mint.version, commit it, tag vX.Y.Z, push the commit with that tag) and the version a catalog rebuild derives from its tag; the same PR retires publish and registry update, a larger cut

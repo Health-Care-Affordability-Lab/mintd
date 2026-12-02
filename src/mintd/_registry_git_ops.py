@@ -627,7 +627,7 @@ class RegistryGitOps(Protocol):
     def restore_index(self, work_dir: Path, names: list[str], entries: dict[str, str]) -> None: ...
     def commit_all(self, repo_dir: Path, message: str) -> None: ...
     def push_branch(self, repo_dir: Path, branch: str) -> None: ...
-    def push_with_tags(self, work_dir: Path) -> None: ...
+    def push_with_tag(self, work_dir: Path, tag: str) -> None: ...
     def tag(self, work_dir: Path, name: str, message: str) -> None: ...
     def tag_points_at_head(self, work_dir: Path, name: str) -> bool: ...
     def is_working_tree_clean(self, work_dir: Path) -> bool: ...
@@ -647,6 +647,11 @@ class RegistryGitOps(Protocol):
     def branch_info(self, work_dir: Path) -> BranchInfo: ...
     def push_to(self, work_dir: Path, remote: str, ref: str) -> None: ...
     def remote_default_branch(self, work_dir: Path, remote: str) -> str | None: ...
+    def remote_head(self, work_dir: Path, remote: str) -> tuple[str, str] | None: ...
+    def remote_tag_target(self, work_dir: Path, *tags: str) -> dict[str, str | None]: ...
+    def local_tag_target(self, work_dir: Path, tag: str) -> str | None: ...
+    def is_ancestor(self, work_dir: Path, sha: str) -> bool: ...
+    def head_subject(self, work_dir: Path) -> str: ...
     def open_pr(
         self,
         repo_dir: Path,
@@ -878,26 +883,21 @@ class SubprocessRegistryGitOps:
                 raise RegistryBranchExists(e.command, e.stderr, branch) from e
             raise
 
-    def push_with_tags(self, work_dir: Path) -> None:
-        """Push the current branch and the annotated tags reachable from it:
-        origin takes all of them or none.
+    def push_with_tag(self, work_dir: Path, tag: str) -> None:
+        """Push the current branch and ``tag``, and no other tag: origin takes both or neither.
 
-        ``--follow-tags`` sends the tag: ``tag`` creates annotated tags, which
-        a plain push leaves behind. A product cannot be advertised in the
-        catalog at a rev the remote does not have, because `publish` does this
-        before it writes the entry.
+        Only the named tag goes: ``--follow-tags`` would also send any other
+        local annotated tag reachable from HEAD, such as one a refused push
+        left on an earlier commit. ``--atomic`` keeps the two together: git
+        updates each ref on its own, so without it a branch refused as behind
+        (a teammate pushed first) would still let the tag in, public on a
+        commit the remote branch never got. A remote without atomic push
+        support fails the push instead.
 
-        ``--atomic`` keeps the two together. Git updates each ref on its own,
-        so without it a branch refused as behind (a teammate pushed first)
-        still lets the tag in, public on a commit the remote branch never got.
-        A remote without atomic push support fails the push instead.
-
-        Not ``push_branch``: the caller is a producer project, not the
-        registry cache, and it does not know its own branch name. ``HEAD``
-        resolves to the checked-out branch and creates it on the remote if
-        it is not there yet.
+        ``HEAD`` resolves to the checked-out branch: the caller is a project,
+        not the registry cache, and need not know its branch's name.
         """
-        self._git(["push", "--atomic", "--follow-tags", "origin", "HEAD"], cwd=work_dir)
+        self._git(["push", "--atomic", "origin", "HEAD", f"refs/tags/{tag}"], cwd=work_dir)
 
     def tag_points_at_head(self, work_dir: Path, name: str) -> bool:
         """Is ``name`` an existing tag on the current commit?
@@ -1097,15 +1097,59 @@ class SubprocessRegistryGitOps:
         """The branch ``remote``'s HEAD names, the one importers read; None when
         git cannot say. Asks the remote, so it works where
         ``refs/remotes/<remote>/HEAD`` was never set."""
+        head = self._ls_remote_head(work_dir, remote)
+        return head[0] if head else None
+
+    def remote_head(self, work_dir: Path, remote: str) -> tuple[str, str] | None:
+        """The branch ``remote``'s HEAD names and the commit at its tip, from the
+        same ``ls-remote``; None when git cannot say, or names no commit."""
+        head = self._ls_remote_head(work_dir, remote)
+        return (head[0], head[1]) if head and head[1] else None
+
+    def _ls_remote_head(self, work_dir: Path, remote: str) -> tuple[str, str | None] | None:
         _refuse_an_option(remote, "a remote", hint=_REMOTE_HINT)
         try:
             out = self._git(["ls-remote", "--symref", remote, "HEAD"], cwd=work_dir, env={"GIT_TERMINAL_PROMPT": "0"})
         except GitOpError:
             return None
+        name = sha = None
         for line in out.splitlines():
             if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
-                return line[len("ref: refs/heads/"):-len("\tHEAD")]
-        return None
+                name = line[len("ref: refs/heads/"):-len("\tHEAD")]
+            elif line.endswith("\tHEAD"):
+                sha = line.split("\t", 1)[0]
+        return (name, sha) if name else None
+
+    def remote_tag_target(self, work_dir: Path, *tags: str) -> dict[str, str | None]:
+        """Each tag's commit on origin, from one ``ls-remote``: the peeled
+        ``^{}`` line for an annotated tag, else the plain ref's (a lightweight
+        tag points straight at its commit). None means origin has no such tag;
+        a git failure raises ``GitOpError``, so a probe that couldn't answer is
+        never read as a free tag."""
+        refs = [ref for tag in tags for ref in (f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")]
+        out = self._git(["ls-remote", "origin", *refs], cwd=work_dir, env={"GIT_TERMINAL_PROMPT": "0"})
+        found = {ref: sha for sha, _, ref in (line.partition("\t") for line in out.splitlines())}
+        return {tag: found.get(f"refs/tags/{tag}^{{}}") or found.get(f"refs/tags/{tag}") for tag in tags}
+
+    def local_tag_target(self, work_dir: Path, tag: str) -> str | None:
+        """The commit a local tag names, or None when there is no such tag."""
+        try:
+            return self._git(["rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], cwd=work_dir).strip() or None
+        except GitOpError:
+            return None
+
+    def is_ancestor(self, work_dir: Path, sha: str) -> bool:
+        """Whether ``sha`` is HEAD or an ancestor of it. A commit this clone
+        doesn't have is not: origin moved past what was fetched."""
+        try:
+            self._git(["merge-base", "--is-ancestor", sha, "HEAD"], cwd=work_dir)
+        except GitOpError:
+            return False
+        return True
+
+    def head_subject(self, work_dir: Path) -> str:
+        """HEAD's commit subject."""
+        return self._git(["log", "-1", "--format=%s"], cwd=work_dir).strip()
 
     # ------------------------------------------------------------------
     # gh

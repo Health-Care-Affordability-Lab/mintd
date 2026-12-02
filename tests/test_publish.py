@@ -139,6 +139,7 @@ def test_publish_calls_catalog_update_last(tmp_path):
     
     dvc.push = lambda *a, **k: order.append("push")
     git.tag = lambda *a, **k: order.append("tag")
+    git.push_with_tag = lambda *a, **k: None  # the tag is stubbed, so there is none to push
     
     publish_project(
         project_path=proj,
@@ -448,7 +449,7 @@ def test_publish_refuses_an_origin_gh_cannot_reach_before_writing_anything(tmp_p
     assert (proj / "metadata.json").read_bytes() == before
     assert (_commit_count(proj), _origin_tags(proj)) == (commits, tags)
     assert dvc.push_calls == []
-    assert git.tag_calls == [] and git.push_with_tags_calls == []
+    assert git.tag_calls == [] and git.push_with_tag_calls == []
     assert client.updated == []
 
 
@@ -667,7 +668,7 @@ def test_a_gh_failed_catalog_read_keeps_its_own_hint(tmp_path, failure):
 @pytest.mark.parametrize("failure", _GH_FAILURES)
 def test_a_gh_failed_push_to_origin_keeps_its_own_hint(tmp_path, failure):
     class _FailedPush(_FakeRegistryGitOps):
-        def push_with_tags(self, work_dir):
+        def push_with_tag(self, work_dir, tag):
             raise failure()
 
     with pytest.raises(ProjectPushFailed) as raised:
@@ -1138,7 +1139,7 @@ def test_publish_does_not_update_the_catalog_when_the_push_fails(tmp_path):
     fails the product is unreachable, so the entry must not go out."""
     proj = _seed_project(tmp_path)
     git = _FakeRegistryGitOps()
-    git.push_with_tags_raises = GitOpError(["git", "push"], "remote rejected")
+    git.push_with_tag_raises = GitOpError(["git", "push"], "remote rejected")
     client = _FakeCatalogClient()
 
     with pytest.raises(ProjectPushFailed) as excinfo:
@@ -1225,7 +1226,7 @@ def _refused_without_writes(proj: Path, client, *, git=None, **kwargs) -> Versio
     assert (proj / "metadata.json").read_bytes() == before
     assert (_commit_count(proj), _origin_tags(proj)) == (commits, tags)
     assert dvc.push_calls == []
-    assert git.tag_calls == [] and git.push_with_tags_calls == []
+    assert git.tag_calls == [] and git.push_with_tag_calls == []
     assert client.updated == []
     exc = excinfo.value
     assert not (exc.pushed or exc.tagged or exc.catalog_updated)
