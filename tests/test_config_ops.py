@@ -387,6 +387,13 @@ def test_config_mapping_refuses_bytes_that_are_not_utf8(raw: bytes) -> None:
         _config_mapping(raw, "in.yaml")
 
 
+@pytest.mark.parametrize("raw", [b"false\n", b"0\n", b"[]\n", b'""\n'])
+def test_config_mapping_refuses_yaml_that_is_not_a_mapping(raw: bytes) -> None:
+    """These once became `{}` and reset the config to defaults."""
+    with pytest.raises(ConfigError, match=r"^--from source is not a YAML mapping$"):
+        _config_mapping(raw, "in.yaml")
+
+
 def test_config_mapping_reads_utf8_with_a_bom() -> None:
     """What PowerShell's `Out-File -Encoding utf8` writes: a BOM and CRLF line endings."""
     assert _config_mapping(b"\xef\xbb\xbfregistry_url: x\r\n", "in.yaml") == {"registry_url": "x"}

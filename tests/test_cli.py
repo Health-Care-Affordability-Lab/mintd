@@ -3244,7 +3244,8 @@ def test_cli_config_setup_from_unreadable_input_exits_1_and_keeps_the_config(
     monkeypatch.setattr("sys.stdin", _io.TextIOWrapper(_io.BytesIO(stdin), encoding="utf-8"))
     monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
     assert cli.main(["config", "setup", "--path", "cfg.yaml", "--from", source]) == 1
-    assert len(capsys.readouterr().err.splitlines()) == 1
+    [line] = capsys.readouterr().err.splitlines()
+    assert ("stdin" if source == "-" else source) in line
     assert Path("cfg.yaml").read_text(encoding="utf-8") == "registry_url: kept\n"
 
 
