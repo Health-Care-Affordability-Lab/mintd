@@ -46,8 +46,10 @@ if [ -n "$GH_STUB_OLD" ]; then echo "unknown flag: --hostname" >&2; exit 1; fi  
 if [ "$1" = api ]; then  # GitHub, asked with the token of the account gh was handed
   if [ -n "$GH_STUB_OFFLINE" ]; then echo 'Get "https://api.github.com/": connect: connection refused' >&2; exit 1; fi
   grep -qx "${GH_TOKEN#gho_}" "$GH_STUB_SEES" && exit 0
-  echo "gh: Not Found (HTTP 404)" >&2; exit 1
+  said=$(sed -n "s/^${GH_TOKEN#gho_}: //p" "$GH_STUB_SAYS")  # what GitHub answers this account in place of 404
+  echo "${said:-gh: Not Found (HTTP 404)}" >&2; exit 1
 fi
+if [ "$5" = --user ] && grep -qx "$6: logged out" "$GH_STUB_SAYS"; then echo "no oauth token found for github.com" >&2; exit 1; fi
 if [ "$5" = --user ] && [ -s "$GH_STUB_TOKEN" ]; then echo "gho_$6"; exit 0; fi  # that account's token
 if [ -s "$GH_STUB_TOKEN" ] || [ -n "$GH_STUB_EXIT0" ]; then cat "$GH_STUB_TOKEN"; exit 0; fi
 echo "no oauth token found for github.com" >&2; exit 1
@@ -62,10 +64,12 @@ class GitHub:
         self.config = tmp_path / "gh-config"
         self.log = tmp_path / "gh.log"
         self.seen = tmp_path / "gh-sees"
+        self.says = tmp_path / "gh-says"
         self.gitconfig = tmp_path / "gitconfig"
         self.config.mkdir()
         self.log.touch()
         self.seen.touch()
+        self.says.touch()
         self.gitconfig.touch()
         self.accounts()
 
@@ -84,6 +88,13 @@ class GitHub:
     def can_see(self, *accounts: str) -> None:
         """The accounts GitHub shows the repo to; it answers every other one 404."""
         self.seen.write_text("".join(f"{a}\n" for a in accounts))
+        _clear_caches()
+
+    def answers(self, account: str, answer: str) -> None:
+        """What GitHub answers ``account`` in place of 404, as gh prints it;
+        ``logged out``: gh holds no token for it."""
+        with self.says.open("a") as said:
+            said.write(f"{account}: {answer}\n")
         _clear_caches()
 
     def ready(self, active: str = "alice-lab", *others: str) -> None:
@@ -108,6 +119,7 @@ def github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[GitHub]:
     monkeypatch.setenv("GH_STUB_TOKEN", str(gh.token))
     monkeypatch.setenv("GH_STUB_LOG", str(gh.log))
     monkeypatch.setenv("GH_STUB_SEES", str(gh.seen))
+    monkeypatch.setenv("GH_STUB_SAYS", str(gh.says))
     monkeypatch.delenv("GH_STUB_OFFLINE", raising=False)
     monkeypatch.setenv("GH_CONFIG_DIR", str(gh.config))
     monkeypatch.delenv("GH_STUB_OLD", raising=False)
@@ -264,6 +276,44 @@ def test_when_github_cant_be_asked_the_hint_names_no_switch(github: GitHub, monk
         "this repo is in example-lab; check that your active gh account bob-personal can see it: "
         "`gh auth status`, then `gh auth switch`"
     )
+
+
+_SWITCH = "this repo is in example-lab; your active gh account bob-personal can't see it; "
+_CHECK = ("this repo is in example-lab; check that your active gh account bob-personal can see it: "
+          "`gh auth status`, then `gh auth switch`")
+
+
+@pytest.mark.parametrize("answer", [
+    pytest.param("logged out", id="logged-out"),
+    pytest.param('Get "https://api.github.com/": connect: connection refused', id="no-answer"),
+])
+def test_an_other_account_gh_cant_answer_for_is_never_named(github: GitHub, answer: str) -> None:
+    """The active account can't see the repo, and gh can't say whether the
+    other one can: it holds no token for it, or GitHub gave no answer. The
+    hint names no switch to it, only a login. Mutation: count an account gh
+    can't answer for as one that can see the repo -> a switch to it, red."""
+    github.ready("bob-personal", "alice-lab")
+    github.answers("alice-lab", answer)
+    assert github_access_hint(_REPO) == f"{_SWITCH}log in with an account in example-lab that can see it: `gh auth login`"
+
+
+@pytest.mark.parametrize(("answer", "hint"), [
+    pytest.param("gh: Resource protected by organization SAML enforcement. You must grant your OAuth token "
+                 "access to this organization. (HTTP 403)", f"{_SWITCH}run `gh auth switch -u alice-lab`", id="403"),
+    pytest.param("gh: API rate limit exceeded for user ID 1. (HTTP 403)", _CHECK, id="403-rate-limit"),
+    pytest.param("gh: Bad credentials (HTTP 401)", _CHECK, id="401"),
+])
+def test_what_github_answers_the_active_account_decides_the_switch(github: GitHub, answer: str, hint: str) -> None:
+    """GitHub answers 403, as well as 404, to an account that can't see a
+    repo; it also answers 403 to one over its rate limit, and 401 to a bad
+    token, and neither says the account can't see it. A rate-limited account
+    that could see the repo was told to switch away. Mutations: drop the
+    rate-limit check, read 403 as "can't say", or 401 as "can't see" -> that
+    row red."""
+    github.ready("bob-personal", "alice-lab")
+    github.can_see("alice-lab")
+    github.answers("bob-personal", answer)
+    assert github_access_hint(_REPO) == hint
 
 
 def test_an_unreachable_github_producer_gets_the_account_hint(github: GitHub) -> None:

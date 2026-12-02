@@ -349,7 +349,8 @@ def _gh_state() -> tuple[str, str | None, tuple[str, ...]]:
 def _sees(account: str, owner: str, repo: str) -> bool | None:
     """Whether gh's ``account`` can see github.com's ``owner/repo``: GitHub
     answers 404 (or 403) to an account that can't. None when gh can't say (no
-    network, a gh without ``auth token --user``). The account's token goes
+    network, no token for the account, a bad one (401), a rate limit, which is
+    a 403 too, or a gh without ``auth token --user``). The account's token goes
     from gh to gh, and is never kept."""
     gh = ["gh", "auth", "token", "--hostname", "github.com", "--user", account]
     try:
@@ -364,7 +365,7 @@ def _sees(account: str, owner: str, repo: str) -> bool | None:
         return None
     if api.returncode == 0:
         return True
-    return False if re.search(r"\(HTTP 40[34]\)", api.stderr) else None
+    return False if re.search(r"\(HTTP 40[34]\)", api.stderr) and "rate limit" not in api.stderr else None
 
 
 @functools.lru_cache(maxsize=None)

@@ -84,23 +84,28 @@ class CloneFailedHere(MintdError):
 
 #: What git and dvc print when a clone fails on this computer, not at the
 #: producer: the OS's words for a full disk (dvc's ``[Errno 28]``, git's write
-#: error), a name in the producer's tree git won't write here (``invalid
-#: path``, in git's words and in dvc's), and the checkout git gave up on.
+#: error), and a name in the producer's tree git won't write here, refused by
+#: git (``invalid path``, in git's words and in dvc's) or by the OS (``File
+#: name too long``; ``Filename too long`` on Windows). Each pattern runs to the
+#: line's last quote or colon, since git prints the path raw.
 _DISK_FULL = "No space left on device"
-_INVALID_PATH = re.compile(r"invalid path '(.+)'\s*$", re.MULTILINE)  # to the line's last quote: git prints the path raw
-_CHECKOUT_FAILED = "Clone succeeded, but checkout failed"
+_REFUSED = (
+    (re.compile(r"invalid path '(.+)'\s*$", re.MULTILINE), "isn't valid on"),
+    (re.compile(r"(?:cannot stat|unable to create file|cannot create directory at) '?(.+?)'?: File ?name too long\s*$",
+                re.MULTILINE), "is too long for"),
+)
 
 
 def failed_here_hint(stderr: str, folder: str, *, tmp: bool) -> str | None:
     """What to do when ``stderr`` shows a clone failed on this computer, or
     None when it shows no such cause. ``folder`` is where the clone went: with
-    ``tmp``, the temporary folder, which TMPDIR moves."""
-    if _DISK_FULL in stderr:
+    ``tmp``, the temporary folder, which TMPDIR moves. A line git passes on
+    from the producer's side starts ``remote:``, and is not this computer's."""
+    here = "\n".join(line for line in stderr.split("\n") if not line.startswith("remote:"))
+    if _DISK_FULL in here:
         room = "set TMPDIR to a folder on a disk with room" if tmp else "clone to a disk with room: --dest <dir>"
         return f"the disk holding {folder} is full\nfree space there, or {room}"
-    if bad := _INVALID_PATH.search(stderr):
-        return (f"git won't write {bad[1]!r} from the producer's repo:\n"
-                "its name isn't valid on this computer\nask the producer to rename it")
-    if _CHECKOUT_FAILED in stderr:
-        return "git downloaded the repo but couldn't write its files here\ngit's message above says why"
+    for refused, why in _REFUSED:
+        if bad := refused.search(here):
+            return f"git won't write '{bad[1]}' from the producer's repo:\nits name {why} this computer\nask the producer to rename it"
     return None

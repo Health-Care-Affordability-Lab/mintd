@@ -351,6 +351,9 @@ def _run(
             argv,
             capture_output=True,
             text=not binary_stdout,
+            # git prints a name from the producer's tree as its raw bytes: UTF-8 whatever the
+            # locale (cp1252 on Windows), and a byte that isn't UTF-8 as U+FFFD, not a traceback.
+            encoding=None if binary_stdout else "utf-8", errors=None if binary_stdout else "replace",
             timeout=timeout,
             env=git_env(),
             check=False,

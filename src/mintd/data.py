@@ -792,12 +792,16 @@ def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Pat
     """A failed `git clone`, sorted the way every other producer read is: a
     branch, tag or SHA the reachable repo lacks is a missing pin; anything
     else is an unreachable producer. First, a clone that failed on this
-    computer (a full disk, a name git won't check out here) says so."""
+    computer (a full disk, a name git won't check out here) says so, and one
+    whose checkout failed for another reason says only that: a smudge filter
+    (git-lfs's download) fails there too, and that is not this computer's."""
     if isinstance(exc, GitHubAccessMissing):  # refused before git ran: nothing was cloned
         return ProducerError.unreachable(repo_url, rev or "HEAD", str(exc))
     detail = f"clone to {dest} failed; partial clone left in place: {exc}"
     if (here := failed_here_hint(exc.stderr, str(dest.parent), tmp=False)) is not None:
         return CloneFailedHere(f"clone to {dest} failed on this computer; partial clone left in place: {exc}", hint=here)
+    if "Clone succeeded, but checkout failed" in exc.stderr:
+        return MintdError(detail, hint="git downloaded the repo, and its checkout failed\ngit's message above says why")
     if _classify_stderr(exc.stderr) is FetchError.Reason.PIN_MISSING:
         return ProducerError.pin_missing(repo_url, rev or "HEAD", detail)
     return ProducerError.unreachable(repo_url, rev or "HEAD", detail)

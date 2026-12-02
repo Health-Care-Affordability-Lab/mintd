@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 from typing import Any, Callable
@@ -796,20 +797,32 @@ def test_a_plain_rev_still_reads(tmp_path: Path, pin: str) -> None:
 
 
 
-def test_a_checkout_git_refuses_here_is_this_computers_failure_not_an_unreachable_producer(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("name", "leaf", "refused", "why"), [
+    pytest.param("git~1", "x", "git~1/x", "isn't valid on", id="invalid-path"),
+    pytest.param("n" * 300, "x", "n" * 300, "is too long for", id="name-too-long",
+                 marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows' answer turns on core.longpaths")),
+    pytest.param("git~1", "caf\udce9.csv", "git~1/caf\ufffd.csv", "isn't valid on", id="not-utf-8"),
+])
+def test_a_checkout_git_refuses_here_is_this_computers_failure_not_an_unreachable_producer(
+    tmp_path: Path, name: str, leaf: str, refused: str, why: str
+) -> None:
     """Real git: the tree at the pin holds a name git won't check out here
-    (`git~1`; on Windows, a colon in a file name too). `checkout_at`, which an
-    import that landed nothing runs to read the producer's DVC state, called
-    that an unreachable producer, whose hint sends the user to the network and
-    another gh account. Mutation: drop the `failed_here_hint` check in
-    `_run_clone` -> FetchError(unreachable), red."""
+    (`git~1`; on Windows, a colon in a file name too), or one too long for
+    the file system, which `git checkout` reports with no "checkout failed"
+    line. `checkout_at`, which an import that landed nothing runs to read the
+    producer's DVC state, called that an unreachable producer, whose hint
+    sends the user to the network and another gh account; a byte in the name
+    that isn't UTF-8 was a traceback. Mutations: drop the `failed_here_hint`
+    check in `_run_clone`, or the "too long" pattern -> FetchError
+    (unreachable), red; decode git's output strictly -> UnicodeDecodeError, red."""
     from mintd.errors import CloneFailedHere
 
-    repo, sha = producer_holding(tmp_path, "git~1")
+    repo, sha = producer_holding(tmp_path, name, leaf)
     with pytest.raises(CloneFailedHere) as raised:
         GitArchiveFetcher().checkout_at(str(repo), sha, tmp_path / "tree")
-    assert "invalid path 'git~1/x'" in str(raised.value)  # git's own words
-    assert (raised.value.hint or "").startswith("git won't write 'git~1/x' from the producer's repo:")
+    assert f"'{refused}'" in str(raised.value)  # git's own words
+    assert raised.value.hint == (f"git won't write '{refused}' from the producer's repo:\n"
+                                 f"its name {why} this computer\nask the producer to rename it")
 
 
 def test_a_full_disk_in_the_fallback_clone_is_this_computers_failure(
