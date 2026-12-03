@@ -559,6 +559,42 @@ def test_a_catalog_url_git_would_read_as_an_option_never_reaches_git(
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("command", ["import", "clone", "producer-git"])
+def test_a_catalog_url_on_gits_fd_transport_never_reaches_git(
+    github: GitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """`fd::0,1` has git talk to the remote over its helper's own stdin and
+    stdout, so `ls-remote`, `clone` or `archive --remote` on it waits until the
+    call's timeout, whatever mintd's stdin is. It is refused before any git
+    runs, on the same routes as a URL starting with `-`. Mutation: drop the
+    check -> each route waits out its timeout and fails another way, red."""
+    from mintd.catalog import InMemoryCatalogClient
+    from mintd.data import clone_and_pull_product, import_product
+    from mintd.errors import MintdError
+    from tests._fakes.dvc_ops import _FakeDvcOps
+    from tests.test_data_clone import _fast, _register
+    from tests.test_producer_git_ops import record_git_calls
+
+    github.ready()
+    calls = record_git_calls(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    url = "fd::0,1"
+    _register(client, mutate=lambda data: data["repository"].update(github_url=url))
+
+    capped = Timeouts(fast=5, transfer=5)  # without the check, so the mutation's run ends: the clone has no cap of its own
+    with pytest.raises((MintdError, FetchError)) as raised:
+        if command == "clone":
+            clone_and_pull_product(client, _FakeDvcOps(), SubprocessRegistryGitOps(timeouts=capped), _fast(), name="demo-map")
+        elif command == "import":
+            import_product(client, SubprocessDvcOps(timeouts=capped), "demo-map", cwd=tmp_path, dest_root=tmp_path)
+        else:
+            _producer_git_ops._run(["git", "ls-remote", url, "HEAD"], timeout=5, repo=url, pin="HEAD", binary_stdout=False)
+
+    assert "'fd::0,1' can't be a repository: git's fd transport would wait" in str(raised.value)
+    assert [c for c in calls.read_text().splitlines() if "fd::" in c] == []
+
+
 @pytest.mark.parametrize(
     "call",
     [
