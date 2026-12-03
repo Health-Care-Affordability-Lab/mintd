@@ -1093,11 +1093,9 @@ def _import_destination(
         # re-import of a legacy import stays where it is.
         target_dvc = existing
         dest = existing.with_suffix("")
-    elif _pointer_at(target_dvc) and not force:
-        raise ImportDestinationExists(
-            f"{_shown(target_dvc, cwd)} already exists; pass --force or remove it"
-        )
-    elif (dest.is_symlink() or dest.resolve().exists()) and not _pointer_at(target_dvc):
+    elif _pointer_at(target_dvc):
+        _refuse_unlisted_pointer(target_dvc, dest, p, name=name, repo_url=repo_url, cwd=cwd)
+    elif dest.is_symlink() or dest.resolve().exists():
         # Something no pointer records is in the way: dvc imports INTO a
         # folder, a level down, and the landed check counts what it held
         # (exit 0, data nested); `--force` replaces a file. With or without
@@ -1109,6 +1107,41 @@ def _import_destination(
         why, hint = _occupied(dest, cwd, holds=holds, within=within)
         raise ImportDestinationExists(why, hint=hint)
     return dest, target_dvc
+
+
+def _refuse_unlisted_pointer(
+    target_dvc: Path, dest: Path, p: str, *, name: str, repo_url: str, cwd: Path,
+) -> None:
+    """Always raise for the pointer at ``target_dvc``, which the index doesn't list under ``p``, with or without
+    `--force`: that re-imports this output and never replaces another, whether another product's import, this
+    product's import of another output, or a pointer that isn't an import (`dvc add`, `dvc import-url`). Each
+    hint works as printed: removing the pointer alone leaves its folder, which the next import refuses as a stray."""
+    from ._registry_git_ops import https_remote
+
+    where, out = _shown(target_dvc, cwd), p.rstrip("/")
+    held = [_where(dest, cwd)] if dest.is_symlink() or dest.exists() else []
+    remove = _command(["rm", "-r", "--", *held], target_dvc, cwd)
+    elsewhere = "or import somewhere else with --dest-root"
+    try:
+        dep = DataDependency.from_dvc_file(target_dvc)
+    except NotAnImportError:
+        raise ImportDestinationExists(
+            f"{where} is not a `dvc import` pointer (`dvc add` or `dvc import-url` wrote it, or it isn't a "
+            f"pointer); nothing was imported there",
+            hint=f"move it, and what it tracks, out of the way\n{elsewhere}",
+        ) from None
+    if https_remote(dep.producer_repo) != https_remote(repo_url):
+        raise ImportDestinationExists(
+            f"{where} imports {dep.producer_repo}, not {repo_url}: another product's import; nothing was "
+            f"imported there",
+            hint=f"import somewhere else with --dest-root\nor remove that import first:\n{remove}",
+        )
+    theirs = dep.output_path.rstrip("/")
+    bump = shlex.join(["mintd", "import", name, "--bump", "--path", theirs])
+    raise ImportDestinationExists(
+        f"{where} imports {theirs!r} of {name!r}, not {out!r}; nothing was imported there",
+        hint=f"to update that import:\n{bump}\n{elsewhere}\nor remove it first, to import {out} here:\n{remove}",
+    )
 
 
 def _pointer_at(target_dvc: Path) -> bool:
@@ -1528,8 +1561,9 @@ def _namespace_by_scan(imports_root: Path, name: str) -> str:
     """The import folder for `name` when the derived namespace names nothing.
 
     Folders are written as `project.full_name` — `<type>_<name>` for anything
-    `mintd init` scaffolds — so that is the only shape to look for, NOT any
-    folder that happens to hold imports. A bare output leaf must keep failing
+    `mintd init` scaffolds — so those names are the only ones to look for, NOT any
+    folder that happens to hold imports or ends in `_<name>` (`data_my_demo`
+    is not `demo`'s). A bare output leaf must keep failing
     (D-A: one identifier), and picking the wrong folder re-pins another
     product, which `_require_owner` cannot catch on this arm. Returns `name`
     unchanged when nothing matches, so the caller raises `ImportNotFound`.
@@ -1537,8 +1571,8 @@ def _namespace_by_scan(imports_root: Path, name: str) -> str:
     if not imports_root.is_dir():
         return name
     matches = sorted(
-        d.name for d in imports_root.iterdir()
-        if d.is_dir() and d.name.endswith(f"_{name}")
+        n for n in {project_full_name(t, name) for t in ("data", "project", "enclave")}
+        if (imports_root / n).is_dir()
     )
     if len(matches) > 1:
         raise AmbiguousImport(

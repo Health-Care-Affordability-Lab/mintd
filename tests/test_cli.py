@@ -4834,7 +4834,7 @@ def test_data_import_all_refuses_before_any_output_lands_when_a_later_one_is_ref
     err = " ".join(capsys.readouterr().err.split())
 
     assert rc != 0, err
-    assert "final.dvc already exists" in err
+    assert "final.dvc is not a `dvc import` pointer" in err
     assert not (ns / "good").exists() and not (ns / "good.dvc").exists(), err
     assert (ns / "final.dvc").read_text() == "not a pointer\n"
 
