@@ -582,11 +582,13 @@ def test_python_ingest_keeps_pandas_missing_value_words_as_written(tmp_path: Pat
     """NA is Namibia's code, and N/A, null or nan can be a survey's real answer: the Python ingest writes each
     one as the raw file holds it. Only an empty cell is missing, so a row of empty cells is still dropped.
 
-    Mutations: drop `keep_default_na=False` (the words come out empty), or `na_values=[""]` (the empty row
-    stays) -> red.
+    Mutations: drop `keep_default_na=False` (the words come out empty), `na_values=[""]` (the empty row stays),
+    or add any one word to `na_values` -> red.
     """
     root = _scaffold(tmp_path, "python")
-    words = ["NA", "N/A", "n/a", "#N/A", "<NA>", "null", "NULL", "nan", "NaN", "None"]
+    # pandas 3.0.3's default missing-value words, less the empty cell.
+    words = ["#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN",
+             "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null"]
     rows = "".join(f"{w},{i}\n" for i, w in enumerate(words))
     (root / "data" / "raw").mkdir(parents=True, exist_ok=True)
     (root / "data" / "raw" / "t.csv").write_bytes(f"country,n\n{rows},\n,7\n".encode())
