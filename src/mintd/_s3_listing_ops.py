@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, List, Optional
-from ._s3 import ClientError, create_client as _create_s3_client
+from ._s3 import ClientError, EndpointConnectionError, create_client as _create_s3_client
 from ._paths import inside
 from .errors import MintdError
 
@@ -36,6 +36,9 @@ class BucketNotFound(S3ListingError):
 class BucketAccessError(S3ListingError):
     hint = "check AWS credentials (aws configure list / aws_profile_name)"
 
+class EndpointUnreachable(S3ListingError):
+    pass
+
 def _normalise_sub_path(sub_path: Optional[str]) -> str:
     if sub_path is None:
         return ""
@@ -43,6 +46,18 @@ def _normalise_sub_path(sub_path: Optional[str]) -> str:
     if ".." in sub_path or inside(Path("."), sub_path, read="recorded", root_ok=True) is None:
         raise ValueError(f"invalid sub_path: {sub_path!r}")
     return sub_path.strip("/") + "/" if sub_path.strip("/") else ""
+
+def _listing_error(e: ClientError | EndpointConnectionError, *, bucket: str, endpoint: str) -> S3ListingError:
+    """The listing's failure as the error its callers handle: no answer from
+    the endpoint, or S3's refusal by its code."""
+    if isinstance(e, EndpointConnectionError):  # a typo in the endpoint's host, or no network
+        return EndpointUnreachable(f"could not reach the S3 endpoint {endpoint} to list bucket {bucket!r}")
+    code = e.response["Error"]["Code"]
+    if code in ("NoSuchBucket", "404"):
+        return BucketNotFound(f"bucket {bucket!r} not found")
+    if code in ("AccessDenied", "403"):
+        return BucketAccessError(f"access denied for bucket {bucket!r}")
+    return BucketAccessError(str(e))
 
 def list_product_objects(
     *,
@@ -127,13 +142,8 @@ def list_product_objects(
                         last_modified=o["LastModified"],
                         version_count=1, is_dir=False,
                     ))
-    except ClientError as e:
-        code = e.response["Error"]["Code"]
-        if code in ("NoSuchBucket", "404"):
-            raise BucketNotFound(f"bucket {bucket!r} not found") from e
-        if code in ("AccessDenied", "403"):
-            raise BucketAccessError(f"access denied for bucket {bucket!r}") from e
-        raise BucketAccessError(str(e)) from e
+    except (ClientError, EndpointConnectionError) as e:
+        raise _listing_error(e, bucket=bucket, endpoint=endpoint) from e
 
     # Lexicographic sort: directories first then files (existing UX).
     listing.sort(key=lambda o: (not o.is_dir, o.key))

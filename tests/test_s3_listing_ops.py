@@ -75,3 +75,17 @@ def test_a_drive_dots_or_a_nul_is_no_sub_path(sub_path):
 
     with pytest.raises(ValueError, match="invalid sub_path"):
         _normalise_sub_path(sub_path)
+
+
+def test_a_missing_bucket_is_bucket_not_found(s3):
+    """S3's refusal keeps its meaning after the listing's errors moved into
+    `_listing_error`: moto answers NoSuchBucket. Mutation: read it as any
+    other refusal -> BucketAccessError, red."""
+    from mintd._s3_listing_ops import BucketNotFound
+
+    with pytest.raises(BucketNotFound, match="bucket 'no-such-bucket' not found"):
+        list_product_objects(
+            bucket="no-such-bucket", prefix="prefix/", endpoint="https://s3.us-east-1.amazonaws.com",
+            sub_path=None, recursive=True, include_versions=False, aws_profile_name=None,
+            s3_client_factory=lambda cfg, prof: s3,
+        )

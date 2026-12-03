@@ -3076,7 +3076,9 @@ def test_cli_config_setup_from_unreadable_input_exits_1_and_keeps_the_config(
 # ---------------------------------------------------------------------------
 
 
-def _register_with_storage(client: InMemoryCatalogClient, name: str = "demo-map") -> None:
+def _register_with_storage(
+    client: InMemoryCatalogClient, name: str = "demo-map", endpoint: str = "https://s3.example.com",
+) -> None:
     """Register an entry with a versioned storage block so `data ls` reaches
     the S3 listing path."""
     data = json.loads(MINIMAL.read_text(encoding="utf-8"))
@@ -3087,7 +3089,7 @@ def _register_with_storage(client: InMemoryCatalogClient, name: str = "demo-map"
         "provider": "s3",
         "bucket": "test-bucket",
         "prefix": "products/example",
-        "endpoint": "https://s3.example.com",
+        "endpoint": endpoint,
         "versioning": True,
         "dvc": {"remote_name": name},
     }
@@ -3192,6 +3194,34 @@ def test_cli_data_ls_shows_status_during_listing(
     cli.main(["data", "ls", "demo-map"])
     statuses = [e[1] for e in recording_reporter.events_of("status")]
     assert any("Listing demo-map on S3" in s for s in statuses)
+
+
+def test_cli_data_ls_names_an_endpoint_it_cant_reach(
+    monkeypatch: pytest.MonkeyPatch, patched_clients, recording_reporter, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The entry's storage.endpoint answers nothing: here a port nothing
+    listens on, as for a typo in the host or no network. Real boto3 raised
+    botocore's EndpointConnectionError, which the listing didn't catch, and
+    `data ls` ended in a traceback. It is one error naming the endpoint, with
+    where to fix it. Mutation: drop the new catch in `list_product_objects`
+    -> the traceback, red."""
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        endpoint = f"http://127.0.0.1:{s.getsockname()[1]}"
+    client, _ = patched_clients
+    _register_with_storage(client, endpoint=endpoint)
+    for var, value in {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test",
+                       "AWS_DEFAULT_REGION": "us-east-1", "AWS_MAX_ATTEMPTS": "1"}.items():
+        monkeypatch.setenv(var, value)
+
+    assert cli.main(["data", "ls", "demo-map"]) == 1
+    assert recording_reporter.events_of("error") == [(
+        "error", f"could not reach the S3 endpoint {endpoint} to list bucket 'test-bucket'",
+        "check storage.endpoint in the producer's metadata.json, and your network",
+    )]
+    assert "Traceback" not in capsys.readouterr().err
 
 
 def test_cli_enclave_bump_shows_status(

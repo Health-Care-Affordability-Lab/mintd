@@ -84,6 +84,7 @@ from .data_ops import (
 )
 from ._s3_listing_ops import (
     BucketNotFound,
+    EndpointUnreachable,
     S3ListingResult,
     list_product_objects,
 )
@@ -1791,6 +1792,7 @@ def _handle_data_ls(args: argparse.Namespace) -> int:
     with (
         _hint(ValueError, exit_code=2),
         _hint(BucketNotFound, "check storage.bucket / storage.endpoint in the producer's metadata.json"),
+        _hint(EndpointUnreachable, "check storage.endpoint in the producer's metadata.json, and your network"),
         reporter.status(f"Listing {args.name} on S3..."),
     ):
         result = listing_fn(
