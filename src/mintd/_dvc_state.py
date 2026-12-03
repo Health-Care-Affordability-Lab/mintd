@@ -32,6 +32,7 @@ import logging
 import os
 import posixpath
 import re
+import stat
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
@@ -876,8 +877,16 @@ def out_pins_no_files(out: "DvcOut") -> bool:
 
 
 def outs_materialized(project_path: Path, outs: "list[DvcOut]") -> bool:
-    """Stat-only materialization probe: every dir-out exists (and is
-    non-empty unless the out pins zero files), every file-out exists.
+    """Stat-only materialization probe: every file-out exists, and every
+    dir-out holds each file its list names (``out.files``, or the cached
+    ``.dir`` list) with the size the list records. Files the list doesn't name
+    are logged, up to 5 by name, without failing: a git-tracked readme can sit
+    in an output folder. Anything at the cached list's path that can't be used
+    (a list changed in place so it no longer hashes to its name, an unreadable
+    file, a folder or a dangling link) means the folder hasn't landed, and the
+    warning names the file to delete: dvc never leaves one after a good pull.
+    With nothing there at all, a dir-out only has to be non-empty, and that is
+    logged; one that pins zero files only has to exist.
 
     Workspace-side twin of :func:`ensure_out_cached` — that one asks "CAN
     checkout materialize this out from cache?", this one asks "DID checkout
@@ -891,12 +900,40 @@ def outs_materialized(project_path: Path, outs: "list[DvcOut]") -> bool:
                 return False
             if out_pins_no_files(out):
                 continue  # legitimately empty dir: existence suffices
-            try:
-                next(iter(ws.iterdir()))
-            except StopIteration:
+            cache = dvc_cache_dir(project_path)
+            listed = out.files if out.files is not None else (
+                read_cached_dir_manifest(cache, out.md5) if out.md5 else None)
+            if listed is None and out.md5 and os.path.lexists(  # missing: nothing at the list's path
+                    listing := cache_path_for(cache, out.md5.removesuffix(".dir") + ".dir")):
+                logger.warning("%s hasn't landed: its cached file list %s can't be used; delete it and pull again",
+                               out.path, listing)
+                return False
+            if listed is None:
+                logger.info("no file list for %s; only checked it isn't empty", out.path)
+                if next(iter(ws.iterdir()), None) is None:
+                    return False
+            elif not _holds_listed_files(ws, listed, out.path):
                 return False
         elif not ws.is_file():
             return False
+    return True
+
+
+def _holds_listed_files(folder: Path, listed: "list[DvcFileEntry]", name: str) -> bool:
+    """Whether ``folder`` holds every listed file, at its recorded size (0 is
+    "not recorded"); files it holds that the list doesn't name are logged."""
+    for e in listed:
+        try:
+            st = (folder / e.relpath).stat()
+        except OSError:
+            return False
+        if not stat.S_ISREG(st.st_mode) or (e.size and st.st_size != e.size):
+            return False
+    names = {e.relpath for e in listed}
+    extra = sorted(rel for p in folder.rglob("*") if p.is_file() and (rel := p.relative_to(folder).as_posix()) not in names)
+    if extra:
+        more = f" and {len(extra) - 5} more" if len(extra) > 5 else ""
+        logger.warning("%s holds %d file(s) its list doesn't name: %s%s", name, len(extra), ", ".join(extra[:5]), more)
     return True
 
 

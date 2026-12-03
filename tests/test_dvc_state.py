@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import os
 import shutil
 import sys
@@ -19,10 +20,12 @@ from mintd._dvc_state import PointerJudgement, delivery, judge_pointers, outs_ma
 from mintd._dvc_state import (
     EMPTY_DIR_MD5,
     DvcFileEntry,
+    DvcOut,
     PointerCutShort,
     cache_path_for,
     dir_manifest_md5,
     outs_for_target,
+    outs_materialized,
     read_cached_dir_manifest,
 )
 from mintd._fast_sync_ops import (
@@ -1004,3 +1007,123 @@ def test_a_cached_manifest_that_cannot_be_read_counts_as_absent(tmp_path: Path, 
     if raw is None:
         p.chmod(0)
     assert read_cached_dir_manifest(tmp_path, md5) is None
+
+
+# ---------------------------------------------------------------------------
+# outs_materialized: a folder output has landed when its listed files have
+# ---------------------------------------------------------------------------
+
+_LISTED = [DvcFileEntry(md5=f"{i:032x}", relpath=f"f{i}.parquet", size=1) for i in range(20)]
+
+
+def _listed_out(entries: list[DvcFileEntry] = _LISTED) -> DvcOut:
+    """A files-format folder out at `data/final`, listing `entries`."""
+    return DvcOut(target="data/final.dvc", path="data/final", md5="", is_dir=False, is_files_format=True,
+                  files=list(entries))
+
+
+def _land(root: Path, rels: list[str], size: int = 1) -> None:
+    for rel in rels:
+        p = root / "data" / "final" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x" * size)
+
+
+def test_a_folder_holding_only_last_versions_file_has_not_landed(tmp_path: Path) -> None:
+    """The issue's probe: 20 files listed, only an unrelated old one on disk.
+    Mutation: go back to "the folder isn't empty" -> True, red."""
+    _land(tmp_path, ["old_2019.parquet"])
+
+    assert outs_materialized(tmp_path, [_listed_out()]) is False
+
+
+def test_a_checkout_that_wrote_1_of_20_files_has_not_landed(tmp_path: Path) -> None:
+    """Mutation: go back to "the folder isn't empty" -> True, red."""
+    _land(tmp_path, ["f0.parquet"])
+
+    assert outs_materialized(tmp_path, [_listed_out()]) is False
+
+
+@pytest.mark.parametrize("size, landed", [(1, True), (2, False)], ids=["recorded-size", "another-size"])
+def test_every_listed_file_must_be_there_at_its_recorded_size(tmp_path: Path, size: int, landed: bool) -> None:
+    """Mutation: drop the size compare -> the other-size case is True, red."""
+    _land(tmp_path, [e.relpath for e in _LISTED], size=size)
+
+    assert outs_materialized(tmp_path, [_listed_out()]) is landed
+
+
+def test_an_md5_folder_out_is_checked_against_its_cached_list(tmp_path: Path) -> None:
+    """An out recorded by its tree md5 is checked against the cached list
+    of that tree. Mutation: drop the cache read -> 1 of 2 counts, red."""
+    entries = [DvcFileEntry(md5=f"{i:032x}", relpath=f"f{i}.parquet", size=1) for i in range(2)]
+    tree = ensure_dir_manifest(tmp_path / ".dvc" / "cache", entries)
+    out = DvcOut(target="data/final.dvc", path="data/final", md5=tree, is_dir=True)
+
+    _land(tmp_path, ["f0.parquet"])
+    assert outs_materialized(tmp_path, [out]) is False
+    _land(tmp_path, ["f1.parquet"])
+    assert outs_materialized(tmp_path, [out]) is True
+
+
+@pytest.mark.parametrize("cached", [
+    "damaged", "a-folder-at-its-path",
+    pytest.param("a-dangling-link", marks=pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs rights")),
+    "missing", "no-hash",
+])
+def test_a_damaged_cached_list_has_not_landed_and_a_missing_one_falls_back_to_non_empty(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, cached: str,
+) -> None:
+    """The list names a.csv and b.csv; only a.csv is there. A cached list changed in place to name a.csv alone no
+    longer hashes to its name, and dvc never leaves one after a good pull: the folder hasn't landed, and the warning
+    names the file to delete. So does anything else at that path (a folder, a dangling link). With nothing there
+    (dvc's cache may be set elsewhere), or no hash at all, the folder only has to be non-empty. Each is logged.
+    Mutations: let a damaged list fall back -> damaged, red; test the path with is_file, not lexists -> the folder
+    and link cases, red; refuse a missing list too -> missing, red; drop either log line -> its cases, red."""
+    entries = [DvcFileEntry(md5=f"{i:032x}", relpath=f"{n}.csv", size=1) for i, n in enumerate("ab")]
+    tree = ensure_dir_manifest(tmp_path / "elsewhere", entries)
+    listing = cache_path_for(tmp_path / ".dvc" / "cache", tree)
+    if cached == "damaged":
+        ensure_dir_manifest(tmp_path / ".dvc" / "cache", entries)
+        listing.chmod(0o644)
+        listing.write_text(json.dumps([{"md5": entries[0].md5, "relpath": "a.csv"}]), encoding="utf-8")
+    elif cached == "a-folder-at-its-path":
+        listing.mkdir(parents=True)
+    elif cached == "a-dangling-link":
+        listing.parent.mkdir(parents=True)
+        listing.symlink_to(tmp_path / "gone")
+    out = DvcOut(target="data/final.dvc", path="data/final", md5="" if cached == "no-hash" else tree, is_dir=True)
+    _land(tmp_path, ["a.csv"])
+
+    with caplog.at_level(logging.INFO, logger="mintd._dvc_state"):
+        landed = outs_materialized(tmp_path, [out])
+    assert landed is (cached in ("missing", "no-hash"))
+    assert (f"data/final hasn't landed: its cached file list {listing} can't be used; delete it and pull again"
+            if not landed else "no file list for data/final; only checked it isn't empty") in caplog.text
+
+
+def test_unlisted_files_are_logged_by_name_up_to_five_and_do_not_fail(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every listed file is there, beside 7 the list doesn't name: a
+    git-tracked readme can sit in an output folder, so it lands, with one
+    warning naming 5 of them. Mutations: fail on them -> red; drop the
+    warning, or name all 7 -> red."""
+    extra = ["old_2019.parquet"] + [f"z{i}.csv" for i in range(6)]
+    _land(tmp_path, [e.relpath for e in _LISTED] + extra)
+
+    with caplog.at_level(logging.WARNING, logger="mintd._dvc_state"):
+        assert outs_materialized(tmp_path, [_listed_out()]) is True
+    (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    named = sorted(extra)[:5]
+    assert record.getMessage() == (
+        f"data/final holds 7 file(s) its list doesn't name: {', '.join(named)} and 2 more")
+
+
+def test_a_zero_file_folder_out_and_a_file_out_keep_their_rules(tmp_path: Path) -> None:
+    """An out pinning no files only has to exist; a file out has to be a file."""
+    (tmp_path / "data" / "final").mkdir(parents=True)
+    assert outs_materialized(tmp_path, [_listed_out([])]) is True
+    file_out = DvcOut(target="data/a.csv.dvc", path="data/a.csv", md5="b" * 32, is_dir=False)
+    assert outs_materialized(tmp_path, [file_out]) is False
+    (tmp_path / "data" / "a.csv").write_text("a")
+    assert outs_materialized(tmp_path, [file_out]) is True
