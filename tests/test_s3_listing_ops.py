@@ -89,3 +89,41 @@ def test_a_missing_bucket_is_bucket_not_found(s3):
             sub_path=None, recursive=True, include_versions=False, aws_profile_name=None,
             s3_client_factory=lambda cfg, prof: s3,
         )
+
+
+@pytest.mark.parametrize("failure", [
+    "EndpointConnectionError", "ConnectTimeoutError", "ReadTimeoutError",
+    "SSLError", "ConnectionClosedError", "ProxyConnectionError",
+])
+def test_an_endpoint_that_does_not_answer_is_one_error_naming_it(failure):
+    """Each way botocore says the endpoint didn't answer: a refused
+    connection, a connect timeout (a laptop off the VPN), a read timeout, a
+    TLS failure, a closed connection, a proxy that is down. All but the first
+    ended `data ls` in a traceback. A real boto3 client raises each from
+    botocore's before-send hook, as it raises them from a real socket.
+    Mutations: catch botocore's ConnectionError or HTTPClientError alone ->
+    the other's rows red."""
+    import boto3
+    from botocore import exceptions
+    from botocore.config import Config
+    from mintd._s3_listing_ops import EndpointUnreachable
+
+    endpoint = "http://127.0.0.1:9"
+
+    def no_answer(cfg, prof):
+        client = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", aws_access_key_id="test",
+                              aws_secret_access_key="test", config=Config(retries={"total_max_attempts": 1}))
+
+        def fail(**_):
+            raise getattr(exceptions, failure)(endpoint_url=endpoint, proxy_url="http://127.0.0.1:8", error="x")
+
+        client.meta.events.register("before-send.s3.ListObjectsV2", fail)
+        return client
+
+    with pytest.raises(EndpointUnreachable) as raised:
+        list_product_objects(
+            bucket="test-bucket", prefix="prefix/", endpoint=endpoint, sub_path=None, recursive=True,
+            include_versions=False, aws_profile_name=None, s3_client_factory=no_answer,
+        )
+    assert str(raised.value) == (
+        f"the S3 endpoint {endpoint} did not answer when listing bucket 'test-bucket' ({failure})")
