@@ -17,8 +17,8 @@
     the remote's keys in `.dvc/config.local` and none in the environment.
     `mintd data pull`.
   - f (version-aware): as a, for a `foreach` group `fan` whose members write
-    `data/fan_a` and `data/fan_b`. B runs `mintd data pull fan`, or
-    `mintd data pull dvc.yaml`.
+    `data/fan_a` and `data/fan_b`. B runs `mintd data pull fan`,
+    `mintd data pull dvc.yaml:fan` or `mintd data pull dvc.yaml`.
 - Pass: in a to d and f the folders are byte for byte as they were, the exit
   is 1, and the error names the folders and how to record them again for
   their kind of output. In e the list is fetched first, and the pull lands
@@ -185,7 +185,7 @@ def test_e_a_pull_without_fast_sync_fetches_the_list_before_it_decides(mintd, s3
     assert _files(a / "data" / "d") == before
 
 
-@pytest.mark.parametrize("target", ["fan", "dvc.yaml"])
+@pytest.mark.parametrize("target", ["fan", "dvc.yaml:fan", "dvc.yaml"])
 def test_f_a_group_run_again_without_a_push_leaves_each_members_folder(target, mintd, s3_server, tmp_path) -> None:
     producer, remote = _producer(s3_server, tmp_path, version_aware=True)
     a = producer.work

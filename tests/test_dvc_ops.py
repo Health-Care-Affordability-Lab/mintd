@@ -910,21 +910,37 @@ def test_a_cwd_that_is_a_regular_file_does_not_escape_as_a_traceback(
 
 
 class _CannedStderrDvcOps(SubprocessDvcOps):
-    """`import_` with `_spawn` replaced by a canned failing result — the
-    stderr classifier is the unit under test, no subprocess involved."""
+    """`import_` or `fetch` with `_spawn` replaced by a canned failing result
+    — the stderr classifier is the unit under test, no subprocess involved.
+    A list is dvc's stderr as mintd reads it, one line per item."""
 
-    def __init__(self, stderr: str) -> None:
+    def __init__(self, stderr: str | list[str]) -> None:
         from mintd._config import Timeouts
 
         super().__init__(timeouts=Timeouts())
-        self._stderr = stderr
+        self._stderr = stderr if isinstance(stderr, list) else [stderr]
 
     def _spawn(self, cmd, **kwargs):  # type: ignore[override]
         from types import SimpleNamespace
 
         return SimpleNamespace(
-            returncode=1, stderr_lines=[self._stderr], stdout_lines=[]
+            returncode=1, stderr_lines=self._stderr, stdout_lines=[]
         )
+
+
+def test_a_failed_fetch_keeps_a_break_between_dvcs_wrapped_lines(tmp_path: Path) -> None:
+    """dvc wraps a long error over lines, which mintd reads one by one
+    without their newlines: the fetch's error keeps a break between them, so
+    the reason a pull quotes doesn't run two words together. Mutation: join
+    the lines with ``''`` -> ``following targets:data/d``, red."""
+    from mintd._dvc_ops import DvcFetchError
+
+    ops = _CannedStderrDvcOps(["ERROR: failed to fetch data from the cloud - Checkout failed for following", "targets:", "data/d"])
+
+    with pytest.raises(DvcFetchError) as raised:
+        ops.fetch(cwd=tmp_path, targets=["data/d.dvc"])
+
+    assert "for following targets: data/d" in " ".join(str(raised.value).split())
 
 
 GIT_IGNORED_STDERR = "ERROR: bad DVC file name 'final/final.dvc' is git-ignored."

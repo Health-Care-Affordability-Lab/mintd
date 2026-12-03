@@ -758,7 +758,8 @@ class SubprocessDvcOps:
         # opposite of the refusal pull prints next; progress and warnings stay on stderr.
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd, json_mode=True)
         if r.returncode != 0:
-            raise DvcFetchError(f"dvc fetch failed (exit {r.returncode}): {''.join(r.stderr_lines).strip()}")
+            said = "\n".join(r.stderr_lines).strip()  # dvc wraps a long error; its lines come without newlines
+            raise DvcFetchError(f"dvc fetch failed (exit {r.returncode}): {said}")
 
     def add(self, path: Path, *, cwd: Path) -> Path:
         # Absolutized against the PROCESS cwd; the return value below stays
