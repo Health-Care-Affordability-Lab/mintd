@@ -1,0 +1,1 @@
++38: a clone that fails on this computer (a full disk, a name git will not check out or the file system calls too long) says so instead of calling the producer unreachable, a checkout that failed otherwise says only that, a name git prints that is not UTF-8 no longer stops mintd, and the account hint asks gh which logged-in account can see the repo before naming one

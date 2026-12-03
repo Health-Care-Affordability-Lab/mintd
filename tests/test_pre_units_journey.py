@@ -1244,7 +1244,7 @@ def test_readme_produce_flow_commits_before_data_push(
         _git(shlex.split(line)[1:], cwd=producer.work)
     # ...after `dvc repro` and before the push, where a reader meets it.
     assert (
-        readme.index("\ndvc repro\n")
+        readme.index("\nuv run --python .venv dvc repro\n")
         < readme.index(f"\n{commit}\n")
         < readme.index("\nmintd data push\n")
         < readme.index("\nmintd register\n")

@@ -345,6 +345,38 @@ def _gh_state() -> tuple[str, str | None, tuple[str, ...]]:
     return _gh_login(), *_gh_accounts()
 
 
+def _sees(account: str, owner: str, repo: str) -> bool | None:
+    """Whether gh's ``account`` can see github.com's ``owner/repo``: GitHub
+    answers 404 (or 403) to an account that can't. None when gh can't say (no
+    network, no token for the account, a bad one (401), a rate limit, which is
+    a 403 too, or a gh without ``auth token --user``). The account's token goes
+    from gh to gh, and is never kept."""
+    gh = ["gh", "auth", "token", "--hostname", "github.com", "--user", account]
+    try:
+        token = subprocess.run(gh, capture_output=True, text=True, timeout=15, env=git_env(), check=False).stdout.strip()
+        if not token:
+            return None
+        api = subprocess.run(
+            ["gh", "api", "--hostname", "github.com", "--silent", f"repos/{owner}/{repo}"], capture_output=True,
+            text=True, timeout=15, env={**git_env(), "GH_TOKEN": token}, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if api.returncode == 0:
+        return True
+    return False if re.search(r"\(HTTP 40[34]\)", api.stderr) and "rate limit" not in api.stderr else None
+
+
+@functools.lru_cache(maxsize=None)
+def _who_sees(owner: str, repo: str) -> tuple[bool | None, tuple[str, ...]]:
+    """(whether the active gh account can see ``owner/repo``, as ``_sees``;
+    the other logged-in accounts that can, asked only when it can't), once
+    per process."""
+    _, active, others = _gh_state()
+    sees = _sees(active, owner, repo) if active else None
+    return sees, tuple(o for o in others if _sees(o, owner, repo)) if sees is False else ()
+
+
 def _scope_covers(scope: str, host: str) -> bool:
     """Whether a ``credential.<url>.helper`` scope applies to ``https://<host>``:
     git matches the host exactly, so github.com's scope doesn't cover a gist."""
@@ -421,15 +453,20 @@ def github_access_hint(url: str, *, cwd: Path | None = None) -> str:
         return "log in to GitHub with gh: run `gh auth login`, then `gh auth setup-git`"
     if not _git_uses_gh(cwd, _credential_host(repo) if repo is not None else "github.com"):
         return "git doesn't use gh yet: run `gh auth setup-git`"
-    if active is None:
-        return f"this repo is in {owner}; check that your active gh account can see it: `gh auth status`, then `gh auth switch`"
-    if len(others) == 1:
-        switch = f"run `gh auth switch -u {others[0]}`"
-    elif others:
-        switch = f"switch to one of {', '.join(others)} with `gh auth switch -u <account>`"
+    # A switch only when GitHub says the active account can't see the repo and another one can.
+    sees, can = _who_sees(repo.owner, repo.repo) if active and repo is not None and repo.owner else (None, ())
+    if sees is None:
+        who = f"your active gh account {active}" if active else "your active gh account"
+        return f"this repo is in {owner}; check that {who} can see it: `gh auth status`, then `gh auth switch`"
+    if sees:
+        return f"this repo is in {owner}, and your active gh account {active} can see it"
+    if len(can) == 1:
+        switch = f"run `gh auth switch -u {can[0]}`"
+    elif can:
+        switch = f"switch to one of {', '.join(can)} with `gh auth switch -u <account>`"
     else:
-        switch = f"log in with an account in {owner}: `gh auth login`"
-    return f"this repo is in {owner}; your active gh account is {active}; {switch}"
+        switch = f"log in with an account in {owner} that can see it: `gh auth login`"
+    return f"this repo is in {owner}; your active gh account {active} can't see it; {switch}"
 
 
 def github_refusal(url: str, *, cwd: Path | None = None, push: bool = False) -> GitHubAccessMissing | None:
