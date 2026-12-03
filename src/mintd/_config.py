@@ -124,12 +124,24 @@ class Config(BaseModel):
             return None
         return "mintd" if cp.has_section("mintd") else None
 
+    @classmethod
+    def unknown_keys(cls, data: dict) -> list[str]:
+        """The keys in config mapping ``data`` this mintd doesn't know, sorted, as ``timeouts.<part>`` inside
+        ``timeouts:``. Safe to print: a lab file from someone else can carry any key, so control characters are
+        escaped."""
+        names = [str(k) for k in data if k not in cls.model_fields]
+        if isinstance(timeouts := data.get("timeouts"), dict):
+            names += [f"timeouts.{k}" for k in timeouts if k not in Timeouts.model_fields]
+        from ._share_ops import neutralize_control_chars
+
+        return sorted(neutralize_control_chars(name) for name in names)
+
     @model_validator(mode="before")
     @classmethod
     def _name_unknown_keys(cls, data: object) -> object:
         """A key this mintd doesn't know is ignored, not refused: a newer mintd may write one into the lab's settings
         file or the user's config. The warning names keys, never values."""
-        if isinstance(data, dict) and (unknown := sorted(str(k) for k in data if k not in cls.model_fields)):
+        if isinstance(data, dict) and (unknown := cls.unknown_keys(data)):
             _warn_once(", ".join(unknown))
         return data
 

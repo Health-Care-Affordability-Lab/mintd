@@ -72,21 +72,29 @@ def _coerce_set_value(value: str) -> str | None:
 _V1_KEYS = frozenset({"defaults", "platform", "registry", "storage", "tools"})
 
 
-def _check_unknown_keys(data: dict) -> list[str]:
-    """The keys in ``data`` this mintd doesn't know, sorted; refused when they look like a v1 config.
+def _check_unknown_keys(data: dict) -> None:
+    """Refuse config keys that look like a v1 config's.
 
     A v1 config (legacy `defaults`/`platform`/`registry`/`storage`/`tools`
     shape) gets a migration hint pointing at the interactive setup as the v2
     onboarding path. Any other unknown key ``Config`` ignores with a warning,
-    since a newer mintd may have written it; ``--set`` refuses to save over
-    one, which would drop it.
+    since a newer mintd may have written it; ``--set`` and the interactive
+    setup refuse to save over one (``_refuse_dropping``).
     """
-    unknown = sorted(str(k) for k in data if k not in Config.model_fields)
+    unknown = Config.unknown_keys(data)
     if set(unknown) & _V1_KEYS:
         raise ConfigError(f"unknown config keys: {unknown}",
                           hint="this looks like a v1 mintd config\nto translate it: mintd config setup --migrate-v1 FILE\n"
                           "or answer the questions: mintd config setup")
-    return unknown
+
+
+def _refuse_dropping(path: Path, data: dict) -> None:
+    """Setup writes back only the settings this mintd knows, so it refuses a file holding others: saving would drop
+    a newer mintd's settings. A v1 config's keys aren't counted: ``--set`` refuses them first, with their own hint,
+    and the interactive setup drops them, as the repair it offers for a v1 config."""
+    if unknown := [k for k in Config.unknown_keys(data) if k not in _V1_KEYS]:
+        raise ConfigError(f"{path} has config keys this mintd doesn't know: {', '.join(unknown)}; saving would drop them",
+                          hint=f"update mintd if a newer one wrote them, or take them out of {path}")
 
 
 # ---------------------------------------------------------------------------
@@ -167,9 +175,7 @@ def apply_set_updates(
             timeouts[part] = value
         data["timeouts"] = timeouts
     try:
-        if unknown := _check_unknown_keys(data):  # saved from Config, the file would lose them
-            raise ConfigError(f"{path} has config keys this mintd doesn't know: {unknown}; saving would drop them",
-                              hint=f"update mintd if a newer one wrote them, or take them out of {path}")
+        _refuse_dropping(path, data)
         config = _validate_data(data)
     except ConfigError as e:
         if any(key == "timeouts" for key, _ in updates):  # keep the error's own hint (a v1 file's) above this one
@@ -589,6 +595,7 @@ def interactive_setup(
             raise ConfigError(f"malformed YAML in {path}: {e}") from e
         if not isinstance(existing, dict):
             existing = {}
+        _refuse_dropping(path, existing)
         # Drop v1-shaped keys so the wizard starts from a clean v2 base.
         existing = {k: v for k, v in existing.items() if k in Config.model_fields}
     else:

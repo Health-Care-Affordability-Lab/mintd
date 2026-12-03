@@ -70,6 +70,28 @@ def test_a_key_this_mintd_doesnt_know_is_ignored_with_one_warning(tmp_path: Path
     )]
 
 
+def test_a_timeouts_part_and_a_hostile_key_are_named_safely(tmp_path: Path, caplog) -> None:
+    """A part inside `timeouts:` this mintd doesn't know is named as
+    `timeouts.<part>`; it was ignored without a word. A key is printed with its
+    control characters escaped, so a lab file can't forge a line on the
+    terminal.
+
+    Mutations: drop the `timeouts:` names; drop the escaping -> red."""
+    import logging
+
+    from mintd import _config
+
+    path = tmp_path / "config.yaml"
+    path.write_text('timeouts:\n  fast: 10\n  upload: 5\n"x\\e[31m\\nerror: forged": 1\n', encoding="utf-8")
+    _config._warn_once.cache_clear()
+    with caplog.at_level(logging.WARNING, logger="mintd"):
+        assert Config.load(path).timeouts.fast == 10.0
+    assert [r.getMessage() for r in caplog.records] == [
+        "ignoring config keys this mintd doesn't know: timeouts.upload, x\\x1b[31m\\nerror: forged "
+        "(from another mintd version, or typos)"
+    ]
+
+
 def test_resolved_cache_dir_defaults_when_none() -> None:
     cfg = Config()
     assert cfg.resolved_cache_dir() == Path.home() / ".cache" / "mintd"

@@ -1014,18 +1014,30 @@ def test_from_a_file_with_a_key_this_mintd_doesnt_know_saves_the_rest(tmp_path: 
     assert "doesn't know: endpoint_allowlist" in caplog.text
 
 
-def test_set_wont_save_over_a_key_this_mintd_doesnt_know(tmp_path: Path) -> None:
-    """`--set` writes the file back from the settings this mintd knows, so it
-    would drop a newer mintd's key: it refuses, naming the key and never its
-    value, and leaves the file as it was.
+@pytest.mark.parametrize("how", ["--set", "interactive"])
+@pytest.mark.parametrize(("extra", "named"), [
+    ("endpoint_allowlist: [https://u:SECRET@s3.example.org]\n", "endpoint_allowlist"),
+    ("timeouts:\n  fast: 10\n  upload: SECRET\n", "timeouts.upload"),
+])
+def test_setup_wont_save_over_a_key_this_mintd_doesnt_know(tmp_path: Path, how: str, extra: str, named: str) -> None:
+    """Setup writes the file back from the settings this mintd knows, so it
+    would drop a newer mintd's key, top-level or inside `timeouts:`. `--set`
+    and the interactive setup refuse, naming the key and never its value, and
+    leave the file as it was; the interactive one asks nothing first.
 
-    Mutation: drop the refusal -> red (the file loses the key)."""
+    Mutations: drop either refusal; drop the `timeouts:` names -> red."""
+    def asked(text: str) -> str:
+        raise AssertionError(f"asked {text!r}")
+
     p = tmp_path / "cfg.yaml"
-    before = "author: Ann\nendpoint_allowlist: [https://u:SECRET@s3.example.org]\n"
+    before = "author: Ann\n" + extra
     p.write_text(before, encoding="utf-8")
     with pytest.raises(ConfigError) as ei:
-        apply_set_updates(p, [("organization", "Lab")])
-    assert str(ei.value) == f"{p} has config keys this mintd doesn't know: ['endpoint_allowlist']; saving would drop them"
+        if how == "--set":
+            apply_set_updates(p, [("organization", "Lab")])
+        else:
+            interactive_setup(p, prompt_fn=asked, aws_credentials_path=tmp_path / "aws-credentials")
+    assert str(ei.value) == f"{p} has config keys this mintd doesn't know: {named}; saving would drop them"
     assert "SECRET" not in f"{ei.value} {ei.value.hint}"
     assert p.read_text(encoding="utf-8") == before
 
