@@ -472,7 +472,9 @@ _SAID_STALE: set[tuple[str, str]] = set()
 def _skip_stale_stage(lock_path: Path, stage: str) -> None:
     """Say once per run that ``lock_path`` holds ``stage``, which its dvc.yaml no longer declares, and how
     to drop it. dvc 3.67.1 keeps such an entry through ``dvc repro`` and ``dvc commit -f``, and ``dvc remove``
-    refuses a stage dvc.yaml lacks; editing the lock, or writing it again from the workspace, drops it."""
+    refuses a stage dvc.yaml lacks; editing the lock drops it, and so does writing it again from the workspace, safe
+    only when ``dvc status`` finds nothing changed: an input changed since the last run, or an output missing, would
+    be written into the new lock as current."""
     key = (os.path.abspath(lock_path), stage.rstrip())
     if key in _SAID_STALE:
         return
@@ -482,7 +484,8 @@ def _skip_stale_stage(lock_path: Path, stage: str) -> None:
     except ValueError:
         lock = str(lock_path)
     logger.info("%s stage %s is no longer in dvc.yaml, so mintd skips it; dvc keeps it: delete its entry from %s, "
-                "or delete %s and run dvc commit -f when every stage's outputs are in the workspace", lock, stage, lock, lock)
+                "or, if dvc status says data and pipelines are up to date, delete %s and run dvc commit -f",
+                lock, stage, lock, lock)
 
 
 def parse_dvc_lock_outs(

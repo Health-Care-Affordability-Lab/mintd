@@ -2138,9 +2138,46 @@ def test_a_stale_lock_stage_is_said_once_per_run_with_how_to_drop_it(
 
     assert [r.getMessage() for r in caplog.records if "ingest" in r.getMessage()] == [
         f"{name}/dvc.lock stage ingest is no longer in dvc.yaml, so mintd skips it; dvc keeps it: delete its entry "
-        f"from {name}/dvc.lock, or delete {name}/dvc.lock and run dvc commit -f when every stage's outputs are in "
-        "the workspace"
+        f"from {name}/dvc.lock, or, if dvc status says data and pipelines are up to date, delete {name}/dvc.lock and "
+        "run dvc commit -f"
         for name in ("a", "b")
+    ]
+
+
+def test_a_foreach_member_dvc_no_longer_lists_is_said_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A foreach list that shrank leaves `fan@c` in dvc.lock while dvc.yaml
+    still declares `fan`, so only dvc's own list of stages catches it: the
+    line `mintd data pull` prints. It is said once per run, like the other
+    skip, and `skipped` names it on every read. conftest clears what was said
+    before each test, so this test starts with nothing said.
+
+    Mutations: make the skip by dvc's list silent -> no line, red; drop the
+    clear in conftest -> the earlier test's line is still remembered, red in a
+    run of this file without xdist.
+    """
+    import logging
+
+    from mintd import _dvc_state
+
+    assert not _dvc_state._SAID_STALE
+    monkeypatch.chdir(tmp_path)
+    fan = "  fan:\n    foreach: [a, b]\n    do:\n      cmd: run ${item}\n      outs:\n        - data/${item}.csv\n"
+    lock = "schema: '2.0'\nstages:\n" + "".join(
+        f"  fan@{i}:\n    cmd: run {i}\n    outs:\n    - path: data/{i}.csv\n      md5: {i * 32}\n      size: 1\n"
+        for i in "abc"
+    )
+    _write_lock(tmp_path, body=lock, yaml_body="stages:\n" + fan)
+    with caplog.at_level(logging.INFO, logger="mintd._dvc_state"):
+        for _ in range(2):
+            skipped: list[str] = []
+            outs = parse_dvc_lock_outs(tmp_path, "x", declared=["fan@a", "fan@b"], skipped=skipped)
+            assert ([o.path for o in outs], skipped) == (["data/a.csv", "data/b.csv"], ["fan@c"])
+
+    assert [r.getMessage() for r in caplog.records if "fan@" in r.getMessage()] == [
+        "dvc.lock stage fan@c is no longer in dvc.yaml, so mintd skips it; dvc keeps it: delete its entry from "
+        "dvc.lock, or, if dvc status says data and pipelines are up to date, delete dvc.lock and run dvc commit -f"
     ]
 
 
@@ -2162,7 +2199,7 @@ def test_check_says_a_stale_lock_stage_once(
     err = capsys.readouterr().err
     assert [line for line in err.splitlines() if "ingest" in line] == [
         "dvc.lock stage ingest is no longer in dvc.yaml, so mintd skips it; dvc keeps it: delete its entry from "
-        "dvc.lock, or delete dvc.lock and run dvc commit -f when every stage's outputs are in the workspace"
+        "dvc.lock, or, if dvc status says data and pipelines are up to date, delete dvc.lock and run dvc commit -f"
     ]
 
 
