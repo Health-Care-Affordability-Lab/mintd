@@ -99,6 +99,24 @@ def test_a_v1_config_points_at_migrate_v1_and_names_only_real_keys() -> None:
     assert named <= set(Config.model_fields), named - set(Config.model_fields)
 
 
+def test_show_piped_into_setup_keeps_cache_dir_as_typed(tmp_path: Path) -> None:
+    """`mintd config show | mintd config setup --from -` wrote the expanded path back over `~/mc`. Show prints what
+    was typed, so the round trip keeps it. Mutation: keep the expanded path on the loaded config -> red."""
+    path, shown = tmp_path / "cfg.yaml", tmp_path / "shown.yaml"
+    path.write_text("cache_dir: ~/mc\n", encoding="utf-8")
+    shown.write_text(render_config(Config.load(path)), encoding="utf-8")
+    apply_from_file(path, str(shown))
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["cache_dir"] == str(Path("~/mc"))
+
+
+def test_setup_refuses_a_relative_cache_dir_before_writing(tmp_path: Path) -> None:
+    """Refused when it is typed, not later on every command. Mutation: check it only when loading -> written, red."""
+    path = tmp_path / "cfg.yaml"
+    with pytest.raises(ConfigError, match="^invalid config: cache_dir must be an absolute path or start with ~$"):
+        apply_set_updates(path, [("cache_dir", "mintd-cache")])
+    assert not path.exists()
+
+
 def test_apply_set_multiple_pairs_including_url(tmp_path: Path) -> None:
     """Pins the ``split('=', 1)`` behavior — URL values with `:` and `/` survive."""
     p = tmp_path / "cfg.yaml"
@@ -106,12 +124,12 @@ def test_apply_set_multiple_pairs_including_url(tmp_path: Path) -> None:
         p,
         [
             ("registry_url", "https://example.com/r.git"),
-            ("cache_dir", "/tmp/c"),
+            ("cache_dir", "~/c"),
             ("author", "alice"),
         ],
     )
     assert cfg.registry_url == "https://example.com/r.git"
-    assert cfg.cache_dir == Path("/tmp/c")
+    assert cfg.cache_dir == Path("~/c")
     assert cfg.author == "alice"
 
     # Empty value clears an optional field.
@@ -901,8 +919,8 @@ def test_a_timeout_must_be_a_finite_number_above_zero(
 
 
 def test_an_endless_bad_answer_gives_up_and_writes_nothing(tmp_path: Path, creds: Path) -> None:
-    """`yes | mintd config setup`: "y" can't be a timeout. Mutation: ask forever -> red
-    (the source answers EOF after 50, which would also abort, after 48 asks)."""
+    """`yes | mintd config setup`: "y" can't be a cache_dir (it isn't absolute). Mutation: ask forever -> red
+    (the source answers EOF after 50, which would also abort, after 49 asks)."""
     p = tmp_path / "cfg.yaml"
     asked: list[str] = []
 
@@ -914,8 +932,8 @@ def test_an_endless_bad_answer_gives_up_and_writes_nothing(tmp_path: Path, creds
 
     with pytest.raises(ConfigError, match="interactive setup aborted") as ei:
         interactive_setup(p, prompt_fn=yes, aws_credentials_path=creds)
-    assert [m.split(" [")[0].strip() for m in asked] == ["registry_url", "cache_dir"] + ["timeouts.fast"] * 5
-    assert "timeouts.fast" in ei.value.hint
+    assert [m.split(" [")[0].strip() for m in asked] == ["registry_url"] + ["cache_dir"] * 5
+    assert "cache_dir" in ei.value.hint
     assert not p.exists()
 
 
