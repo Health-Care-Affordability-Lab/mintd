@@ -284,6 +284,7 @@ def test_the_endpoint_is_named_without_its_credentials(
 @pytest.mark.parametrize(("endpoint", "said"), [
     ("http://user:p#SEKRET@{host}", "head_bucket: EndpointResolutionError: Custom endpoint `http://{host}` was not a valid URI"),
     ("http://user:p@SEKRET@{host}", 'head_bucket: EndpointConnectionError: Could not connect to the endpoint URL: "http://{host}/'),
+    ("HTTP://user:p@SEKRET@{host}", 'head_bucket: EndpointConnectionError: Could not connect to the endpoint URL: "HTTP://{host}/'),
     ("user:p#SEKRET@{host}", "failed to create S3 client: ValueError: Invalid endpoint: user@{host}"),
 ])
 @pytest.mark.parametrize("json_out", [False, True])
@@ -292,8 +293,8 @@ def test_botocores_own_error_names_the_endpoint_without_its_credentials(
 ) -> None:
     """A real client, no stub: botocore refuses an endpoint whose password holds "#" (before any request), can't
     reach one at a closed port, or won't build a client for one with no scheme, and its message names the endpoint
-    as configured. Mutations: print the exception without `said` in the client line, or in either head_bucket
-    line -> red."""
+    as configured, its scheme lower-cased. Mutations: print the exception without `said` in the client line, or in
+    either head_bucket line -> red; match the endpoint case by case -> the upper-case scheme red."""
     import socket
 
     _env_keys(monkeypatch)

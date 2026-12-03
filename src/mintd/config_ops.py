@@ -11,6 +11,7 @@ through ``_atomic._atomic_write_text`` (temp file, fsync, rename).
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from pathlib import Path
@@ -363,9 +364,9 @@ def _check_bucket(
     from ._s3 import ClientError, EndpointConnectionError, NoCredentialsError, create_client
     from .errors import MintdError
 
-    def said(e: Exception) -> str:  # botocore's own words, which name the endpoint as configured
-        text = f"{type(e).__name__}: {e}"
-        return text.replace(endpoint_url, shown(endpoint_url)) if endpoint_url else text
+    def said(e: Exception) -> str:  # botocore's own words: the endpoint as configured, its scheme lower-cased
+        text, masked = f"{type(e).__name__}: {e}", shown(endpoint_url)
+        return re.sub(re.escape(endpoint_url), lambda _: masked, text, flags=re.IGNORECASE) if endpoint_url else text
 
     try:
         client = create_client({"endpointurl": endpoint_url} if endpoint_url else {}, profile, session=session)
