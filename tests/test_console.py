@@ -323,3 +323,69 @@ def test_every_message_line_prints_whole(capsys, monkeypatch):
         f"  fetch it with: mintd share get {path}",
         f"imported into {path}",
     ]
+
+
+# dvc's stderr as it streams from a failed call: progress, then its error, wrapped as dvc wraps it.
+_DVC_STDERR = "Collecting\nERROR: failed to transfer 'ab12' - The specified \nbucket does not exist\n"
+
+
+def _dvc_failed(reporter: Reporter) -> None:
+    with reporter.dvc_error_held():
+        reporter.passthrough_stderr(_DVC_STDERR)
+
+
+@pytest.mark.parametrize("quote", [
+    "dvc push failed (exit 1): ERROR: failed to transfer 'ab12' - The specified bucket does not exist",
+    "cannot pull data/x: failed to transfer 'ab12' - The specifiedbucket does not exist",
+], ids=["push-quotes-all", "pull-drops-the-label-and-joins-lines"])
+def test_dvc_s_error_shows_once_inside_the_mintd_error_that_quotes_it(capsys, quote):
+    """A plain run streamed dvc's error as it came, then mintd's error quoted it: the reason twice.
+    Mutation: never hold dvc's error, or show it whatever the next line says -> red."""
+    reporter = Reporter(no_color=True)
+    _dvc_failed(reporter)
+    reporter.error(quote)
+    reporter.show_held()
+    err = capsys.readouterr().err
+    assert err.count("failed to transfer") == 1, err
+    assert err.startswith("Collecting\nerror: "), err
+
+
+def test_dvc_s_error_shows_before_a_mintd_error_in_its_own_words(capsys):
+    """Where mintd words the failure its own way, dvc's words still show, where they streamed:
+    users search for them. Mutation: drop the block whatever the next line says -> red."""
+    reporter = Reporter(no_color=True)
+    _dvc_failed(reporter)
+    reporter.error("can't reach the producer's repository", hint="check the URL")
+    assert capsys.readouterr().err.splitlines() == [
+        "Collecting",
+        "ERROR: failed to transfer 'ab12' - The specified",
+        "bucket does not exist",
+        "error: can't reach the producer's repository",
+        "  hint: check the URL",
+    ]
+
+
+def test_dvc_s_error_no_line_quoted_shows_when_mintd_exits(capsys, monkeypatch):
+    """A dvc failure mintd lets pass, with nothing printed after it, still shows dvc's words.
+    Mutation: drop `show_held` from main's exit -> red."""
+    from mintd import cli
+
+    def handler(args):
+        _dvc_failed(args._reporter)
+        return 0
+
+    monkeypatch.setattr(cli, "_handle_data_push", handler)
+    assert cli.main(["data", "push"]) == 0
+    assert "ERROR: failed to transfer 'ab12'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kwargs, live", [({"verbose": 1}, True), ({"json_mode": True}, False)],
+                         ids=["-v-streams-it", "--json-prints-none"])
+def test_dvc_s_error_under_v_and_json_is_as_before(capsys, kwargs, live):
+    """`-v` shows dvc's output as it comes; `--json` shows none of it. Mutation: hold under -v -> red."""
+    reporter = Reporter(no_color=True, **kwargs)
+    with reporter.dvc_error_held():
+        reporter.passthrough_stderr(_DVC_STDERR)
+        assert ("ERROR: failed to transfer" in capsys.readouterr().err) is live
+    reporter.show_held()
+    assert capsys.readouterr().err == ""

@@ -556,13 +556,18 @@ class SubprocessDvcOps:
         """
         if not cwd.is_dir():
             raise DvcRepoPathError(cwd)
+        from contextlib import nullcontext
+
+        # dvc's error shows once: the error a failed call raises quotes it (Reporter.dvc_error_held).
+        held = self._reporter.dvc_error_held() if self._reporter is not None else nullcontext()
         try:
-            r = run_streaming(
-                cmd, wall_timeout=wall_timeout, reporter=self._reporter,
-                cwd=cwd, json_mode=json_mode, env=self._env(extra_env),
-                # quiet: captured for the caller to read or quote, never echoed
-                on_stdout=_discard if quiet else None, on_stderr=_discard if quiet else None,
-            )
+            with held:
+                r = run_streaming(
+                    cmd, wall_timeout=wall_timeout, reporter=self._reporter,
+                    cwd=cwd, json_mode=json_mode, env=self._env(extra_env),
+                    # quiet: captured for the caller to read or quote, never echoed
+                    on_stdout=_discard if quiet else None, on_stderr=_discard if quiet else None,
+                )
         except FileNotFoundError:
             # cwd was validated above, so this really is the binary.
             raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.") from None

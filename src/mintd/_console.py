@@ -40,6 +40,12 @@ class _ProgressHandle:
         self._set_desc(text)
 
 
+def _squeezed(text: str) -> str:
+    """``text`` without whitespace or dvc's ``ERROR:`` labels, to ask whether a message quotes
+    dvc's error: messages re-join dvc's wrapped lines, and pull's drops the first label."""
+    return "".join(text.replace("ERROR:", "").split())
+
+
 class Reporter:
     def __init__(self, *, verbose: int = 0, quiet: int = 0,
                  json_mode: bool = False, no_color: bool = False) -> None:
@@ -73,6 +79,10 @@ class Reporter:
         # Child stdout held to line boundaries, only while a spinner shares
         # the screen (see `passthrough_stdout`).
         self._stdout_buf: str = ""
+        # dvc's error block (`dvc_error_held`): the lines a running dvc call
+        # holds back (None while none does), then the block awaiting a line.
+        self._holding: Optional[list[str]] = None
+        self._held: list[str] = []
 
     def status(self, msg: str) -> Any:  # context manager
         if self.json_mode or self.level < 1:
@@ -152,7 +162,9 @@ class Reporter:
         messages carry the paths and commands mintd offers, and rich wrapped
         them at the width, after a `/` or between `rm -r` and `--`, so a
         line-by-line copy named another folder."""
-        self._stderr.print(strip_userinfo(text), soft_wrap=True)
+        text = strip_userinfo(text)
+        self.show_held(text)
+        self._stderr.print(text, soft_wrap=True)
 
     def info(self, msg: str) -> None:
         if self.level >= 1 and not self.json_mode:
@@ -234,7 +246,39 @@ class Reporter:
             tail, self._stderr_buf = self._stderr_buf, ""
             visible = strip_userinfo(tail[tail.rfind("\r") + 1:].rstrip())
             if visible and not self.json_mode:
-                self._stderr.print(visible)
+                self._child_stderr_line(visible)
+
+    @contextmanager
+    def dvc_error_held(self) -> Iterator[None]:
+        """Around one dvc call: its error block, from its first ``ERROR:`` line to the end, is held
+        back from the live stream. The error mintd raises from a failed call quotes that text, so
+        the next line mintd prints drops the block if it quotes it and otherwise shows it first
+        (``show_held``): dvc's words show once, and still show where mintd says it its own way.
+        ``-v`` streams everything as it comes."""
+        if self.level >= 2:
+            yield
+            return
+        self.show_held()
+        self._holding = []
+        try:
+            yield
+        finally:
+            self._held, self._holding = self._holding, None
+
+    def show_held(self, printing: str = "") -> None:
+        """Print dvc's held error block unless ``printing``, the line mintd prints next, quotes it.
+        ``main`` calls it last, so a block no line quoted still shows."""
+        held, self._held = self._held, []
+        if held and _squeezed(" ".join(held)) not in _squeezed(printing):
+            for line in held:
+                self._stderr.print(line)
+
+    def _child_stderr_line(self, visible: str) -> None:
+        if self._holding is not None and (self._holding or visible.startswith("ERROR:")):
+            self._holding.append(visible)
+            return
+        self.show_held()
+        self._stderr.print(visible)
 
     def _print_child_line(self, line: str) -> None:
         # Final state of any \r-overwritten ticks. soft_wrap/highlight off
@@ -271,7 +315,7 @@ class Reporter:
             visible = line[line.rfind("\r") + 1:] if "\r" in line else line
             visible = strip_userinfo(visible.rstrip())
             if visible:
-                self._stderr.print(visible)
+                self._child_stderr_line(visible)
         # Now buffer has the in-flight tail (no \n). Find the last
         # complete tick — text between the second-to-last \r and the last
         # \r. Anything after the last \r is partial and stays buffered.
