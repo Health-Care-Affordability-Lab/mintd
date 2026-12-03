@@ -124,6 +124,7 @@ def test_a_push_and_a_pull_dvc_fails_show_dvc_s_error_once(producer, s3_server, 
     err = _out(capsys)
     assert err.count("An error occurred (NoSuchBucket)") == 1, err
     assert "error: dvc push failed (exit " in err
+    assert "hint: S3 has no such bucket: check storage.bucket in metadata.json" in err and "credentials" not in err
     shutil.rmtree(producer / ".dvc" / "cache")
     shutil.rmtree(producer / "data")
     assert cli.main(["data", "pull"]) == 1

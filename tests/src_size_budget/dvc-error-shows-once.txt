@@ -1,1 +1,1 @@
-+32: dvc's error block is held back from the live stream and shown at the next line mintd prints unless that line quotes it, so a failed dvc call's reason prints once
++44: a failed dvc call's reason prints once (dvc's error is held from the live stream until a line shows or quotes it), and a failed push's hint follows the cause dvc names

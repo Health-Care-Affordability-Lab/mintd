@@ -78,10 +78,26 @@ class DvcNotInstalled(DvcOpError):
     exit_code = 2
 
 
-class DvcPushError(DvcOpError):
-    """`dvc push` exited non-zero."""
+#: Causes dvc's error names for a failed transfer, each with its hint: the first to match.
+_S3_CAUSES = (
+    (("NoSuchBucket", "specified bucket does not exist"),
+     "S3 has no such bucket: check storage.bucket in metadata.json and the remote's url in .dvc/config"),
+    (("endpoint URL",),  # "Could not connect to the endpoint URL", "Connect timeout on endpoint URL"
+     "S3 can't be reached at that endpoint: check storage.endpoint in metadata.json, the remote's endpointurl "
+     "in .dvc/config, and the network"),
+    (("Unable to locate credentials", "AccessDenied", "Access Denied", "(403)", "Forbidden", "InvalidAccessKeyId",
+      "SignatureDoesNotMatch", "ExpiredToken"),
+     "check AWS credentials: mintd config validate"),
+)
 
-    hint = "check AWS credentials: mintd config validate"
+
+class DvcPushError(DvcOpError):
+    """`dvc push` exited non-zero. The hint follows the cause dvc names in the message, and there is
+    none for a cause it doesn't name: a missing bucket isn't a credentials problem."""
+
+    def __init__(self, message: str) -> None:
+        hint = next((h for markers, h in _S3_CAUSES if any(m in message for m in markers)), None)
+        super().__init__(message, hint=hint)
 
 
 class DvcPullError(DvcOpError):
