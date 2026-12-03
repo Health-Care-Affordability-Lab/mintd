@@ -3104,7 +3104,7 @@ def test_cli_config_show_prints_yaml(
 def test_cli_config_show_prints_no_credentials(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], json_out: bool,
 ) -> None:
-    """Mutation: print the rendered config without `strip_userinfo` -> red."""
+    """Mutation: render the config without `for_display` -> red."""
     p = tmp_path / "cfg.yaml"
     p.write_text("registry_url: https://x-access-token:s3cr3tTOKEN@e.com/r.git\n")
     assert cli.main([*(["--json"] if json_out else []), "config", "show", "--path", str(p)]) == 0
