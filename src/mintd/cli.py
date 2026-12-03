@@ -1664,11 +1664,24 @@ def _handle_cache_ls(args: argparse.Namespace) -> int:
     return 0
 
 
+def _data_add_hint(error: DvcOpError, path: Path) -> str:
+    """`dvc add`'s failure as advice. dvc won't write a pointer git ignores: under results/ (read from the project's
+    root, the folder holding .dvc/), which the scaffold commits with git, that is the rule; elsewhere data belongs
+    under data/, whose pointers the scaffold lets git keep."""
+    if "is git-ignored" not in str(error):
+        return "check the path exists inside a DVC project; 'mintd init' scaffolds one"
+    full = path.resolve()
+    root = next((p for p in full.parents if (p / ".dvc").is_dir()), None)
+    if root is not None and full.relative_to(root).parts[:1] == ("results",):
+        return f"results/ is committed with git, not DVC\nto commit it: git add {shlex.quote(path.as_posix())}"
+    return "git ignores this path's pointer, so DVC won't write it\nput data under data/, where git keeps the pointers"
+
+
 def _handle_data_add(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
     dvc_ops = _resolve_dvc_ops(config, reporter)
-    with _hint(DvcOpError, "check the path exists inside a DVC project; 'mintd init' scaffolds one"):
+    with _hint(DvcOpError, lambda e: _data_add_hint(e, args.path)):
         produced = data_add(args.path, project_path=Path("."), dvc_ops=dvc_ops)
     print(str(produced))
     return 0
