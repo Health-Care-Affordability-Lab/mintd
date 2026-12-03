@@ -72,25 +72,21 @@ def _coerce_set_value(value: str) -> str | None:
 _V1_KEYS = frozenset({"defaults", "platform", "registry", "storage", "tools"})
 
 
-def _check_unknown_keys(data: dict) -> None:
-    """Reject unknown config keys with a plain-language error.
+def _check_unknown_keys(data: dict) -> list[str]:
+    """The keys in ``data`` this mintd doesn't know, sorted; refused when they look like a v1 config.
 
-    ``Config`` is ``extra="forbid"``, so validation would reject them too,
-    but as a pydantic error dump; probing up-front names the keys instead.
-
-    When the unknowns look like a v1 config (legacy `defaults`/`platform`/
-    `registry`/`storage`/`tools` shape), surface a migration hint pointing
-    at the interactive setup as the v2 onboarding path.
+    A v1 config (legacy `defaults`/`platform`/`registry`/`storage`/`tools`
+    shape) gets a migration hint pointing at the interactive setup as the v2
+    onboarding path. Any other unknown key ``Config`` ignores with a warning,
+    since a newer mintd may have written it; ``--set`` refuses to save over
+    one, which would drop it.
     """
-    known = set(Config.model_fields)
-    unknown = sorted(set(data) - known)
-    if not unknown:
-        return
-    msg = f"unknown config keys: {unknown}"
+    unknown = sorted(str(k) for k in data if k not in Config.model_fields)
     if set(unknown) & _V1_KEYS:
-        raise ConfigError(msg, hint="this looks like a v1 mintd config\nto translate it: mintd config setup --migrate-v1 FILE\n"
+        raise ConfigError(f"unknown config keys: {unknown}",
+                          hint="this looks like a v1 mintd config\nto translate it: mintd config setup --migrate-v1 FILE\n"
                           "or answer the questions: mintd config setup")
-    raise ConfigError(msg)
+    return unknown
 
 
 # ---------------------------------------------------------------------------
@@ -157,6 +153,8 @@ def apply_set_updates(
         raise ConfigError(f"config at {path} is not a YAML mapping")
     for key, value in updates:
         if "." not in key:
+            if key not in Config.model_fields:
+                raise ConfigError(f"unknown config keys: {[key]}", hint=f"--set takes {', '.join(_SET_KEYS)}")
             data[key] = _coerce_set_value(value)
             continue
         group, _, part = key.partition(".")
@@ -169,6 +167,9 @@ def apply_set_updates(
             timeouts[part] = value
         data["timeouts"] = timeouts
     try:
+        if unknown := _check_unknown_keys(data):  # saved from Config, the file would lose them
+            raise ConfigError(f"{path} has config keys this mintd doesn't know: {unknown}; saving would drop them",
+                              hint=f"update mintd if a newer one wrote them, or take them out of {path}")
         config = _validate_data(data)
     except ConfigError as e:
         if any(key == "timeouts" for key, _ in updates):  # keep the error's own hint (a v1 file's) above this one
@@ -186,7 +187,7 @@ def apply_from_file(
     *,
     write: bool = True,
 ) -> Config:
-    """Replace the config wholesale with the contents of ``source``.
+    """Replace the config wholesale with the contents of ``source``: a key it doesn't set is unset.
 
     ``source=None`` reads stdin (used by the CLI's ``--from -`` form).
     ``source=path-string`` reads from disk. Either way, the result is

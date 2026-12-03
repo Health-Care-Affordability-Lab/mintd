@@ -1,0 +1,1 @@
++17: an unknown config key is ignored with one warning a run, not refused (a newer mintd may add one); --set still refuses to save over one, and --version prints the warning as commands do

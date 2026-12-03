@@ -41,14 +41,33 @@ def test_load_invalid_schema_raises_config_error(tmp_path: Path) -> None:
         Config.load(bad)
 
 
-def test_legacy_dvc_timeout_key_raises_clear_error(tmp_path: Path) -> None:
-    """Slice 25: dvc_timeout/git_timeout hard-removed; clear error points users
-    at the new timeouts: block."""
-    legacy = tmp_path / "legacy.yaml"
-    legacy.write_text("dvc_timeout: 120.0\n")
-    with pytest.raises(ConfigError) as exc:
-        Config.load(legacy)
-    assert "timeouts" in str(exc.value).lower()
+def test_a_key_this_mintd_doesnt_know_is_ignored_with_one_warning(tmp_path: Path, caplog) -> None:
+    """A newer mintd may add a config key, to the lab's settings file or the
+    user's config; an older one refused the whole file. It now reads the rest
+    and warns once a run, naming the keys and never their values, however
+    often a command loads the config. A removed key (dvc_timeout, gone before
+    v0.1.0) is ignored the same way.
+
+    Mutations: `extra="forbid"` back (raises); the warning dropped; no
+    `functools.cache` (two warnings); a value in the warning -> red."""
+    import logging
+
+    from mintd import _config
+
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "author: Ann\ndvc_timeout: 120.0\nendpoint_allowlist: [https://u:SECRET@s3.example.org]\n",
+        encoding="utf-8",
+    )
+    _config._warn_once.cache_clear()
+    with caplog.at_level(logging.WARNING, logger="mintd"):
+        loaded = [Config.load(path), Config.load(path)]
+    assert loaded == [Config(author="Ann")] * 2
+    assert [(r.name, r.levelno, r.getMessage()) for r in caplog.records] == [(
+        "mintd._config", logging.WARNING,
+        "ignoring config keys this mintd doesn't know: dvc_timeout, endpoint_allowlist "
+        "(from another mintd version, or typos)",
+    )]
 
 
 def test_resolved_cache_dir_defaults_when_none() -> None:

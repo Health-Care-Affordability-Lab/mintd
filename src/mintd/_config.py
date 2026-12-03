@@ -7,17 +7,28 @@ dependencies explicitly and never reaches into a global config.
 
 from __future__ import annotations
 
+import functools
+import logging
 import os
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .errors import MintdError
 
 
 class ConfigError(MintdError):
     """Malformed YAML or Pydantic-validation failure while loading config."""
+
+
+logger = logging.getLogger(__name__)
+
+
+@functools.cache
+def _warn_once(keys: str) -> None:
+    """One warning a run for the same keys, however often a command loads the config."""
+    logger.warning(f"ignoring config keys this mintd doesn't know: {keys} (from another mintd version, or typos)")
 
 
 class Timeouts(BaseModel):
@@ -27,7 +38,7 @@ class Timeouts(BaseModel):
 
 
 class Config(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="ignore")
 
     # CLI-runtime settings.
     registry_url: str | None = Field(default=None, description="The git URL of the lab's catalog repo. Required for data list, import and register.")
@@ -112,6 +123,15 @@ class Config(BaseModel):
         except (configparser.Error, UnicodeDecodeError):
             return None
         return "mintd" if cp.has_section("mintd") else None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _name_unknown_keys(cls, data: object) -> object:
+        """A key this mintd doesn't know is ignored, not refused: a newer mintd may write one into the lab's settings
+        file or the user's config. The warning names keys, never values."""
+        if isinstance(data, dict) and (unknown := sorted(str(k) for k in data if k not in cls.model_fields)):
+            _warn_once(", ".join(unknown))
+        return data
 
 
 def _plain_errors(e: ValidationError) -> str:
