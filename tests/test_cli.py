@@ -1329,8 +1329,8 @@ def test_releases_version_argument_is_not_the_version_flag() -> None:
     (["-v", "publish", "1.2.3", "--yes"], "publish", "mintd release"),
     (["registry", "update", "."], "registry update", "a pull request to the registry"),
     (["--json", "registry", "update", "--dry-run"], "registry update", "a pull request to the registry"),
-    (["registry", "register", "."], "registry register", "it is now mintd register [PATH]"),
-    (["-q", "registry", "register"], "registry register", "it is now mintd register [PATH]"),
+    (["registry", "register", "."], "registry register", "it is now mintd register [path]"),
+    (["-q", "registry", "register"], "registry register", "it is now mintd register [path]"),
 ])
 def test_a_removed_verb_says_what_replaced_it_and_exits_64(
     argv: list[str], verb: str, names: str, capsys: pytest.CaptureFixture[str],
