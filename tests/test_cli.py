@@ -923,6 +923,13 @@ def test_data_import_bump_with_rev_exits_64(
 # ---------------------------------------------------------------------------
 
 
+def _an_enclave(manifest: Path) -> None:
+    """The manifest an enclave project holds: the enclave verbs but `add` refuse to run without one."""
+    from mintd.enclave import EnclaveManifest
+
+    EnclaveManifest(enclave_name="e").save(manifest)
+
+
 def test_enclave_bump_up_to_date_prints_message(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -930,6 +937,7 @@ def test_enclave_bump_up_to_date_prints_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("mintd.cli.enclave_bump", lambda *a, **kw: None)
+    _an_enclave(Path.cwd() / "enclave_manifest.yaml")
     rc = cli.main(["enclave", "bump", "demo-map"])
     out = capsys.readouterr().out
     assert rc == 0
@@ -944,6 +952,7 @@ def test_enclave_bump_drift_rewrites_manifest(
 ) -> None:
     manifest = tmp_path / "enclave_manifest.yaml"
     monkeypatch.setattr("mintd.cli.enclave_bump", lambda *a, **kw: manifest)
+    _an_enclave(manifest)
     rc = cli.main(["enclave", "bump", "demo-map", "--manifest", str(manifest)])
     out = capsys.readouterr().out
     assert rc == 0
@@ -1873,11 +1882,30 @@ transferred: []
     assert "demo-map" in out
     assert "other-provider" not in out
 
-def test_enclave_list_missing_manifest_exits_one(patched_clients, capsys, tmp_path):
-    rc = cli.main(["enclave", "list", "--manifest", str(tmp_path / "nope.yaml")])
-    assert rc == 1
-    _, err = capsys.readouterr()
-    assert "not found" in err
+@pytest.mark.parametrize("argv", [
+    ["list"], ["bump", "demo-map"], ["remove", "demo-map"], ["pull"], ["package"], ["verify", "incoming"],
+], ids=lambda argv: argv[0])
+def test_every_enclave_verb_but_add_refuses_outside_an_enclave_in_one_line(patched_clients, capsys, tmp_path,
+                                                                         monkeypatch, argv):
+    """Run where there is no enclave_manifest.yaml, `remove`, `bump` and `package` ended in a
+    FileNotFoundError traceback, and `list`, `pull` and `verify` each worded it their own way,
+    `pull` only after it had asked for the catalog. Each now stops first, as the mintd-project
+    verbs do: one line, the same hint, exit 1. `add` writes the manifest, so it runs anywhere.
+    Mutation: drop `_require_enclave` from any verb -> its case red."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "incoming").mkdir()
+    assert cli.main(["enclave", *argv]) == 1
+    err = capsys.readouterr().err
+    assert f"error: not inside an enclave project (no enclave_manifest.yaml at {tmp_path.resolve()})\n" in err
+    assert ("hint: run this in the enclave's folder, or pass --manifest <path>\n"
+            "  hint: to start an enclave: mintd init enclave <name>") in err
+    assert "Traceback" not in err
+
+
+def test_an_enclave_verb_given_a_missing_manifest_names_it(patched_clients, capsys, tmp_path):
+    """`--manifest` naming a file that isn't there is the same refusal, naming that file."""
+    assert cli.main(["enclave", "list", "--manifest", str(tmp_path / "nope.yaml")]) == 1
+    assert f"not inside an enclave project (no nope.yaml at {tmp_path.resolve()})" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -3190,6 +3218,7 @@ def test_cli_enclave_bump_shows_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_clients, recording_reporter,
 ) -> None:
     monkeypatch.setattr("mintd.cli.enclave_bump", lambda *a, **k: None)
+    _an_enclave(tmp_path / "m.yaml")
     cli.main(["enclave", "bump", "demo-map", "--manifest", str(tmp_path / "m.yaml")])
     assert any(
         "Bumping demo-map" in e[1] for e in recording_reporter.events_of("status")
@@ -3220,6 +3249,7 @@ def test_cli_enclave_pull_dvc_op_error_names_producer(
         _raises(EnclavePullError("repo-b", DvcPullError("x"))),
     )
     monkeypatch.chdir(tmp_path)
+    _an_enclave(tmp_path / "m.yaml")
     rc = cli.main(["enclave", "pull", "--manifest", str(tmp_path / "m.yaml")])
     assert rc == 1
     errs = recording_reporter.events_of("error")
@@ -3244,6 +3274,7 @@ def test_cli_enclave_pull_not_in_repo_hint_is_not_pin_repo(
         _raises(EnclavePullError("repo-b", DvcNotInRepoError("nope"))),
     )
     monkeypatch.chdir(tmp_path)
+    _an_enclave(tmp_path / "m.yaml")
     rc = cli.main(["enclave", "pull", "--manifest", str(tmp_path / "m.yaml")])
     assert rc == 1
     hint = recording_reporter.events_of("error")[0][2] or ""
@@ -3263,6 +3294,7 @@ def test_cli_enclave_pull_path_not_found_keeps_pin_repo_hint(
         _raises(EnclavePullError("repo-b", DvcImportPathNotFound("missing"))),
     )
     monkeypatch.chdir(tmp_path)
+    _an_enclave(tmp_path / "m.yaml")
     rc = cli.main(["enclave", "pull", "--manifest", str(tmp_path / "m.yaml")])
     assert rc == 1
     hint = recording_reporter.events_of("error")[0][2] or ""
@@ -3307,6 +3339,8 @@ def test_enclave_add_and_bump_force_give_an_unreachable_producer_the_shared_hint
 
     url = "git@github.com:example-lab/demo.git"
     monkeypatch.setattr(cli, verb, _raises(ProducerError.unreachable(url, "a" * 40)))
+    if verb == "enclave_bump":  # add writes the manifest; bump needs one there
+        _an_enclave(tmp_path / "m.yaml")
     assert cli.main([*argv, "--manifest", str(tmp_path / "m.yaml")]) == 1
     assert recording_reporter.events_of("error")[0][2] == unreachable_repo_hint(url)
 
@@ -4264,7 +4298,7 @@ def test_enclave_pull_missing_manifest_is_an_error_not_a_traceback(
 
     assert rc == 1
     errors = [e for e in recording_reporter.events if e[0] == "error"]
-    assert any("not found" in e[1] for e in errors), errors
+    assert any(e[1].startswith("not inside an enclave project (no enclave_manifest.yaml at ") for e in errors), errors
     assert any(e[2] and "--manifest" in e[2] for e in errors), errors
 
 

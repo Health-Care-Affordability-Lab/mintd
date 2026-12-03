@@ -1487,6 +1487,18 @@ def _handle_share_get(args: argparse.Namespace) -> int:
     return 0
 
 
+def _require_enclave(manifest: Path) -> None:
+    """Stop a verb that reads an enclave's manifest before it reads the catalog or runs
+    dvc, when there is none: an enclave project has ``enclave_manifest.yaml`` at its root,
+    or the file ``--manifest`` names. ``enclave add`` writes one, so it alone runs anywhere."""
+    if not manifest.is_file():
+        raise MintdError(
+            f"not inside an enclave project (no {manifest.name} at {manifest.resolve().parent})",
+            hint="run this in the enclave's folder, or pass --manifest <path>\n"
+                 "to start an enclave: mintd init enclave <name>",
+        )
+
+
 def _require_project(project_path: Path, *, hint: str, or_above: bool = False) -> Path:
     """Stop a verb that works on a project before it reads the catalog or runs
     dvc, when ``project_path`` isn't one: a mintd project has ``.dvc/`` at its
@@ -2319,12 +2331,8 @@ def _render_catalog_table(entries, *, detailed: bool, width: int) -> str:
 
 
 def _handle_enclave_list(args: argparse.Namespace) -> int:
-    with _hint(
-        FileNotFoundError,
-        "create one with 'mintd enclave add <repo> --pin <sha>', or pass --manifest <path>",
-        message=f"enclave_manifest.yaml not found at {args.manifest}",
-    ):
-        manifest = EnclaveManifest.load(args.manifest)
+    _require_enclave(args.manifest)
+    manifest = EnclaveManifest.load(args.manifest)
     repo_filter: str | None = args.repo
 
     approved = [ap for ap in manifest.approved_products if repo_filter is None or ap.repo == repo_filter]
@@ -2358,6 +2366,7 @@ def _handle_enclave_list(args: argparse.Namespace) -> int:
 
 
 def _handle_enclave_bump(args: argparse.Namespace) -> int:
+    _require_enclave(args.manifest)
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
     client = _resolve_catalog_client(config)
@@ -2446,6 +2455,7 @@ def _handle_enclave_add(args: argparse.Namespace) -> int:
 
 
 def _handle_enclave_remove(args: argparse.Namespace) -> int:
+    _require_enclave(args.manifest)
     config = Config.load()
     client = _resolve_catalog_client(config)
     with _hint(ImportNotFound, "'mintd enclave list' to see subscribed repos"):
@@ -2501,18 +2511,12 @@ def _handle_enclave_pull(args: argparse.Namespace) -> int:
             hint=f"cd {shlex.quote(str(enclave_dir))} && {shlex.join(retry)}",
         )
         return 1
+    _require_enclave(args.manifest)  # after the cwd guard: a manifest elsewhere gets its cd hint first
     config = Config.load()
     client = _resolve_catalog_client(config)
     dvc_ops = _resolve_dvc_ops(config, reporter)
     with (
         _hint(ValueError),
-        # The enclave manifest itself is missing. The cwd guard above funnels
-        # every user into this path.
-        _hint(
-            FileNotFoundError,
-            "run this from the enclave repo root, or pass --manifest <path>",
-            message=f"{args.manifest.name} not found at {args.manifest}",
-        ),
         reporter.status("Pulling enclave data..."),
     ):
         _, written = enclave_pull(
@@ -2570,6 +2574,7 @@ def _handle_enclave_pull(args: argparse.Namespace) -> int:
 
 
 def _handle_enclave_package(args: argparse.Namespace) -> int:
+    _require_enclave(args.manifest)
     reporter = getattr(args, "_reporter", None) or Reporter()
     # When --output is unset, hand `enclave_package` an output_dir; it
     # builds the filename from the computed `transfer_id` so same-day
@@ -2630,14 +2635,9 @@ def _handle_enclave_package(args: argparse.Namespace) -> int:
 
 
 def _handle_enclave_verify(args: argparse.Namespace) -> int:
+    _require_enclave(args.manifest)
     reporter = getattr(args, "_reporter", None) or Reporter()
     with (
-        # The enclave manifest itself is missing.
-        _hint(
-            FileNotFoundError,
-            "run this from the enclave repo root, or pass --manifest <path>",
-            message=f"enclave_manifest.yaml not found at {args.manifest}",
-        ),
         # The base class's hint; its subclasses carry their own.
         _hint(InvalidTransferManifest, "the archive is malformed; re-export from source"),
         reporter.status("Verifying enclave manifest..."),
