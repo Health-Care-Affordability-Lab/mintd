@@ -3206,10 +3206,9 @@ def test_a_path_over_240_characters_in_a_windows_clone_is_a_warning(tmp_path: Pa
     ]
 
 
-def test_a_project_below_its_repositorys_root_counts_and_checks_the_folders_above_it(tmp_path: Path) -> None:
+def test_a_project_below_its_repositorys_root_counts_the_folders_above_it(tmp_path: Path) -> None:
     """A clone lays out the whole repository, so a project in `products/demo/` has those 14 characters before each
-    of its paths, and a bad name among them is the project's too. Mutation: count and check the path from the
-    project's own folder -> red."""
+    of its paths. Mutation: count the path from the project's own folder -> red."""
     root = "C:\\Users\\x\\data_test_project\\"
     project = tmp_path / "products" / "demo"
     project.mkdir(parents=True)
@@ -3218,6 +3217,12 @@ def test_a_project_below_its_repositorys_root_counts_and_checks_the_folders_abov
         ("windows_path_long", "warning", str(project / fits_alone),
          f"254 characters in a Windows clone at {root}: Windows stops at 260 unless long paths are on"),
     ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows can't create the folder")
+def test_a_bad_name_in_a_folder_above_the_project_is_the_projects_too(tmp_path: Path) -> None:
+    """A clone checks out the folders above a project, so a name Windows refuses there stops it as well.
+    Mutation: check the path from the project's own folder -> red."""
     held = tmp_path / "in|out" / "demo"
     held.mkdir(parents=True)
     assert [m for *_, m in _windows(held, _HeadTree("ok.csv", top=tmp_path))] == [
@@ -3262,6 +3267,7 @@ def test_a_project_below_its_repositorys_root_is_measured_from_the_root_through_
     (project / name).parent.mkdir()
     (project / name).write_text("x", encoding="utf-8")
     _git(["init", "-q"], cwd=tmp_path)
+    _git(["config", "core.longpaths", "true"], cwd=tmp_path)  # on Windows the temp folder takes the path past 260
     _git(["add", "-A"], cwd=tmp_path)
     _git(["commit", "-q", "-m", "x"], cwd=tmp_path)
     assert [m.split(" ")[0] for _, _, _, m in _windows(project, None)] == ["241"]
