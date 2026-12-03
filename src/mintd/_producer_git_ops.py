@@ -217,7 +217,9 @@ class GitArchiveFetcher:
             self._run_clone(["git", "clone", "--depth=1", "--filter=blob:none", "--no-checkout", repo, tmp], repo=repo, pin=pin, path=path)
             self._run_clone(["git", "-C", tmp, "fetch", "--depth=1", "origin", pin], repo=repo, pin=pin, path=path)
             show = _run(
-                ["git", "-C", tmp, "show", f"{pin}:{path}"],
+                # The fetched commit, not the pin: a tag behind the clone's one commit gets no ref here, so git
+                # couldn't read `<tag>:<path>` ("invalid object name"), and an older release looked unreachable.
+                ["git", "-C", tmp, "show", f"FETCH_HEAD:{path}"],
                 timeout=self.timeout,
                 repo=repo,
                 pin=pin,
