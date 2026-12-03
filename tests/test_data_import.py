@@ -290,6 +290,60 @@ def test_an_interrupted_import_still_names_what_landed(
     )
 
 
+_ELSE = ["anything else the producer tracks: mintd import demo_map --all", "or with its code: mintd clone demo_map --all"]
+
+
+@pytest.mark.parametrize("outputs, said", [
+    (("data/final/", "data/extra.csv", "data/other/"),
+     ["not downloaded: 2 other declared outputs (data/extra.csv, data/other)",
+      "to get one: mintd import demo_map --path PATH", *_ELSE]),
+    (("data/final/",), _ELSE),
+], ids=["others-declared", "primary-only"])
+def test_a_plain_import_says_what_it_left_and_how_to_get_it(tmp_path: Path, outputs: tuple[str, ...], said: list[str]) -> None:
+    """The catalog's other declared outputs, then `--all` for anything else the producer tracks: no
+    checkout of the producer to list it. Mutations: drop the lines, or count the primary among those
+    left -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: (_with_outputs(*outputs)(d), _with_primary("data/final/")(d)))
+    reporter = _RecordingReporter()
+
+    import_product(client, _FakeDvcOps(), "demo_map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter)
+
+    assert reporter.infos[-len(said):] == said
+    assert sum("not downloaded" in m for m in reporter.infos) == (len(outputs) > 1)
+
+
+@pytest.mark.parametrize("flags", [{"path": "data/extra.csv"}, {"all_outputs": True}], ids=["path", "all"])
+def test_an_import_given_path_or_all_says_nothing_about_what_it_left(tmp_path: Path, flags: dict[str, Any]) -> None:
+    """`--path` is the user's own choice and `--all` brings everything. Mutation: say it on every import -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: (_with_outputs("data/final/", "data/extra.csv")(d), _with_primary("data/final/")(d)))
+    reporter = _RecordingReporter()
+
+    import_product(client, _FakeDvcOps(), "demo_map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter,
+                   list_tracked=_lists("data/final", "data/extra.csv"), **flags)
+
+    assert not any("not downloaded" in m or "anything else" in m for m in reporter.infos)
+
+
+def test_a_plain_import_at_a_rev_says_what_it_left(tmp_path: Path) -> None:
+    """`--rev` with no `--path` reads the rev's primary into `path`; it is still a plain import.
+    Mutation: test `path` in place of what the user asked -> no lines, red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: (_with_outputs("outputs/at_rev.parquet", "data/extra.csv")(d),
+                                        _with_primary("outputs/at_rev.parquet")(d)))
+    repo_url = "https://github.com/example-org/demo_map"
+    fetcher = StaticFetcher({(repo_url, "abc123"): _producer_bytes(primary="outputs/at_rev.parquet")})
+    reporter = _RecordingReporter()
+
+    import_product(
+        client, _FakeDvcOps(), "demo_map", rev="abc123", cwd=tmp_path, dest_root=tmp_path, reporter=reporter,
+        producer_view_factory=lambda r, p: ProducerView.at(r, p, fetcher=fetcher, cache_dir=tmp_path / "cache"),
+    )
+
+    assert "not downloaded: 1 other declared output (data/extra.csv)" in reporter.infos
+
+
 class _RecordingReporter:
     """Only the three surfaces `import_product` reaches; `status` must be a
     context manager because the import loop runs inside it."""

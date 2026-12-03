@@ -1202,6 +1202,137 @@ def test_clone_of_a_product_with_no_primary_holds_its_code_only(
     assert "has no primary, so the clone holds its code only (--all pulls everything)" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("primary, left", [
+    ("outputs/main.parquet", "2 outputs (data/mid, data/raw)"),
+    (None, "3 outputs (data/mid, data/raw, outputs/main.parquet)"),
+], ids=["primary", "no-primary"])
+def test_a_plain_clone_says_what_it_left_and_how_to_pull_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], primary: str | None, left: str,
+) -> None:
+    """Every out the clone tracks and didn't pull, from its own pointers, then the pull that gets them.
+    Mutations: drop the lines, or count the pulled primary as left -> red."""
+    from mintd._console import Reporter
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: d["data_products"].update(primary=primary))
+    git = _NoopCloneGitOps()
+    git.tracks = ("outputs/main.parquet", "data/raw", "data/mid")
+
+    clone_and_pull_product(
+        client, _FakeDvcOps(), git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    err = capsys.readouterr().err
+    assert f"not downloaded: {left}\n" in err
+    assert "to pull: mintd data pull [PATH…] inside data_demo-map/\n" in err
+
+
+@pytest.mark.parametrize("flags", [{"all_outputs": True}, {"paths": ["outputs/main.parquet"]}], ids=["all", "path"])
+def test_a_clone_given_all_or_path_says_nothing_about_what_it_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flags: dict[str, Any],
+) -> None:
+    """`--all` leaves nothing, and `--path` is the user's own choice. Mutation: say it on every clone -> red."""
+    from mintd._console import Reporter
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    git = _NoopCloneGitOps()
+    git.tracks = ("outputs/main.parquet", "data/raw")
+
+    clone_and_pull_product(
+        client, _FakeDvcOps(), git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True), **flags,
+    )
+
+    assert "not downloaded" not in capsys.readouterr().err
+
+
+def test_a_clone_that_cant_list_what_it_left_says_so_and_stands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No primary, so nothing else reads the clone's pointers, and one is cut short. The clone
+    still lands and exits clean, with a warning in place of the list.
+    Mutation: let the listing raise -> the clone fails, red."""
+    from mintd._console import Reporter
+
+    class _CutCloneGitOps(_NoopCloneGitOps):
+        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+            super().clone(url, dest, shallow=shallow, branch=branch)
+            (Path(dest) / "data").mkdir()
+            (Path(dest) / "data" / "raw.dvc").write_text("outs:\n- path: raw\n  hash: md5\n  files:\n")
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: d["data_products"].update(primary=None))
+
+    result = clone_and_pull_product(
+        client, _FakeDvcOps(), _CutCloneGitOps(), _fast(), name="demo-map",
+        reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    assert result.pull_error_count == 0
+    assert "warning: can't say what the clone left on S3: " in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating a symlink needs a privilege Windows runners lack")
+def test_a_pulled_out_dvc_linked_into_its_cache_is_not_listed_as_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With `cache.type = symlink`, the pulled primary is a link into `.dvc/cache`. The list names outs
+    by their pointers' paths, so the cache file is not an out left on S3.
+    Mutation: read each out's path through links -> the cache path is listed, red."""
+    from mintd._console import Reporter
+
+    class _LinkingDvcOps(_FakeDvcOps):
+        def pull(self, **kw: Any) -> None:
+            super().pull(**kw)
+            for t in kw["targets"] or []:
+                cached = kw["cwd"] / ".dvc" / "cache" / "files" / "md5" / "bb" / ("b" * 30)
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                cached.write_text("x")
+                (kw["cwd"] / t).unlink()
+                (kw["cwd"] / t).symlink_to(cached)
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    git = _NoopCloneGitOps()
+    git.tracks = ("outputs/main.parquet", "data/raw")
+
+    clone_and_pull_product(
+        client, _LinkingDvcOps(), git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    assert "not downloaded: 1 output (data/raw)\n" in capsys.readouterr().err
+
+
+def test_a_cache_false_out_is_not_listed_as_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A `cache: false` stage out is kept in git, so the clone already holds it and `data pull` skips it.
+    Mutation: list every out, cached or not -> data/kept is listed, red."""
+    from mintd._console import Reporter
+    from tests._dvc_fixtures import write_pipeline
+
+    class _PipelineCloneGitOps(_NoopCloneGitOps):
+        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+            super().clone(url, dest, shallow=shallow, branch=branch)
+            write_pipeline(Path(dest), "data/kept", cache=False)
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    git = _PipelineCloneGitOps()
+    git.tracks = ("outputs/main.parquet", "data/raw")
+
+    clone_and_pull_product(
+        client, _FakeDvcOps(), git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    assert "not downloaded: 1 output (data/raw)\n" in capsys.readouterr().err
+
+
 def test_clone_default_pulls_only_a_primary_inside_a_folder_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

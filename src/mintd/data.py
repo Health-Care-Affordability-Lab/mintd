@@ -26,7 +26,8 @@ from ._cache_ops import dvc_tracked_paths
 from ._paths import inside, physical
 from ._dvc_ops import DvcImportStorageMissing, DvcOpError, DvcOps
 from ._dvc_state import (
-    abbreviate, default_remote_name, delivery, normalize_target, outs_matching, path_covers, require_default_remote,
+    _all_dvc_outs, abbreviate, default_remote_name, delivery, normalize_target, outs_matching, path_covers,
+    require_default_remote, workspace_path_for,
 )
 from ._fast_sync_ops import FastSyncOps
 from ._registry_git_ops import GitHubAccessMissing, GitOpError, RegistryGitOps
@@ -224,6 +225,7 @@ def import_product(
     entry = client.fetch(name)
     dumped = entry.model_dump()
     repo_url = _require_repo_url(dumped, name=name)
+    asked = path  # `--rev` with no `--path` sets `path` to the rev's primary below
 
     if all_outputs:
         # Everything DVC tracks at the pin, raw and intermediate included, as
@@ -457,6 +459,7 @@ def import_product(
                         + (f"import the rest by name:\n{shlex.join(argv)}\n" if rest else "the other outputs are imported\n")
                         + "or retry with --dvc-arg=-v for verbose DVC output")
         raise
+    _say_what_import_left(reporter, dumped, name=name, asked=asked, all_outputs=all_outputs, got=paths)
     return produced
 
 
@@ -838,6 +841,48 @@ def _primary_target(dest: Path, fallback: dict[str, Any], *, name: str, reporter
     return [primary]
 
 
+def _left_out(paths: list[str], got: list[str]) -> list[str]:
+    """Each of ``paths`` nothing of which is in ``got``: neither at, above nor beneath one of them."""
+    return sorted({p for p in paths if not any(path_covers(g, p) or path_covers(p, g) for g in got)})
+
+
+def _say_what_clone_left(reporter: "Reporter | None", dest: Path, dvc_ops: DvcOps, *,
+                         paths: list[str] | None, all_outputs: bool, pulled: list[str] | None) -> None:
+    """After a plain clone (no --all, no --path): every out it didn't pull, as `data pull` lists them
+    (stale lock entries and `cache: false` outs left out), by the path its pointer records, and how to
+    pull them. Complete and offline: the clone holds every pointer. A pointer that can't be read is
+    said, not raised: the clone stands."""
+    if reporter is None or paths or all_outputs:
+        return
+    try:
+        outs = _all_dvc_outs(dest, default_remote_name(dest) or "", declared=_dvc_stage_names(dest, dvc_ops))
+    except MintdError as exc:
+        reporter.warn(f"can't say what the clone left on S3: {exc}")
+        return
+    # Lexical: a pulled out dvc linked into its cache is still the path its pointer names.
+    tracked = [w for o in outs if o.use_cache and (w := inside(dest, workspace_path_for(dest, o), read="lexical"))]
+    left = _left_out(tracked, pulled or [])
+    if left:
+        reporter.info(f"not downloaded: {len(left)} output{'s' if len(left) > 1 else ''} ({abbreviate(left, 3)})")
+        reporter.info(f"to pull: mintd data pull [PATH…] inside {dest.name}/")
+
+
+def _say_what_import_left(reporter: "Reporter | None", entry: dict[str, Any], *, name: str,
+                          asked: str | list[str] | None, all_outputs: bool, got: list[str]) -> None:
+    """After a plain import (no --path, no --all): the catalog's other declared outputs, and how to get them
+    and anything else the producer tracks. The catalog only: everything would take a checkout of the
+    producer, which a plain import doesn't make."""
+    if reporter is None or asked is not None or all_outputs:
+        return
+    others = _left_out([p.rstrip("/") for p in _tracked_output_targets(entry)], [g.rstrip("/") for g in got])
+    if others:
+        reporter.info(f"not downloaded: {len(others)} other declared output{'s' if len(others) > 1 else ''} "
+                      f"({abbreviate(others, 3)})")
+        reporter.info(f"to get one: mintd import {name} --path PATH")
+    reporter.info(f"anything else the producer tracks: mintd import {name} --all")
+    reporter.info(f"or with its code: mintd clone {name} --all")
+
+
 def clone_and_pull_product(
     client: CatalogClient,
     dvc_ops: DvcOps,
@@ -1009,6 +1054,8 @@ def clone_and_pull_product(
                     f"{resolved_dest.name}/ to land the whole directory out instead"
                 ),
             )
+
+    _say_what_clone_left(reporter, resolved_dest, dvc_ops, paths=paths, all_outputs=all_outputs, pulled=targets)
 
     # Best-effort provenance for the completion line (slice 38b). Neither
     # the resolved rev nor the bucket blocks the clone — both degrade to
