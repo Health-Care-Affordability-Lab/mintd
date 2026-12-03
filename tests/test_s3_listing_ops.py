@@ -91,6 +91,31 @@ def test_a_missing_bucket_is_bucket_not_found(s3):
         )
 
 
+_ENDPOINT = "http://127.0.0.1:9"
+
+
+def _listing_that_raises(error: Exception):
+    """``list_product_objects`` through a real boto3 client whose request
+    raises ``error`` from botocore's before-send hook, where botocore's own
+    network errors come from a real socket."""
+    from botocore.config import Config
+
+    def factory(cfg, prof):
+        client = boto3.client("s3", endpoint_url=_ENDPOINT, region_name="us-east-1", aws_access_key_id="test",
+                              aws_secret_access_key="test", config=Config(retries={"total_max_attempts": 1}))
+
+        def fail(**_):
+            raise error
+
+        client.meta.events.register("before-send.s3.ListObjectsV2", fail)
+        return client
+
+    return list_product_objects(
+        bucket="test-bucket", prefix="prefix/", endpoint=_ENDPOINT, sub_path=None, recursive=True,
+        include_versions=False, aws_profile_name=None, s3_client_factory=factory,
+    )
+
+
 @pytest.mark.parametrize("failure", [
     "EndpointConnectionError", "ConnectTimeoutError", "ReadTimeoutError",
     "SSLError", "ConnectionClosedError", "ProxyConnectionError",
@@ -99,31 +124,25 @@ def test_an_endpoint_that_does_not_answer_is_one_error_naming_it(failure):
     """Each way botocore says the endpoint didn't answer: a refused
     connection, a connect timeout (a laptop off the VPN), a read timeout, a
     TLS failure, a closed connection, a proxy that is down. All but the first
-    ended `data ls` in a traceback. A real boto3 client raises each from
-    botocore's before-send hook, as it raises them from a real socket.
+    ended `data ls` in a traceback.
     Mutations: catch botocore's ConnectionError or HTTPClientError alone ->
     the other's rows red."""
-    import boto3
     from botocore import exceptions
-    from botocore.config import Config
     from mintd._s3_listing_ops import EndpointUnreachable
 
-    endpoint = "http://127.0.0.1:9"
-
-    def no_answer(cfg, prof):
-        client = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", aws_access_key_id="test",
-                              aws_secret_access_key="test", config=Config(retries={"total_max_attempts": 1}))
-
-        def fail(**_):
-            raise getattr(exceptions, failure)(endpoint_url=endpoint, proxy_url="http://127.0.0.1:8", error="x")
-
-        client.meta.events.register("before-send.s3.ListObjectsV2", fail)
-        return client
-
+    error = getattr(exceptions, failure)(endpoint_url=_ENDPOINT, proxy_url="http://127.0.0.1:8", error="x")
     with pytest.raises(EndpointUnreachable) as raised:
-        list_product_objects(
-            bucket="test-bucket", prefix="prefix/", endpoint=endpoint, sub_path=None, recursive=True,
-            include_versions=False, aws_profile_name=None, s3_client_factory=no_answer,
-        )
+        _listing_that_raises(error)
     assert str(raised.value) == (
-        f"the S3 endpoint {endpoint} did not answer when listing bucket 'test-bucket' ({failure})")
+        f"the S3 endpoint {_ENDPOINT} did not answer when listing bucket 'test-bucket' ({failure})")
+
+
+def test_a_botocore_error_that_is_no_network_failure_leaves_the_listing_as_itself():
+    """botocore's other errors share the network ones' base, BotoCoreError,
+    and say nothing about the endpoint: here no credentials. It leaves the
+    listing as itself, never as an endpoint that did not answer. Mutation:
+    catch BotoCoreError in place of the two network bases -> red."""
+    from botocore.exceptions import NoCredentialsError
+
+    with pytest.raises(NoCredentialsError):
+        _listing_that_raises(NoCredentialsError())
