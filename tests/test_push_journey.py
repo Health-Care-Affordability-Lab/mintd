@@ -124,6 +124,37 @@ def test_push_pins_verifies_commits_and_an_import_lands_everything(producer, s3_
     _imports_everything(tmp_path, real_dvc, "consumer")
 
 
+@pytest.mark.parametrize("level", ["local", "repo", "global", "system"])
+def test_a_cache_set_at_any_dvc_config_level_is_where_push_and_pull_read_and_write(
+    producer, s3_server, real_dvc, tmp_path, capsys, monkeypatch, level,
+):
+    """`dvc cache dir`, at any of dvc's four config levels, moves the cache: push proves the
+    files from it and commits, and a clone's pull downloads into it, so dvc's checkout finds
+    every file. Before, push read `.dvc/cache` unless the repo's own config moved it, and pull
+    always downloaded into `.dvc/cache`, where checkout found nothing.
+    Mutations: skip the global or system config in `dvc_cache_dir` -> those cases red;
+    fast-sync's download back into `.dvc/cache` -> every pull red."""
+    flag = {"local": ["--local"], "repo": [], "global": ["--global"], "system": ["--system"]}[level]
+    shared = tmp_path / "shared-cache"
+    real_dvc(["config", *flag, "cache.dir", str(shared)], cwd=producer, check=True)
+    if level == "repo":  # as one commits `dvc cache dir`: push commits nothing over an uncommitted config
+        _git(["commit", "-q", "-am", "the cache dir"], cwd=producer)
+    shutil.move(producer / ".dvc" / "cache", shared)  # the objects, where dvc now keeps them
+    assert cli.main(["data", "push"]) == 0, _out(capsys)
+    assert "✓ 3 file(s) verified on s3://journey-bucket/lab/a" in _out(capsys)
+
+    consumer = tmp_path / "consumer"
+    _git(["clone", "-q", str(tmp_path / "origin.git"), str(consumer)])
+    mine = tmp_path / "consumer-cache"
+    real_dvc(["config", *flag, "cache.dir", str(mine)], cwd=consumer, check=True)
+    monkeypatch.chdir(consumer)
+    assert cli.main(["data", "pull"]) == 0, _out(capsys)
+    assert (consumer / "data" / "raw" / "x.csv").read_text() == "x\n"
+    assert (consumer / "data" / "raw" / "y.csv").read_text() == "y\n"
+    assert (consumer / "data" / "final" / "a.csv").read_text() == "a\n"
+    assert any(p.is_file() for p in mine.rglob("*")) and not (consumer / ".dvc" / "cache").exists()
+
+
 def _drop_ids(proj: Path) -> None:
     """What `dvc commit -f clean` did to cms-pdc's dvc.lock: same md5s, no
     cloud blocks. (dvc 3.67.1's `dvc commit -f` keeps them on these simple

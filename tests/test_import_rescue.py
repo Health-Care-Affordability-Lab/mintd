@@ -253,19 +253,24 @@ def test_single_part_object_etag_equals_md5(producer_bucket):
 # Step 2 — end-to-end researcher journey.
 # --------------------------------------------------------------------------
 
-def test_rescue_end_to_end_materializes_import(producer_bucket, tmp_path):
+@pytest.mark.parametrize("cache_at", ["the-default", "a-configured-dir"])
+def test_rescue_end_to_end_materializes_import(producer_bucket, tmp_path, cache_at):
+    """The rescue seeds the cache dvc checks out from, `cache.dir` when one is set.
+    Mutation: seed `.dvc/cache` whatever the config says -> a-configured-dir, red."""
     s3, bucket = producer_bucket
     objs = _seed_objects(s3, bucket)
     producer = tmp_path / "producer"
     sha = _git_repo(producer, {".dvc/config": PRODUCER_CONFIG})
     consumer = tmp_path / "consumer"
     entries = _entries(objs)
-    cache = consumer / ".dvc" / "cache"
+    cache = consumer / ".dvc" / "cache" if cache_at == "the-default" else tmp_path / "elsewhere"
     # Field state: a failed dvc pull left the .dir manifest cached (source c),
     # but none of the blobs.
     dir_md5 = ensure_dir_manifest(cache, entries)
     total = len(objs["big"][0]) + len(objs["small"][0])
     _consumer(consumer, str(producer), sha, dir_md5, total)
+    if cache_at == "a-configured-dir":
+        (consumer / ".dvc" / "config.local").write_text(f"[cache]\n    dir = {cache.as_posix()}\n")
 
     fake = _FakeDvcOps()
     fake.workspace = consumer

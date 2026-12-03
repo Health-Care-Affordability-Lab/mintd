@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol
 from mintd._atomic import _try_fsync_file, _try_fsync_parent_dir
 from mintd._dvc_invoke import dvc_cmd, dvc_env
 from mintd._dvc_state import (
-    _DEFAULT_DVC_CACHE_REL,
     DvcFileEntry,
     DvcOut,
     PointerCutShort,
@@ -28,6 +27,7 @@ from mintd._dvc_state import (
     cache_path_for,
     classify_targets,
     dir_manifest_md5,
+    dvc_cache_dir,
     get_remote_config,
     is_cached,
     is_dir_fully_cached,
@@ -275,7 +275,7 @@ def cached_targets(
     subprocess. Order is preserved; unparseable / missing / hash-missing
     targets are simply not cached.
     """
-    cache_dir = project_path / _DEFAULT_DVC_CACHE_REL
+    cache_dir = dvc_cache_dir(project_path)
     pipeline_by_target = {o.target: o for o in pipeline_outs or []}
     cached: list[str] = []
     for target in candidates:
@@ -950,7 +950,7 @@ class SubprocessFastSyncOps:
             drifted_set = set(drifted_targets)
             all_outs = [o for o in all_outs if o.target not in drifted_set]
 
-        cache_dir = project_path / _DEFAULT_DVC_CACHE_REL
+        cache_dir = dvc_cache_dir(project_path)
         synced = 0
         files_dir_failures: list[str] = []
         incomplete_targets: list[str] = []

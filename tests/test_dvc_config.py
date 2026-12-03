@@ -90,6 +90,37 @@ def test_the_cache_dir_is_the_one_dvc_uses(real_dvc, tmp_path: Path, monkeypatch
     assert dvc_cache_dir(root).resolve() == (tmp_path / cache).resolve()
 
 
+@pytest.mark.parametrize(("config", "globally", "system", "cache"), [
+    pytest.param("", "[cache]\n    dir = {home}/shared\n", None, "dvc-home/shared", id="in-the-global-config"),
+    pytest.param("", None, "[cache]\n    dir = {home}/site-wide\n", "dvc-home/site-wide", id="in-the-system-config"),
+    pytest.param("", "[cache]\n    dir = ../beside\n", None, "dvc-home/beside", id="relative-to-the-global-config"),
+    pytest.param("[cache]\n    dir = ../committed\n", "[cache]\n    dir = {home}/shared\n", None, "committed",
+                 id="the-repo-over-the-global"),
+    pytest.param("", "[cache]\n    dir = {home}/shared\n", "[cache]\n    dir = {home}/site-wide\n", "dvc-home/shared",
+                 id="the-global-over-the-system"),
+])
+def test_a_cache_dir_in_dvcs_global_or_system_config_is_the_one_dvc_uses(
+    real_dvc, tmp_path: Path, monkeypatch, config, globally, system, cache,
+) -> None:
+    """A cache set with `dvc cache dir --global`, or in dvc's system config, is where dvc reads
+    and writes, so it is mintd's cache too: the repo's two files first, then the global, then the
+    system one, each relative dir taken from its own file's folder. Mutations that must redden
+    this: skip the global or the system file; read the system file first; take a relative dir
+    from `.dvc/`."""
+    for key in ("DVC_GLOBAL_CONFIG_DIR", "DVC_SYSTEM_CONFIG_DIR"):  # dvc's folders, read in-process too
+        monkeypatch.setenv(key, real_dvc.env[key])
+    home = tmp_path / "dvc-home"
+    for key, text in (("DVC_GLOBAL_CONFIG_DIR", globally), ("DVC_SYSTEM_CONFIG_DIR", system)):
+        if text is not None:
+            folder = Path(real_dvc.env[key])
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "config").write_text(text.format(home=home.as_posix()))
+    root = _project(real_dvc, tmp_path, config)
+    dvc_dir = real_dvc(["cache", "dir"], cwd=root, check=True).stdout.strip()
+    assert Path(dvc_dir).resolve() == dvc_cache_dir(root).resolve()
+    assert dvc_cache_dir(root).resolve() == (tmp_path / cache).resolve()
+
+
 @pytest.mark.parametrize(("value", "dvc_raw", "version_aware", "refused"), [
     pytest.param('"true"', "true", True, False, id="quoted"),
     pytest.param("True", "True", True, False, id="capitalised"),

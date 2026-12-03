@@ -43,7 +43,6 @@ from .errors import MintdError
 
 
 logger = logging.getLogger(__name__)
-_DEFAULT_DVC_CACHE_REL = Path(".dvc/cache")
 
 
 @dataclass(frozen=True)
@@ -1064,7 +1063,12 @@ def read_dvc_config(root: Path, level: Literal["repo", "local"]) -> dict[str, An
     """``.dvc/config`` (``"repo"``) or ``.dvc/config.local`` (``"local"``), read by
     :func:`read_dvc_config_text`. A missing file reads as empty; one that can't be read is
     a ``MintdError``."""
-    path = root / ".dvc" / ("config.local" if level == "local" else "config")
+    return _read_dvc_config_file(root / ".dvc" / ("config.local" if level == "local" else "config"))
+
+
+def _read_dvc_config_file(path: Path) -> dict[str, Any]:
+    """One DVC config file, read by :func:`read_dvc_config_text`. A missing file reads as
+    empty; one that can't be read is a ``MintdError``."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -1632,14 +1636,30 @@ def delivery(
 
 
 def dvc_cache_dir(root: Path) -> Path:
-    """The project's DVC cache, as dvc resolves it: ``[cache] dir`` from ``.dvc/config.local``,
-    then ``.dvc/config``, with ``~`` expanded and relative to ``.dvc/`` (so an empty ``dir =``
-    is ``.dvc/`` itself, where dvc then writes), else ``.dvc/cache``."""
+    """The project's DVC cache, as dvc resolves it: ``[cache] dir`` from the first of dvc's
+    config files that sets it, ``.dvc/config.local``, ``.dvc/config``, then the global and the
+    system one, with ``~`` expanded and a relative path taken from that file's folder (so an
+    empty ``dir =`` in the repo's is ``.dvc/`` itself, where dvc then writes), else ``.dvc/cache``.
+    The global and system folders are dvc's own (``dvc.dirs``: its environment overrides, then
+    the platform's), imported only when neither repo file sets the cache: mintd's one in-process
+    dvc import, which also sets up dvc's own loggers."""
     for level in ("local", "repo"):
         cache = read_dvc_config(root, level).get("cache", {})
         if "dir" in cache:
-            return Path(os.path.normpath(root / ".dvc" / os.path.expanduser(str(cache["dir"]))))
+            return _resolved(root / ".dvc", cache["dir"])
+    # dvc ships no type information, and the type-ignore count may only shrink, so it is imported untyped.
+    dirs = importlib.import_module("dvc.dirs")
+    for folder in (dirs.global_config_dir(), dirs.system_config_dir()):
+        path = Path(folder) / "config"
+        cache = _read_dvc_config_file(path).get("cache", {})
+        if "dir" in cache:
+            return _resolved(path.parent, cache["dir"])
     return root / ".dvc" / "cache"
+
+
+def _resolved(folder: Path, cache_dir: object) -> Path:
+    """A config file's ``cache.dir``, as dvc reads it: ``~`` expanded, relative to ``folder``."""
+    return Path(os.path.normpath(folder / os.path.expanduser(str(cache_dir))))
 
 
 @dataclasses.dataclass(frozen=True)

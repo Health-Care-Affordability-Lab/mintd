@@ -403,6 +403,7 @@ class _FakeDvcOps:
         from mintd._dvc_state import (
             EMPTY_DIR_MD5,
             cache_path_for,
+            dvc_cache_dir,
             outs_for_target,
             outs_materialized,
             parse_dvc_lock_outs,
@@ -438,7 +439,7 @@ class _FakeDvcOps:
                     # materialize the REAL entries by copying each cached blob
                     # to dest/relpath — byte-correct, like real dvc over a
                     # populated cache. Otherwise stand in one file.
-                    cache_dir = root / ".dvc" / "cache"
+                    cache_dir = dvc_cache_dir(root)  # `cache.dir` when one is set, as dvc reads it
                     manifest = read_cached_dir_manifest(cache_dir, out.md5)
                     if manifest:
                         for fe in manifest:
