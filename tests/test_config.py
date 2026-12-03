@@ -56,6 +56,30 @@ def test_resolved_cache_dir_defaults_when_none() -> None:
     assert cfg.resolved_cache_dir() == Path.home() / ".cache" / "mintd"
 
 
+def test_a_tilde_in_cache_dir_is_the_home_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Taken as typed, `cache_dir: ~/mc` put the registry clone in ./~/mc under whatever folder mintd ran in.
+    expanduser reads $HOME (posix) / $USERPROFILE (windows), so redirect both. Mutation: drop the expansion -> red."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("cache_dir: ~/mc\n", encoding="utf-8")
+    assert Config.load(cfg).resolved_cache_dir() == tmp_path / "home" / "mc"
+
+
+@pytest.mark.parametrize("typed, want", [("mc", ("cfg", "mc")), ("../shared", ("shared",))], ids=["below", "beside"])
+def test_a_relative_cache_dir_is_read_from_the_config_files_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: str, want: tuple[str, ...],
+) -> None:
+    """Not from the folder mintd runs in, which changes from one run to the next. Mutations: keep it as typed, or
+    read it from the working folder -> red."""
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    cfg = tmp_path / "cfg" / "config.yaml"
+    cfg.write_text(f"cache_dir: {typed}\n", encoding="utf-8")
+    assert Config.load(cfg).resolved_cache_dir() == tmp_path.joinpath(*want)
+
+
 def test_env_var_overrides_default_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
