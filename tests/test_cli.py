@@ -5629,6 +5629,19 @@ def test_clone_all_with_path_is_a_usage_error(patched_clients, group: list[str])
 
 
 @pytest.mark.parametrize("group", [[], ["data"]], ids=["mintd", "mintd-data"])
+def test_import_all_with_path_is_a_usage_error(
+    patched_clients, group: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--all` brings everything, so a `--path` beside it would be ignored;
+    import refuses the pair before anything runs, as clone does. Mutation:
+    take `--all` or `--path` out of import's mutually exclusive group -> red."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main([*group, "import", "demo-map", "--all", "--path", "data/final/"])
+    assert exc.value.code == 64
+    assert "argument --path: not allowed with argument --all" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("group", [[], ["data"]], ids=["mintd", "mintd-data"])
 def test_clone_primary_is_gone(patched_clients, group: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     """`--primary` was removed, since the default brings the primary. Mutation: put the flag back, even
     hidden -> red."""

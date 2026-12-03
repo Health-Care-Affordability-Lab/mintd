@@ -42,6 +42,7 @@ install `uv` 0.13.9 if it is missing, then mintd on its own Python, with
 again to update (`uv tool upgrade mintd` doesn't apply). For one particular
 release, put `releases/download/vX.Y.Z/` in place of `releases/latest/download/`.
 `mintd --version` shows it worked, and says when a newer release is out.
+The install also adds `mx`, short for `mintd`: `mx data pull` is `mintd data pull`.
 [`RELEASING.md`](RELEASING.md) says what the install line checks.
 
 ## First-time setup
@@ -178,7 +179,7 @@ mintd import my-cleaned-survey --bump    # move the pin when you're ready
 
 ```
 mintd init     {data|code|project|enclave} NAME   Scaffold a new project
-mintd import   NAME [--path P…] [--all] [--rev R] Bring a product's primary output into this project, pinned
+mintd import   NAME [--all | --path P…] [--rev R] Bring a product's primary output into this project, pinned
 mintd clone    NAME [--all | --path P…] [--rev R] Get a product's whole project in its own folder
 mintd check    [path] [--upgrades] [--remote [--all] | --staged]
                                                   Validate metadata, output delivery + (optionally) pins;

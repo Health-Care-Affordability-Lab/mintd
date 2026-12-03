@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,12 @@ import yaml
 REPO = Path(__file__).resolve().parent.parent
 SH = (REPO / "install.sh").read_text(encoding="utf-8")
 PS1 = (REPO / "install.ps1").read_text(encoding="utf-8")
+
+
+def test_mx_is_a_second_name_for_mintd() -> None:
+    """`uv tool install` puts every [project.scripts] entry on PATH, so each install line gives both names."""
+    scripts = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
+    assert scripts == {"mintd": "mintd.cli:main", "mx": "mintd.cli:main"}
 
 
 def test_both_scripts_install_the_same_pinned_uv() -> None:
