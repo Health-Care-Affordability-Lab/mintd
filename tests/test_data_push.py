@@ -795,15 +795,18 @@ def test_push_refuses_a_folder_rewritten_to_an_empty_list(
     assert _head(proj) == before
 
 
+PUT_BACK = "put back as before the push: {}; the rerun re-attaches what reached S3"
+
+
 @pytest.mark.parametrize("json_mode", [False, True], ids=["text", "json"])
 def test_an_unverified_push_puts_back_every_pointer_it_rewrote(
     push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str], json_mode: bool,
 ) -> None:
-    """A push the check refuses leaves no record it couldn't verify where
-    `git commit -a` would take it: every pointer file the push rewrote is back
-    byte for byte as it was, and the error says so. With --json, `put_back`
-    names them and `uncommitted_pointers` is read after.
+    """A push the check refuses leaves nothing it wrote where `git commit -a`
+    would take it: every pointer file it rewrote is back byte for byte as it
+    was, and the error says so. With --json, `put_back`, `left_as_is` and
+    `not_put_back` name the files, and `uncommitted_pointers` is read after.
 
     Mutation: skip `put_back_unverified` -> the emptied pointer and the
     re-pinned dvc.lock stay, red.
@@ -820,22 +823,54 @@ def test_an_unverified_push_puts_back_every_pointer_it_rewrote(
     assert {p: (proj / p).read_bytes() for p in before} == before
     if json_mode:
         payload = json.loads(captured.out)
-        assert (payload["put_back"], payload["uncommitted_pointers"]) == (["data/final.dvc", "dvc.lock"], [])
+        assert [payload[k] for k in ("put_back", "left_as_is", "not_put_back", "uncommitted_pointers")] == [
+            ["data/final.dvc", "dvc.lock"], [], [], []]
     else:
-        assert ("hint: put back as before the push, so records it couldn't verify can't be committed by mistake: "
-                "data/final.dvc, dvc.lock") in captured.err
+        assert "hint: " + PUT_BACK.format("data/final.dvc, dvc.lock") in captured.err
         assert "the push isn't verified" in captured.err and "✓" not in captured.err
 
 
-def test_an_unverified_push_leaves_a_pointer_edited_after_it_as_is(
+def test_an_unverified_push_keeps_a_change_made_before_it(
     push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A pointer file edited after the uploads holds someone's edit, not the
-    push's records, so the put-back leaves it as it is and says so.
+    """Stage b re-run and not pushed fails the push of data/final, whose own
+    records verified. The put-back is the push's writes only: data/final.dvc
+    goes back, and dvc.lock, which the push didn't rewrite, keeps the change
+    made before the push, so the line names only what was put back.
 
-    Mutation: put back every file the push rewrote, edited since or not ->
-    the edit is gone, red.
+    Mutation: count every pointer file as put back, rewritten or not ->
+    the line names dvc.lock, red.
+    """
+    proj = _producer(tmp_path)
+    _two_stage_pipeline(proj)
+    _commit_all(proj, "pipeline")
+    lock = yaml.safe_load((proj / "dvc.lock").read_text())
+    lock["stages"]["b"]["outs"][0]["md5"] = "c" * 32  # `dvc repro b`, not pushed
+    (proj / "dvc.lock").write_text(yaml.safe_dump(lock, sort_keys=False))
+    before = {p: (proj / p).read_bytes() for p in ("data/final.dvc", "dvc.lock")}
+    monkeypatch.chdir(proj)
+    _rewrites_like_dvc(push_clients, monkeypatch)
+
+    assert cli.main(["data", "push", "data/final"]) == 1
+    err = _err(capsys)
+    assert "not in this push: data/b.csv" in err
+    assert {p: (proj / p).read_bytes() for p in before} == before
+    assert "hint: " + PUT_BACK.format("data/final.dvc") + " hint: nothing was committed" in err
+
+
+@pytest.mark.parametrize("json_mode", [False, True], ids=["text", "json"])
+@pytest.mark.parametrize("how", ["edited-after-the-uploads", "deleted-during-the-upload"])
+def test_an_unverified_push_leaves_a_pointer_someone_else_changed_as_is(
+    push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], how: str, json_mode: bool,
+) -> None:
+    """A pointer file edited after the uploads holds someone's edit, not the
+    push's records, and one deleted is gone by someone's hand (dvc never
+    deletes one), so the put-back leaves either as it is and names it.
+
+    Mutations: put back every file the push rewrote, changed since or not ->
+    the edit is gone, red; put back a file that is gone -> it is recreated, red.
     """
     proj = _producer(tmp_path)
     _two_stage_pipeline(proj)
@@ -843,45 +878,120 @@ def test_an_unverified_push_leaves_a_pointer_edited_after_it_as_is(
     pointer = (proj / "data" / "final.dvc").read_bytes()
     monkeypatch.chdir(proj)
     _rewrites_like_dvc(push_clients, monkeypatch, files={})
-    judge = cli.judge_push
+    if how == "edited-after-the-uploads":
+        judge = cli.judge_push
 
-    def judge_after_an_edit(*args, **kwargs):
-        with open(proj / "dvc.lock", "a") as f:
-            f.write("# edited after the push\n")
-        return judge(*args, **kwargs)
+        def judge_after_an_edit(*args, **kwargs):
+            with open(proj / "dvc.lock", "a") as f:
+                f.write("# edited after the push\n")
+            return judge(*args, **kwargs)
 
-    monkeypatch.setattr(cli, "judge_push", judge_after_an_edit)
-    assert cli.main(["data", "push"]) == 1
-    err = _err(capsys)
+        monkeypatch.setattr(cli, "judge_push", judge_after_an_edit)
+    else:
+        push = push_clients.push
+
+        def push_then_delete(**kw):
+            result = push(**kw)
+            (proj / "dvc.lock").unlink()
+            return result
+
+        monkeypatch.setattr(push_clients, "push", push_then_delete)
+
+    assert cli.main([*(["--json"] if json_mode else []), "data", "push"]) == 1
+    captured = capsys.readouterr()
     assert (proj / "data" / "final.dvc").read_bytes() == pointer
-    assert (proj / "dvc.lock").read_text().endswith("# edited after the push\n")
-    assert "can't be committed by mistake: data/final.dvc hint: left as is, since it changed after the push: dvc.lock" in err
+    if how == "edited-after-the-uploads":
+        assert (proj / "dvc.lock").read_text().endswith("# edited after the push\n")
+    else:
+        assert not (proj / "dvc.lock").exists()
+    if json_mode:
+        payload = json.loads(captured.out)
+        assert (payload["put_back"], payload["left_as_is"]) == (["data/final.dvc"], ["dvc.lock"])
+    else:
+        assert ("hint: " + PUT_BACK.format("data/final.dvc") + " hint: left as is, since someone else changed or "
+                "deleted it during the push: dvc.lock") in " ".join(captured.err.split())
 
 
-def test_a_push_s3_won_t_let_mintd_check_puts_back_every_pointer_it_rewrote(
+@pytest.mark.parametrize("raised, code", [
+    (S3AccessDenied("AccessDenied"), 1), (KeyboardInterrupt(), 130), (RuntimeError("boom"), None),
+], ids=["s3-refuses-the-check", "ctrl-c", "any-other-error"])
+def test_a_check_that_doesn_t_finish_puts_back_every_pointer_it_rewrote(
     push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], raised: BaseException, code: int | None,
 ) -> None:
-    """S3 refusing the check's HEADs leaves the push as unverified as a failed
-    check, so its pointers go back too, and the credentials hint stays.
+    """The check HEADs every pin, so it is the slow step and the one Ctrl-C
+    stops. Ended any way short of a verdict, the push is unverified, so its
+    pointers go back as after a failed check, and it says so; S3 refusing keeps
+    the credentials hint, Ctrl-C exits 130, and another error goes on up.
 
-    Mutation: skip `put_back_unverified` there -> the re-pinned pointer stays, red.
+    Mutation: put back only on S3's refusal -> Ctrl-C and the other error
+    leave the re-pinned pointer, red.
     """
     proj = _producer(tmp_path)
     before = (proj / "data" / "final.dvc").read_bytes()
     monkeypatch.chdir(proj)
     _rewrites_like_dvc(push_clients, monkeypatch)
 
-    def denied(*_a, **_k):
-        raise S3AccessDenied("AccessDenied")
+    def stopped(*_a, **_k):
+        raise raised
 
-    monkeypatch.setattr(cli, "judge_push", denied)
-    assert cli.main(["data", "push"]) == 1
+    monkeypatch.setattr(cli, "judge_push", stopped)
+    if code is None:
+        with pytest.raises(RuntimeError):
+            cli.main(["data", "push"])
+    else:
+        assert cli.main(["data", "push"]) == code
     err = _err(capsys)
     assert (proj / "data" / "final.dvc").read_bytes() == before
-    assert "S3 refused to show the pinned versions" in err
-    assert "put back as before the push, so records it couldn't verify can't be committed by mistake: data/final.dvc" in err
-    assert "hint: check AWS credentials: mintd config validate" in err
+    assert PUT_BACK.format("data/final.dvc") in err
+    if isinstance(raised, S3AccessDenied):
+        assert "S3 refused to show the pinned versions" in err and "hint: check AWS credentials" in err
+
+
+@pytest.mark.parametrize("json_mode", [False, True], ids=["text", "json"])
+def test_a_put_back_that_can_t_write_still_gives_the_verdict(
+    push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], json_mode: bool,
+) -> None:
+    """A pointer that can't be written back still holds what the push wrote,
+    so the user must hear that the push isn't verified and which file that is,
+    not a traceback; the rest are put back, and the exit is 1 as before.
+
+    Mutation: let the write's OSError out -> a traceback and no verdict, red.
+    """
+    import mintd._atomic
+
+    proj = _producer(tmp_path)
+    _two_stage_pipeline(proj)
+    _commit_all(proj, "pipeline")
+    lock = (proj / "dvc.lock").read_bytes()
+    monkeypatch.chdir(proj)
+    _rewrites_like_dvc(push_clients, monkeypatch, files={})
+    write = mintd._atomic._atomic_write_text
+
+    def read_only_pointer(path, *args, **kwargs):
+        if Path(path).name == "final.dvc":
+            raise PermissionError(13, "Permission denied", str(path))
+        return write(path, *args, **kwargs)
+
+    judge = cli.judge_push
+
+    def judge_then_lock_the_pointer(*args, **kwargs):  # after the push's own writes
+        monkeypatch.setattr(mintd._atomic, "_atomic_write_text", read_only_pointer)
+        return judge(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "judge_push", judge_then_lock_the_pointer)
+    assert cli.main([*(["--json"] if json_mode else []), "data", "push"]) == 1
+    captured = capsys.readouterr()
+    assert (proj / "dvc.lock").read_bytes() == lock
+    if json_mode:
+        payload = json.loads(captured.out)
+        assert (payload["put_back"], payload["not_put_back"]) == (["dvc.lock"], ["data/final.dvc"])
+    else:
+        err = " ".join(captured.err.split())
+        assert "error: the push isn't verified on" in err
+        assert ("hint: couldn't be put back, so they still hold what the push wrote; rerun mintd data push before "
+                "committing: data/final.dvc") in err
 
 
 @pytest.mark.parametrize("pointer, cut, targets", [

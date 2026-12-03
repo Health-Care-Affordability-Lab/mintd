@@ -22,7 +22,7 @@ import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 
 from ._dvc_state import abbreviate, dvc_cache_dir
@@ -446,19 +446,38 @@ def uploading(prepared: Prepared | None) -> Iterator[None]:
         prepared.close()
 
 
-def put_back_unverified(prepared: Prepared) -> tuple[list[str], list[str]]:
-    """After a push ``judge`` couldn't verify: every pointer file the push
-    rewrote, back byte for byte as it was before ``prepare`` wrote anything,
-    as ``uploading`` does when the upload fails, so records that failed the
-    check aren't committed by mistake. The rerun re-attaches what reached S3.
-    A file whose bytes changed again after the uploads is a later edit, which
-    ``judge`` names, and stays as it is. Returns the files put back and the
-    files left."""
+class PutBack(NamedTuple):
+    """What ``put_back_unverified`` did with each pointer file the push rewrote."""
+
+    back: list[str]  #: as it was before the push again
+    left: list[str]  #: changed or deleted by someone else since the uploads, so left as it is
+    failed: list[str]  #: couldn't be written, so it still holds what the push wrote
+
+
+def put_back_unverified(prepared: Prepared) -> PutBack:
+    """After a push ``judge`` refused, or whose check didn't finish: every
+    pointer file the push rewrote, back byte for byte as it was before
+    ``prepare`` wrote anything, as ``uploading`` does when the upload fails,
+    so nothing the push wrote is committed by mistake. Records that verified
+    go back too; the rerun re-attaches what reached S3. A file whose bytes
+    changed again after the uploads, or that is gone (dvc never deletes one),
+    is someone else's doing and stays as it is. A file that can't be written
+    is named, never raised: the verdict must still print."""
     now = _bytes_of(prepared.root, list(prepared.pointer_bytes))
-    rewritten = [rel for rel, raw in prepared.pointer_bytes.items() if now.get(rel) != raw]
-    back = [rel for rel in rewritten if now.get(rel) == prepared.pushed_bytes.get(rel)]
-    _put_back(prepared.root, {rel: prepared.pointer_bytes[rel] for rel in back})
-    return back, [rel for rel in rewritten if rel not in back]
+    done = PutBack([], [], [])
+    for rel, raw in prepared.pointer_bytes.items():
+        if now.get(rel) == raw:
+            continue
+        if rel not in now or now[rel] != prepared.pushed_bytes.get(rel):
+            done.left.append(rel)
+            continue
+        try:
+            _put_back(prepared.root, {rel: raw})
+        except OSError:
+            done.failed.append(rel)
+        else:
+            done.back.append(rel)
+    return done
 
 
 def restore(prepared: Prepared) -> list[str]:

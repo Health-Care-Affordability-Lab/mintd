@@ -51,7 +51,7 @@ from ._fast_sync_ops import FastSyncOps
 from . import _s3
 from ._s3 import S3AccessDenied
 from .errors import MintdError, strip_userinfo, unreachable_repo_hint
-from ._push_verify import Gate, Prepared, judge as judge_push, put_back_unverified
+from ._push_verify import Gate, Prepared, PutBack, judge as judge_push, put_back_unverified
 from ._registry_git_ops import RegistryGitOps, SubprocessRegistryGitOps
 from .catalog import (
     CatalogAlreadyExists,
@@ -1199,28 +1199,54 @@ def _skipped_line(skipped: list[str]) -> str:
     return f"skipped {', '.join(skipped)}: DVC never pushes or pulls {it}, because .gitignore rules exclude {it}"
 
 
-def _put_back_lines(back: list[str], left: list[str]) -> list[str]:
+def _put_back_lines(done: PutBack) -> list[str]:
     """What a push that isn't verified did with the pointer files it rewrote (``put_back_unverified``)."""
-    return ([f"put back as before the push, so records it couldn't verify can't be committed by mistake: "
-             f"{abbreviate(back)}"] if back else []) + (
-        [f"left as is, since it changed after the push: {abbreviate(left)}"] if left else [])
+    return [line for files, line in (
+        (done.back, f"put back as before the push: {abbreviate(done.back)}; the rerun re-attaches what reached S3"),
+        (done.left, f"left as is, since someone else changed or deleted it during the push: {abbreviate(done.left)}"),
+        (done.failed, "couldn't be put back, so they still hold what the push wrote; rerun mintd data push before "
+                      f"committing: {abbreviate(done.failed)}"),
+    ) if files]
+
+
+def _judged(reporter: Reporter, prepared: Prepared, pointers: list[str] | None, uploaded_nothing: bool,
+            git_ops: RegistryGitOps, root: Path) -> Gate:
+    """``judge``'s verdict on this push. A check that doesn't finish (S3 refuses its HEADs, Ctrl-C, any
+    error) leaves the push unverified too, so the pointer files it rewrote go back first, and it says so."""
+    try:
+        head: dict[str, str | None] = {}
+        for p in pointers or []:
+            try:
+                head[p] = git_ops.head_text(root, p)
+            except GitOpError:
+                head[p] = None  # unreadable: judge every out it records
+        return judge_push(prepared, pointers, head=head, dvc_uploaded_nothing=uploaded_nothing)
+    except BaseException as e:
+        lines = _put_back_lines(put_back_unverified(prepared))
+        if isinstance(e, S3AccessDenied):
+            raise MintdError(f"S3 refused to show the pinned versions: {e}",
+                             hint="\n".join([*lines, "check AWS credentials: mintd config validate"])) from e
+        for line in lines:
+            reporter.warn(line)
+        raise
 
 
 def _unverified(reporter: Reporter, gate: Gate, prepared: Prepared, remote: str, git_ops: RegistryGitOps,
                 root: Path, skipped: list[str]) -> int:
     """The push isn't verified: put back the pointer files it rewrote, say so, exit 1."""
-    back, left = put_back_unverified(prepared)
+    done = put_back_unverified(prepared)
     if reporter.json_mode:
         try:
             pointers: list[str] | None = [p for p in git_ops.uncommitted_pointers(root) if p not in skipped]
         except GitOpError:
             pointers = None
         reporter.result({"remote": remote, "verify": gate.counts, "errors": gate.lines,
-                         "uncommitted_pointers": pointers, "put_back": back})
+                         "uncommitted_pointers": pointers, "put_back": done.back, "left_as_is": done.left,
+                         "not_put_back": done.failed})
         return 1
     reporter.error(
         f"the push isn't verified on {gate.location}: " + "; ".join(gate.lines),
-        hint="\n".join([*_put_back_lines(back, left),
+        hint="\n".join([*_put_back_lines(done),
                         "nothing was committed. Re-run mintd data push; if a file is named as not in this push, push it too"]),
     )
     return 1
@@ -1278,18 +1304,7 @@ def _handle_data_push(args: argparse.Namespace) -> int:
         # pinned version this push answers for resolves and holds its bytes.
         for line in prepared.report:
             reporter.info(line)
-        try:
-            head: dict[str, str | None] = {}
-            for p in pointers or []:
-                try:
-                    head[p] = git_ops.head_text(root, p)
-                except GitOpError:
-                    head[p] = None  # unreadable: judge every out it records
-            gate = judge_push(prepared, pointers, head=head, dvc_uploaded_nothing=summary.up_to_date)
-        except S3AccessDenied as e:
-            raise MintdError(f"S3 refused to show the pinned versions: {e}",
-                             hint="\n".join([*_put_back_lines(*put_back_unverified(prepared)),
-                                             "check AWS credentials: mintd config validate"])) from e
+        gate = _judged(reporter, prepared, pointers, summary.up_to_date, git_ops, root)
         if not gate.ok:
             return _unverified(reporter, gate, prepared, summary.remote, git_ops, root, skipped)
     if pointers and not args.no_commit:
