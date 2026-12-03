@@ -12,6 +12,7 @@ mintd init  --use-current-repo  storetrue nargs=0 default=False
 mintd init  --force  storetrue nargs=0 default=False
 mintd init  --lang  store choices=python,r,stata default='python'
 mintd import
+mintd import  one of: --path | --all
 mintd import  <name>  store
 mintd import  --bump  storetrue nargs=0 default=False
 mintd import  --path  append default=[]
@@ -42,6 +43,7 @@ mintd check  --all  storetrue nargs=0 default=False
 mintd data
 mintd data  <data_command>  subcommand
 mintd data import
+mintd data import  one of: --path | --all
 mintd data import  <name>  store
 mintd data import  --bump  storetrue nargs=0 default=False
 mintd data import  --path  append default=[]
