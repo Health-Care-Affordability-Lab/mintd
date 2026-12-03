@@ -46,7 +46,7 @@ from ._registry_git_ops import (
     RegistryBranchExists,
     specific_hint,
 )
-from ._dvc_invoke import dvc_root
+from ._dvc_invoke import PULL_DVC_ARGS, dvc_root, refused_pull_arg
 from ._fast_sync_ops import FastSyncOps
 from . import _s3
 from ._s3 import S3AccessDenied
@@ -669,11 +669,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pull.add_argument("--path", type=Path, default=Path("."))
     p_pull.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
-        help="Append an arg to the underlying `dvc` invocation. "
+        help="Append an arg to the underlying `dvc pull`: -v, -j N or -r NAME. "
              "Use `--dvc-arg=VALUE` form for hyphen-prefixed values "
              "(repeatable; ignored on fast-sync code paths).",
     )
-    p_pull.set_defaults(_handler=_handle_data_pull)
+    p_pull.set_defaults(_handler=_handle_data_pull, _parser=p_pull)
 
     _add_clone_parser(p_data_sub, "mintd data ")
 
@@ -1137,6 +1137,9 @@ def _handle_data_pull(args: argparse.Namespace) -> int:
     # `dvc pull failed (exit 253): ERROR: you are not inside of a DVC
     # repository` — they're confusing `pull` (refresh own data) with
     # `import` (declare and fetch from registry).
+    if (refused := refused_pull_arg(args.dvc_args)) is not None:
+        args._parser.error(f"--dvc-arg={refused} isn't passed to dvc pull, which takes only {', '.join(PULL_DVC_ARGS)} "
+                           "this way: its --force deletes changed files no cache holds, without asking")
     name_hint = args.targets[0] if args.targets else "<name>"
     project_path = _require_project(
         args.path,
