@@ -28,6 +28,8 @@
 from __future__ import annotations
 
 import dataclasses
+import os
+import stat
 import sys
 from pathlib import Path
 
@@ -81,6 +83,11 @@ def _folder_list(work: Path, pointer: str) -> Path:
     return work / ".dvc" / "cache" / "files" / "md5" / md5[:2] / md5[2:]
 
 
+def _drop(cached: Path) -> None:
+    os.chmod(cached, stat.S_IWRITE)  # dvc leaves its cache read-only, and Windows won't delete a read-only file
+    cached.unlink()
+
+
 def _refused(run, target: str, folder: str, record_again: str) -> None:
     said = run.stdout + run.stderr
     assert run.returncode == 1, said
@@ -119,7 +126,7 @@ def test_c_a_pointer_written_afresh_whose_list_left_the_cache_keeps_its_folder(m
     (a / "data" / "d" / "two.csv").write_bytes(b"second\n")
     (a / "data" / "d.dvc").unlink()
     assert mintd("data", "add", "data/d", cwd=a).returncode == 0
-    _folder_list(a, "data/d.dvc").unlink()
+    _drop(_folder_list(a, "data/d.dvc"))
     before = _files(a / "data" / "d")
 
     run = mintd("data", "pull", "data/d", cwd=a, json=False)
@@ -157,7 +164,7 @@ def test_e_a_pull_without_fast_sync_fetches_the_list_before_it_decides(mintd, s3
     _commit(a, "track data/d")
     _pushed(mintd, a)
     folder_list = _folder_list(a, "data/d.dvc")
-    folder_list.unlink()
+    _drop(folder_list)
     before = _files(a / "data" / "d")
     (a / ".dvc" / "config.local").write_text(
         "['remote \"storage\"']\n    access_key_id = test\n    secret_access_key = test\n")

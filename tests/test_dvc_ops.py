@@ -125,6 +125,9 @@ def test_fetch_asks_the_remote_it_is_given(tmp_path: Path, real_dvc) -> None:
     passes its own ``--remote`` here, so a folder on the remote it names is
     not refused as missing. Mutation: drop ``--remote`` from fetch's argv ->
     dvc asks the empty default and the list stays missing, red."""
+    import os
+    import stat
+
     import yaml
 
     from mintd._config import Timeouts
@@ -140,6 +143,7 @@ def test_fetch_asks_the_remote_it_is_given(tmp_path: Path, real_dvc) -> None:
     real_dvc(["add", "-q", "data/d"], cwd=ws, check=True)
     real_dvc(["push", "-q", "-r", "other"], cwd=ws, check=True)
     folder_list = cache_path_for(ws / ".dvc" / "cache", yaml.safe_load((ws / "data" / "d.dvc").read_text())["outs"][0]["md5"])
+    os.chmod(folder_list, stat.S_IWRITE)  # dvc leaves its cache read-only, and Windows won't delete a read-only file
     folder_list.unlink()
 
     SubprocessDvcOps(timeouts=Timeouts()).fetch(cwd=ws, targets=["data/d.dvc"], remote="other")
