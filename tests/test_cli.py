@@ -2369,6 +2369,27 @@ def test_init_enclave_skips_dvc_in_output(
     assert patched_init_ops.dvc_calls == []
 
 
+def test_cli_init_honours_timeouts_fast_and_a_timeout_is_an_error_and_a_hint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `timeouts: {fast: 7}`, init's git init runs at 7 s, and running out of time exits 1 without a traceback."""
+    import subprocess
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "config.yaml").write_text("timeouts:\n  fast: 7\n", encoding="utf-8")
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(cfg))
+    limits: list[float] = []
+
+    def fake_run(argv, **kwargs):
+        limits.append(kwargs["timeout"])
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert cli.main(["init", "enclave", "ws", "--path", str(tmp_path)]) == 1
+    assert limits == [7]
+    error, hint = capsys.readouterr().err.splitlines()
+    assert error.startswith("error: ") and hint.startswith("  hint: ")
+
 def test_init_existing_metadata_exits_one(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
