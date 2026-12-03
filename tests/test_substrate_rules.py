@@ -580,7 +580,7 @@ TID251_NAMES_USED: dict[str, dict[str, int]] = {
     "src/mintd/_s3.py": {"boto3": 3, "botocore": 4},
     "src/mintd/_subprocess.py": {"subprocess": 1},
     "src/mintd/data.py": {"shutil.rmtree": 2},
-    "src/mintd/enclave.py": {"shutil.copytree": 1, "shutil.move": 2, "shutil.rmtree": 5},
+    "src/mintd/enclave.py": {"shutil.copytree": 1, "shutil.move": 2, "shutil.rmtree": 4},
     "src/mintd/init.py": {"shutil.rmtree": 1},
     "src/mintd/pending_registrations.py": {"os.replace": 1, "os.unlink": 1},
     "src/mintd/producer.py": {"os.replace": 1},

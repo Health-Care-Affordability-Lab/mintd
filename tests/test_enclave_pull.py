@@ -222,10 +222,15 @@ def test_pull_force_does_not_duplicate_downloaded_entries(tmp_path):
     assert reloaded.downloaded[0].artifact_pin == "f" * 32
 
 
-def test_pull_handles_stale_destination_from_interrupted_run(tmp_path):
+@pytest.mark.parametrize("force", [False, True])
+def test_pull_handles_stale_destination_from_interrupted_run(tmp_path, force):
     """Regression: shutil.move into an existing directory nests it instead
     of overwriting. enclave_pull must clear the final destination before
-    move to recover from a previous interrupted run."""
+    move to recover from a previous interrupted run. Under --force too, where
+    this per-output clear is the only one: the version folder is never cleared
+    whole.
+
+    Mutation: drop the clear of the final destination -> red, in both cells."""
     m_path = tmp_path / "enclave_manifest.yaml"
     EnclaveManifest(
         enclave_name="test",
@@ -240,7 +245,7 @@ def test_pull_handles_stale_destination_from_interrupted_run(tmp_path):
     dvc = _FakeDvcOps()
     enclave_pull(
         _Client(), dvc, manifest_path=m_path,
-        downloads_root=tmp_path / "downloads", today=date(2026, 5, 20),
+        downloads_root=tmp_path / "downloads", today=date(2026, 5, 20), force=force,
     )
     final = tmp_path / "downloads" / "a" / f"{'f' * 7}-2026-05-20" / "out"
     assert final.exists()
@@ -1269,3 +1274,64 @@ def test_a_row_whose_clone_failed_on_this_computer_says_what_to_fix_not_retry(tm
 
     assert isinstance(raised.value.cause, _dvc_ops.DvcImportCloneFailedHere)
     assert raised.value.hint == "the disk holding /tmp is full\nfree space there, or set TMPDIR to a folder on a disk with room"
+
+
+def test_failed_force_pull_keeps_the_old_copy_of_an_output_with_the_same_bytes(
+    local_producer, real_dvc, tmp_path, monkeypatch
+):
+    """Two outputs with the same bytes share one version folder, named by their
+    md5 and the day. A --force pull that re-lands the first and then fails on
+    the second keeps the second's old copy, which its row still names. Real
+    dvc: `_FakeDvcOps` gives every import one md5, so one folder, while real dvc
+    puts outputs whose bytes differ in folders of their own, never at risk.
+
+    Mutation: clear the whole version folder under --force again -> red.
+    """
+    from mintd._config import Timeouts
+    from mintd._dvc_ops import SubprocessDvcOps
+    from mintd.enclave import EnclavePullError
+    from tests._harness.git import _git
+
+    for key, value in real_dvc.env.items():  # the dvc that mintd spawns reads no real config
+        monkeypatch.setenv(key, value)
+    pin = local_producer.publish({"data/o1": {"t.csv": b"same\n"}, "data/o2": {"t.csv": b"same\n"}})
+    enclave = tmp_path / "enclave"
+    enclave.mkdir()
+    _git(["init", "-b", "main", str(enclave)])
+    m_path = enclave / "enclave_manifest.yaml"
+    EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="acme", registry_entry="e", pin=pin, source_path=p) for p in ("data/o1", "data/o2")
+    ]).save(m_path)
+
+    class Producer:
+        def fetch(self, name):
+            class Entry:
+                repo_url = local_producer.url
+            return Entry()
+
+    class SecondImportFails:
+        """Real dvc, but the run's second import fails, as a dropped network would."""
+        def __init__(self):
+            self.real, self.imports = SubprocessDvcOps(timeouts=Timeouts()), 0
+        def init(self, *, cwd=None):
+            self.real.init(cwd=cwd)
+        def import_(self, **kwargs):
+            self.imports += 1
+            if self.imports == 2:
+                raise DvcPullError("network down")
+            return self.real.import_(**kwargs)
+
+    day = date(2026, 5, 20)
+    enclave_pull(Producer(), SubprocessDvcOps(timeouts=Timeouts()), manifest_path=m_path, today=day)
+    folders = {Path(d.local_path).name for d in EnclaveManifest.load(m_path).downloaded}
+    assert len(folders) == 1, folders  # one folder for both, or this test proves nothing
+
+    with pytest.raises(EnclavePullError, match="network down"):
+        enclave_pull(Producer(), SecondImportFails(), manifest_path=m_path, today=day, force=True)
+
+    rows = {d.output: d for d in EnclaveManifest.load(m_path).downloaded}
+    assert sorted(rows) == ["data/o1", "data/o2"]
+    for name in ("o1", "o2"):
+        folder = enclave / "downloads" / "acme" / Path(rows[f"data/{name}"].local_path).name
+        assert (folder / name / "t.csv").read_bytes() == b"same\n", f"{name}'s copy is gone"
+

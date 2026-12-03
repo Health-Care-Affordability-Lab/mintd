@@ -564,7 +564,6 @@ def enclave_pull(
     factory = producer_view_factory or (lambda url, pin: ProducerView.at(url, pin))
     new_downloaded: list[DownloadedItem] = list(manifest.downloaded)
     written: list[DownloadedItem] = []
-    created_target_dirs: set[Path] = set()
     # (repo, output, pin) triples imported during THIS call — see the dedup below.
     written_this_run: set[tuple[str, str, str]] = set()
 
@@ -625,10 +624,9 @@ def enclave_pull(
                     raise EnclavePullError(ap.repo, exc) from exc
                 artifact_pin = _read_artifact_pin(dvc_path)
                 target_dir = downloads_root / ap.repo / f"{artifact_pin[:7]}-{today_iso}"
-                if force and target_dir.exists() and target_dir not in created_target_dirs:
-                    shutil.rmtree(target_dir)
+                # Outputs with the same bytes share this folder, so even --force
+                # replaces only this output's own copy below, never the folder.
                 target_dir.mkdir(parents=True, exist_ok=True)
-                created_target_dirs.add(target_dir)
                 # Left by a run that died after the move but before the save:
                 # the move would nest inside it.
                 final_dest = target_dir / dest.name
