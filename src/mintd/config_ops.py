@@ -363,6 +363,10 @@ def _check_bucket(
     from ._s3 import ClientError, EndpointConnectionError, NoCredentialsError, create_client
     from .errors import MintdError
 
+    def said(e: Exception) -> str:  # botocore's own words, which name the endpoint as configured
+        text = f"{type(e).__name__}: {e}"
+        return text.replace(endpoint_url, shown(endpoint_url)) if endpoint_url else text
+
     try:
         client = create_client({"endpointurl": endpoint_url} if endpoint_url else {}, profile, session=session)
     except MintdError as e:
@@ -371,7 +375,7 @@ def _check_bucket(
         return ValidationStep(
             name="s3",
             status="fail",
-            message=f"failed to create S3 client: {type(e).__name__}: {e}",
+            message=f"failed to create S3 client: {said(e)}",
             bucket=bucket,
         )
     via = f" via {shown(endpoint_url)}" if endpoint_url else ""
@@ -390,14 +394,14 @@ def _check_bucket(
         return ValidationStep(
             name="s3",
             status="fail",
-            message=f"head_bucket: {type(e).__name__}: {e}",
+            message=f"head_bucket: {said(e)}",
             bucket=bucket,
         )
     except Exception as e:
         return ValidationStep(
             name="s3",
             status="fail",
-            message=f"head_bucket: {type(e).__name__}: {e}",
+            message=f"head_bucket: {said(e)}",
             bucket=bucket,
         )
     ms = int((time.monotonic() - start) * 1000)
