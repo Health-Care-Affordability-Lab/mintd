@@ -58,13 +58,17 @@ from ._dvc_state import (
     does_not_parse,
     dvc_cache_dir,
     judge_pointers,
+    outs_a_pull_reaches,
     outs_matching,
     push_targets,
+    read_cached_dir_manifest,
     require_default_remote,
+    spelled_whole,
     stages_behind,
     with_outputs,
+    workspace_path_for,
 )
-from ._pin_proof import unlisted_on_disk
+from ._pin_proof import record_again, unlisted_on_disk
 from ._import_rescue_ops import RescueResult, rescue_import_pull
 from ._registry_git_ops import GitOpError, GitPushRejected, RegistryGitOps, is_pointer_path, specific_hint
 from ._s3 import CredentialsUnavailable
@@ -327,6 +331,58 @@ def _dvc_failure_why(exc: Exception) -> str:
     return msg[i + len("ERROR: "):] if i >= 0 else msg
 
 
+def _would_empty_a_folder(
+    project_path: Path, targets: list[str], remote_name: str, *, dvc_ops: DvcOps, remote: str | None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The targets ``dvc pull`` must not be given, as ``(why, hint)`` maps by
+    target: those reaching a folder out recorded by a folder hash (``….dir``) whose
+    list isn't in the cache. dvc 3.67.1's checkout reads such a folder as
+    empty and deletes each file in it whose bytes the cache holds; on a
+    remote that isn't version-aware it then removes the folder. The lists are
+    fetched first, from the pull's remote and with none of its dvc args (a
+    pull after a crash reaches here before anything was fetched), so a folder
+    is refused only when ``dvc fetch`` can't bring its list either. Imports
+    are left to their own lane."""
+    root = Path(os.path.normpath(project_path))
+    cache_dir = dvc_cache_dir(root)
+
+    def unlisted(o: DvcOut) -> bool:
+        return (o.md5.endswith(".dir") and o.use_cache and not o.is_import
+                and read_cached_dir_manifest(cache_dir, o.md5) is None)
+
+    reached = {t: found for t, outs in outs_a_pull_reaches(root, targets, remote_name).items()
+               if (found := [o for o in outs if unlisted(o)])}
+    wholes = sorted({w for outs in reached.values() for o in outs if (w := spelled_whole(root, o)) is not None})
+    for group in _shape_groups(wholes):  # dvc's fetch skips a stage key after a .dvc in one argv
+        try:
+            dvc_ops.fetch(cwd=project_path, targets=group, remote=remote)
+        except DvcOpError as exc:
+            logger.warning("dvc fetch of %s failed: %s", ", ".join(group), _dvc_failure_why(exc))
+    refused = {t: _would_empty_why(root, still) for t, outs in reached.items()
+               if (still := [o for o in outs if unlisted(o)])}
+    return {t: why for t, (why, _) in refused.items()}, {t: hint for t, (_, hint) in refused.items()}
+
+
+def _would_empty_why(root: Path, outs: list[DvcOut]) -> tuple[str, str]:
+    """The why and hint for a target refused because dvc would empty ``outs``:
+    each folder named once, who to ask, and how to keep what's there."""
+    one = len(outs) == 1
+    folders: list[str] = []
+    records: dict[str, None] = {}
+    keep: list[str] = []
+    for o in outs:
+        folder = Path(os.path.relpath(workspace_path_for(root, o), root)).as_posix()
+        pointer = Path(os.path.relpath(root / (o.dvc_file or "dvc.lock"), root)).as_posix()
+        folders.append(folder)
+        records[pointer if o.stage is None else f"{pointer} (stage {o.stage})"] = None
+        keep.append(f"or, to keep {folder} as it is here: {record_again(pointer, o.stage, folder)}")
+    why = (f"dvc pull would delete what's in {' and '.join(folders)}: "
+           + ("its folder list (….dir) is" if one else "their folder lists (….dir) are")
+           + " not in this computer's cache, and dvc fetch could not bring "
+           + ("it from the remote; left as it is" if one else "them from the remote; left as they are"))
+    return why, "\n".join([f"ask whoever committed {' and '.join(records)} to push the data: mintd data push", *keep])
+
+
 def _pull_isolating_failures(
     project_path: Path,
     targets: list[str],
@@ -350,7 +406,9 @@ def _pull_isolating_failures(
     import rescue use): a zero-exit pull that left the out absent is a failure
     too; unresolvable targets (no ``.dvc``, no lock entry) stay unverifiable.
     Returns the failed targets, each already reported via
-    ``_report_pull_failure`` when a reporter exists."""
+    ``_report_pull_failure`` when a reporter exists. A target that would make
+    dvc empty a folder (``_would_empty_a_folder``) fails before any pull and
+    never reaches dvc."""
     if not targets:
         return []
 
@@ -360,15 +418,15 @@ def _pull_isolating_failures(
             extra_args=extra_dvc_args,
         )
 
-    failed: dict[str, str] = {}
-    hints: dict[str, str] = {}  # a failure's own hint (a refused GitHub import's): retrying won't help
+    # A failure's own hint (a refused GitHub import's, a folder dvc would empty): retrying won't help.
+    failed, hints = _would_empty_a_folder(project_path, targets, remote_name, dvc_ops=dvc_ops, remote=remote)
 
     def _fail(target: str, exc: DvcPullError) -> None:
         failed[target] = _dvc_failure_why(exc)
         if (hint := specific_hint(exc)) is not None:
             hints[target] = hint
 
-    for group in _shape_groups(targets):
+    for group in _shape_groups([t for t in targets if t not in failed]):
         try:
             _pull(group)
         except DvcPullError as exc:

@@ -208,6 +208,33 @@ def test_pull_materializes_the_target(ops, workspace: Path, tmp_path: Path) -> N
     assert payload.is_file()
 
 
+def test_fetch_leaves_the_workspace_as_it_is(ops, workspace: Path, tmp_path: Path) -> None:
+    """`fetch` changes no file in the workspace, on both arms. Pull fetches a
+    folder's list before it decides whether dvc may check the folder out, so
+    a fetch that checked out would change the folder pull means to keep. The
+    real arm pushes a folder to a local-directory remote, changes the folder
+    and fetches it. Mutation: let the fake's fetch write a file into its
+    target's folder -> the fake arm, red."""
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    (workspace / ".dvc").mkdir(exist_ok=True)  # the fake's init writes nothing
+    (workspace / ".dvc" / "config").write_text(
+        f"[core]\n    remote = storage\n['remote \"storage\"']\n    url = {remote}\n",
+        encoding="utf-8",
+    )
+    folder = workspace / "data" / "d"
+    folder.mkdir(parents=True)
+    (folder / "one.csv").write_text("1\n", encoding="utf-8")
+    ops.add(folder, cwd=workspace)
+    ops.push(cwd=workspace)
+    (folder / "one.csv").unlink()
+    (folder / "mine.csv").write_text("mine\n", encoding="utf-8")
+
+    ops.fetch(targets=["data/d.dvc"], cwd=workspace)
+
+    assert {f.name: f.read_text(encoding="utf-8") for f in folder.iterdir()} == {"mine.csv": "mine\n"}
+
+
 def test_checkout_lands_no_file_for_a_folder_whose_list_was_never_fetched(ops, workspace: Path) -> None:
     """In a clone that never fetched a folder's list, checkout can't land the
     folder: real dvc 3.67.1 exits 255 and writes no file. A fake that stood a

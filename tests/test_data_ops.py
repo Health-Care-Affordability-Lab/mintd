@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import pytest
 from pathlib import Path
-from mintd._dvc_ops import DvcPullError, pull_retry_hint
-from mintd._dvc_state import EMPTY_DIR_MD5, DvcFileEntry, DvcOut, cache_path_for
+from mintd._dvc_ops import DvcFetchError, DvcPullError, pull_retry_hint
+from mintd._dvc_state import EMPTY_DIR_MD5, DvcFileEntry, DvcOut, cache_path_for, dir_manifest_md5, dvc_cache_dir
+from mintd._fast_sync_ops import ensure_dir_manifest
 from mintd.model import FastPullResult
 from mintd.data_ops import (
     _out_aggregate_bytes,
+    _pull_isolating_failures,
     _pull_targets_with_import_rescue,
     data_add,
     data_pull,
@@ -1184,6 +1186,121 @@ def test_data_pull_counts_a_zero_exit_pull_that_materialized_nothing(
     assert len(errors) == 1
     assert errors[0][1].startswith("cannot pull data/final/b.parquet: not materialized by dvc pull")
     assert errors[0][2] == pull_retry_hint("data/final/b.parquet")
+
+
+_LISTED = [DvcFileEntry(md5="b" * 32, relpath="one.csv", size=2)]
+
+
+def _write_unlisted_folders(project: Path) -> None:
+    """``data/d`` (a ``.dvc`` pointer's) and ``data/s`` (stage ``build``'s),
+    each on disk and recorded by a folder hash whose list the cache lacks:
+    the state in which dvc 3.67.1's checkout empties the folder."""
+    md5 = dir_manifest_md5(_LISTED)
+    for folder in ("data/d", "data/s"):
+        (project / folder).mkdir(parents=True)
+        (project / folder / "one.csv").write_text("1\n")
+    (project / "data" / "d.dvc").write_text(f"outs:\n- md5: {md5}\n  size: 2\n  nfiles: 1\n  hash: md5\n  path: d\n")
+    (project / "dvc.yaml").write_text("stages:\n  build:\n    cmd: echo\n    outs:\n      - data/s\n")
+    (project / "dvc.lock").write_text(
+        "schema: '2.0'\nstages:\n  build:\n    cmd: echo\n    outs:\n"
+        f"      - path: data/s\n        md5: {md5}\n        size: 2\n        nfiles: 1\n")
+
+
+@pytest.mark.parametrize(("target", "folders", "fetched"), [
+    ("data/d/one.csv", ["data/d"], [["data/d.dvc"]]),
+    ("build", ["data/s"], [["dvc.yaml:build"]]),
+    ("data", ["data/d", "data/s"], [["data/d.dvc"], ["dvc.yaml:build"]]),
+])
+@pytest.mark.parametrize("fetch_raises", [None, DvcFetchError("dvc fetch failed (exit 1): ERROR: no keys")],
+                         ids=["fetch-brings-nothing", "fetch-fails"])
+def test_a_pull_that_would_empty_a_folder_never_reaches_dvc(
+    tmp_path: Path, target: str, folders: list[str], fetched: list[list[str]], fetch_raises: Exception | None,
+) -> None:
+    """A folder recorded by a folder hash (``….dir``) whose list neither the
+    cache nor a fetch from the pull's remote has: dvc pull would delete the
+    files in it, so the target never reaches dvc, ``--force`` or not. One
+    error per target typed, naming each folder once; the folders unchanged.
+    Mutations: drop the guard -> pulled, red; resolve with
+    ``resolve_target_outs`` -> all three pulled, red; fetch without the
+    pull's remote -> red."""
+    _write_unlisted_folders(tmp_path)
+    fake = _FakeDvcOps()
+    fake.fetch_raises = fetch_raises
+    rep = RecordingReporter()
+
+    failed = _pull_isolating_failures(
+        tmp_path, [target], "origin", {}, dvc_ops=fake, remote="other", jobs=None,
+        extra_dvc_args=["--force"], reporter=rep,
+    )
+
+    assert failed == [target]
+    assert fake.pull_calls == []
+    assert [(c.targets, c.remote) for c in fake.fetch_calls] == [(t, "other") for t in fetched]
+    [(_, msg, _)] = rep.events_of("error")
+    why = msg.removeprefix(f"cannot pull {target}: ")
+    assert why.startswith(f"dvc pull would delete what's in {' and '.join(folders)}: ")
+    assert all(why.count(f) == 1 for f in folders)
+    assert {f: (tmp_path / f / "one.csv").read_text() for f in ("data/d", "data/s")} == {
+        "data/d": "1\n", "data/s": "1\n"}
+
+
+def test_a_refused_folder_names_who_to_ask_and_how_to_keep_it_by_kind_of_out(tmp_path: Path) -> None:
+    """A ``.dvc`` folder is recorded again with ``mintd data add``; a stage's
+    with ``dvc commit`` or by running the stage again, named as
+    ``_pin_proof.record_again`` names them. Mutation: give a stage's folder
+    the ``.dvc`` wording -> red."""
+    _write_unlisted_folders(tmp_path)
+    rep = RecordingReporter()
+
+    _pull_isolating_failures(
+        tmp_path, ["data/d", "build"], "origin", {}, dvc_ops=_FakeDvcOps(), remote=None, jobs=None,
+        extra_dvc_args=None, reporter=rep,
+    )
+
+    assert [e[2] for e in rep.events_of("error")] == [
+        "ask whoever committed data/d.dvc to push the data: mintd data push\n"
+        "or, to keep data/d as it is here: mintd data add data/d",
+        "ask whoever committed dvc.lock (stage build) to push the data: mintd data push\n"
+        "or, to keep data/s as it is here: dvc commit dvc.yaml:build\n"
+        "or run the stage again: dvc repro dvc.yaml:build",
+    ]
+
+
+def test_a_folder_whose_list_the_fetch_brings_is_pulled(tmp_path: Path) -> None:
+    """A pull after a crash comes here before anything was fetched, so a list
+    the cache lacks may only be not fetched yet: the fetch brings it, and the
+    folder goes to dvc pull as before. Mutation: decide on the cache alone,
+    without the fetch -> refused, red."""
+    _write_unlisted_folders(tmp_path)
+    fake = _FakeDvcOps()
+    fake.on_fetch = lambda cwd, _targets: ensure_dir_manifest(dvc_cache_dir(cwd), _LISTED)
+    rep = RecordingReporter()
+
+    failed = _pull_isolating_failures(
+        tmp_path, ["data/d"], "origin", {}, dvc_ops=fake, remote=None, jobs=None,
+        extra_dvc_args=None, reporter=rep,
+    )
+
+    assert (failed, rep.events_of("error")) == ([], [])
+    assert [c.targets for c in fake.pull_calls] == [["data/d"]]
+
+
+@pytest.mark.parametrize("target", ["data/a.csv.dvc", "data/a.csv"])
+def test_a_damaged_pointer_elsewhere_does_not_stop_a_target_with_its_own(tmp_path: Path, target: str) -> None:
+    """A target with its own ``.dvc`` is read from that pointer alone, so a
+    pointer cut short elsewhere in the project doesn't stop its pull: dvc
+    3.67.1 pulls it in that state. Mutation: read every out of the project
+    first -> ``PointerCutShort``, red."""
+    _write_single_file_dvc(tmp_path, "data/a.csv", _MD5_MISSING)
+    (tmp_path / "data" / "b.csv.dvc").write_text("outs:\n- md5: 3b5d5c3")
+    fake = _FakeDvcOps()
+
+    failed = _pull_isolating_failures(
+        tmp_path, [target], "origin", {}, dvc_ops=fake, remote=None, jobs=None,
+        extra_dvc_args=None, reporter=RecordingReporter(),
+    )
+
+    assert (failed, [c.targets for c in fake.pull_calls]) == ([], [[target]])
 
 
 def test_pull_targets_with_import_rescue_records_a_non_import_batch_failure(

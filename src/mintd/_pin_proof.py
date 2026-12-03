@@ -727,6 +727,15 @@ def prove_pins(
     return verdicts
 
 
+def record_again(pointer: str, stage: str | None, folder: str) -> str:
+    """The command that records ``folder`` again as it is on disk: ``mintd
+    data add`` for a ``.dvc`` pointer; for a ``dvc.lock`` stage, ``dvc
+    commit``, or running the stage again, each named by its ``dvc.yaml``."""
+    pipeline = Path(pointer).with_name("dvc.yaml").as_posix()
+    return (f"mintd data add {folder}" if stage is None
+            else f"dvc commit {pipeline}:{stage}\nor run the stage again: dvc repro {pipeline}:{stage}")
+
+
 @dataclasses.dataclass(frozen=True)
 class Unlisted:
     """A folder out whose folder on disk holds files its pointer's list
@@ -755,9 +764,7 @@ class Unlisted:
                 f"{len(self.unlisted)} it doesn't list ({shown}): {why}")
 
     def hint(self) -> str:
-        pipeline = Path(self.pointer).with_name("dvc.yaml").as_posix()
-        again = (f"mintd data add {self.folder}" if self.stage is None
-                 else f"dvc commit {pipeline}:{self.stage}\nor run the stage again: dvc repro {pipeline}:{self.stage}")
+        again = record_again(self.pointer, self.stage, self.folder)
         first = f"move the .dvc file or folder out of {self.folder}/\n" if self.holds_dvc else ""
         return (f"{first}to record the folder again: {again}\nto leave a file out instead, list it in .dvcignore"
                 + ("\nif the pointer was cut, restore it from git" if self.cut_possible else ""))

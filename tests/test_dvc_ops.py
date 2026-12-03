@@ -119,6 +119,34 @@ def test_subprocess_pull_appends_extra_args_after_typed_flags(
     ]
 
 
+def test_fetch_asks_the_remote_it_is_given(tmp_path: Path, real_dvc) -> None:
+    """``fetch(remote=...)`` reads that remote, not the project's default: a
+    folder pushed only to ``other`` comes back into the cache from it. Pull
+    passes its own ``--remote`` here, so a folder on the remote it names is
+    not refused as missing. Mutation: drop ``--remote`` from fetch's argv ->
+    dvc asks the empty default and the list stays missing, red."""
+    import yaml
+
+    from mintd._config import Timeouts
+    from mintd._dvc_state import cache_path_for
+
+    ws = tmp_path / "ws"
+    (ws / "data" / "d").mkdir(parents=True)
+    (ws / "data" / "d" / "one.csv").write_text("1\n")
+    real_dvc(["init", "--no-scm", "-q"], cwd=ws, check=True)
+    for name in ("default", "other"):
+        (tmp_path / name).mkdir()
+        real_dvc(["remote", "add", *(["-d"] if name == "default" else []), name, str(tmp_path / name)], cwd=ws, check=True)
+    real_dvc(["add", "-q", "data/d"], cwd=ws, check=True)
+    real_dvc(["push", "-q", "-r", "other"], cwd=ws, check=True)
+    folder_list = cache_path_for(ws / ".dvc" / "cache", yaml.safe_load((ws / "data" / "d.dvc").read_text())["outs"][0]["md5"])
+    folder_list.unlink()
+
+    SubprocessDvcOps(timeouts=Timeouts()).fetch(cwd=ws, targets=["data/d.dvc"], remote="other")
+
+    assert folder_list.is_file()
+
+
 def test_subprocess_pull_extra_args_none_keeps_legacy_argv(
     monkeypatch, tmp_path: Path
 ) -> None:
