@@ -88,8 +88,10 @@ def main():
             #   Fixed-width: df = pd.read_fwf(raw_file, widths=[...], dtype=str)
             # ------------------------------------------------------------------
             # Every column is read as text, so values reach data/final as written:
-            # 09001 keeps its zero, and a long ID every digit. Convert a column on
-            # purpose in parse_and_clean: df["amount"] = pd.to_numeric(df["amount"])
+            # 09001 keeps its zero, and a long ID every digit. Except that pandas
+            # still reads NA, null, N/A, None, nan and its other missing-value words
+            # as an empty cell. Convert a column on purpose in parse_and_clean:
+            # df["amount"] = pd.to_numeric(df["amount"])
             df = pd.read_csv(raw_file, dtype=str)
             logger.log(f"  Loaded {len(df)} rows, {len(df.columns)} columns")
 
