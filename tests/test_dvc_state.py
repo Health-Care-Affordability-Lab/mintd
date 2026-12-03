@@ -1070,15 +1070,16 @@ def test_an_md5_folder_out_is_checked_against_its_cached_list(tmp_path: Path) ->
     pytest.param("a-dangling-link", marks=pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs rights")),
     "missing", "no-hash",
 ])
-def test_a_damaged_cached_list_has_not_landed_and_a_missing_one_falls_back_to_non_empty(
+def test_a_hashed_folder_whose_cached_list_is_damaged_or_missing_has_not_landed(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, cached: str,
 ) -> None:
     """The list names a.csv and b.csv; only a.csv is there. A cached list changed in place to name a.csv alone no
     longer hashes to its name, and dvc never leaves one after a good pull: the folder hasn't landed, and the warning
-    names the file to delete. So does anything else at that path (a folder, a dangling link). With nothing there
-    (dvc's cache may be set elsewhere), or no hash at all, the folder only has to be non-empty. Each is logged.
-    Mutations: let a damaged list fall back -> damaged, red; test the path with is_file, not lexists -> the folder
-    and link cases, red; refuse a missing list too -> missing, red; drop either log line -> its cases, red."""
+    names the file to delete. So does anything else at that path (a folder, a dangling link). Nor does dvc leave no
+    list, and mintd reads the cache where dvc keeps it, so a missing one hasn't landed either. Only a folder with no
+    hash at all is judged by being non-empty. Each is logged. Mutations: let a damaged list fall back -> damaged, red;
+    test the path with is_file, not lexists -> the folder and link cases, red; let a missing list fall back ->
+    missing, red; drop a log line -> its cases, red."""
     entries = [DvcFileEntry(md5=f"{i:032x}", relpath=f"{n}.csv", size=1) for i, n in enumerate("ab")]
     tree = ensure_dir_manifest(tmp_path / "elsewhere", entries)
     listing = cache_path_for(tmp_path / ".dvc" / "cache", tree)
@@ -1096,9 +1097,11 @@ def test_a_damaged_cached_list_has_not_landed_and_a_missing_one_falls_back_to_no
 
     with caplog.at_level(logging.INFO, logger="mintd._dvc_state"):
         landed = outs_materialized(tmp_path, [out])
-    assert landed is (cached in ("missing", "no-hash"))
-    assert (f"data/final hasn't landed: its cached file list {listing} can't be used; delete it and pull again"
-            if not landed else "no file list for data/final; only checked it isn't empty") in caplog.text
+    assert landed is (cached == "no-hash")
+    said = {"missing": f"data/final hasn't landed: its file list {listing} isn't in the cache; pull again",
+            "no-hash": "no file list for data/final; only checked it isn't empty"}
+    assert said.get(cached, f"data/final hasn't landed: its cached file list {listing} can't be used; delete it and "
+                            "pull again") in caplog.text
 
 
 def test_unlisted_files_are_logged_by_name_up_to_five_and_do_not_fail(

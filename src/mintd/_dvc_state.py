@@ -884,8 +884,11 @@ def outs_materialized(project_path: Path, outs: "list[DvcOut]") -> bool:
     (a list changed in place so it no longer hashes to its name, an unreadable
     file, a folder or a dangling link) means the folder hasn't landed, and the
     warning names the file to delete: dvc never leaves one after a good pull.
-    With nothing there at all, a dir-out only has to be non-empty, and that is
-    logged; one that pins zero files only has to exist.
+    Nor does it leave none: dvc keeps a folder's list in its cache once it has
+    pulled or checked the folder out, and ``dvc_cache_dir`` reads the cache
+    where dvc keeps it, so a hashed dir-out with no list there hasn't landed
+    either. Only a dir-out with no hash is judged by being non-empty, and that
+    is logged; one that pins zero files only has to exist.
 
     Workspace-side twin of :func:`ensure_out_cached` — that one asks "CAN
     checkout materialize this out from cache?", this one asks "DID checkout
@@ -902,10 +905,14 @@ def outs_materialized(project_path: Path, outs: "list[DvcOut]") -> bool:
             cache = dvc_cache_dir(project_path)
             listed = out.files if out.files is not None else (
                 read_cached_dir_manifest(cache, out.md5) if out.md5 else None)
-            if listed is None and out.md5 and os.path.lexists(  # missing: nothing at the list's path
-                    listing := cache_path_for(cache, out.md5.removesuffix(".dir") + ".dir")):
-                logger.warning("%s hasn't landed: its cached file list %s can't be used; delete it and pull again",
-                               out.path, listing)
+            if listed is None and out.md5:
+                listing = cache_path_for(cache, out.md5.removesuffix(".dir") + ".dir")
+                if os.path.lexists(listing):  # there, but not a readable list
+                    logger.warning("%s hasn't landed: its cached file list %s can't be used; delete it and pull "
+                                   "again", out.path, listing)
+                else:
+                    logger.warning("%s hasn't landed: its file list %s isn't in the cache; pull again",
+                                   out.path, listing)
                 return False
             if listed is None:
                 logger.info("no file list for %s; only checked it isn't empty", out.path)
