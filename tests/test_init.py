@@ -484,6 +484,29 @@ def test_init_project_licensed_uses_slug_at_bucket_root(tmp_path: Path) -> None:
     assert fake.remote_add_calls[0]["url"] == "s3://cooper-globus/optum/data_optumtest/"
 
 
+@pytest.mark.parametrize("tier, slug, prefix", [("labonly", None, "lab/"), ("public", None, "pub/"),
+                                                ("licensed", "optum", "optum/")], ids=["labonly", "public", "licensed"])
+@pytest.mark.parametrize("project_type", ["data", "code"])
+def test_init_writes_the_chosen_tier_to_metadata_json(
+    tmp_path: Path, tier: str, slug: str | None, prefix: str, project_type: str,
+) -> None:
+    """The tier chosen at the prompt set the S3 prefix, while metadata.json said "private" whatever was chosen.
+    Mutation: render the scaffold without the chosen tier -> "private", red."""
+    project_path, _ = init_project(
+        project_type=project_type,  # type: ignore[arg-type]
+        name="foo",
+        target_dir=tmp_path,
+        classification=tier,
+        slug=slug,
+        bucket="cooper-globus",
+        endpoint="",
+        ops=_FakeInitOps(),
+    )
+    m = _read_metadata(project_path)
+    assert m.governance.classification == tier
+    assert m.storage is not None and m.storage.prefix.startswith(prefix)
+
+
 def test_init_project_rollback_on_remote_add_failure(tmp_path: Path) -> None:
     """If dvc_remote_add raises, .dvc/ is removed and the exception
     re-raises. metadata.json is intentionally left in place."""
@@ -946,10 +969,10 @@ def test_init_project_patches_storage_even_when_template_emits_partial_block(
     fake = _FakeInitOps()
     real_render = init_mod.render_scaffold
 
-    def _wrap_with_poison(*, project_type, name, language, target_dir):
+    def _wrap_with_poison(*, project_type, name, language, target_dir, context_overrides=None):
         written = real_render(
             project_type=project_type, name=name,
-            language=language, target_dir=target_dir,
+            language=language, target_dir=target_dir, context_overrides=context_overrides,
         )
         meta_path = target_dir / "metadata.json"
         raw = json.loads(meta_path.read_text())

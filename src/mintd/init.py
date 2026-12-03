@@ -275,6 +275,9 @@ def init_project(
                 name=name,
                 language=language,
                 target_dir=project_path,
+                # The tier chosen at the prompt, which also sets the S3 prefix; without it metadata.json said
+                # "private" whatever was chosen. An enclave has no prompt and keeps the renderer's default.
+                context_overrides={"classification": classification} if classification else None,
             )
         )
     except OSError as exc:
