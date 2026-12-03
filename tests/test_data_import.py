@@ -1439,8 +1439,8 @@ def test_import_refuses_a_namespace_that_is_not_one_folder(
 
 
 
-_PTR = "data_demo_map/outputs/core_rows.dvc"
-_REMOVE = "rm -r -- data_demo_map/outputs/core_rows data_demo_map/outputs/core_rows.dvc"
+_PTR = "data/imports/data_demo_map/outputs/core_rows.dvc"
+_REMOVE = "rm -r -- data/imports/data_demo_map/outputs/core_rows data/imports/data_demo_map/outputs/core_rows.dvc"
 _ELSEWHERE = "or import somewhere else with --dest-root"
 _UNLISTED: dict[str, tuple[Callable[[Path], None], str, str]] = {
     "another-product": (
@@ -1465,7 +1465,7 @@ _UNLISTED: dict[str, tuple[Callable[[Path], None], str, str]] = {
         lambda ptr: ptr.write_text("not a pointer\n"),
         f"{_PTR} is not a `dvc import` pointer (`dvc add` or `dvc import-url` wrote it, or it isn't a pointer); "
         f"nothing was imported there",
-        f"move it, and what it tracks, out of the way\n{_ELSEWHERE}",
+        "move it, and what it tracks, out of the way",
     ),
 }
 
@@ -1479,14 +1479,15 @@ def test_a_pointer_the_index_does_not_list_under_this_output_is_refused(
     product's import, this product's import of another output, a `dvc add` pointer, or not a pointer at all.
     `--force` re-imports this output, so it replaced none of them: refused with or without it, before dvc runs,
     with the pointer and its folder as they were. Each hint works as printed, `--dest-root` before removing
-    another product's import, and none says `--force`.
+    another product's import, and none says `--force`; a file with no `outs` gets only "move it", since dvc fails
+    an import anywhere until it is moved.
     Mutations: drop the refusal -> imported over it (with --force) or refused as a stray folder, red; drop the
     producer comparison -> the other product's import is named as this one's, red; let this product's other
     output or a non-import through -> red."""
     client = InMemoryCatalogClient()
     _register(client, mutate=_with_primary("outputs/core_rows/"))
     fake = _FakeDvcOps()
-    folder = tmp_path / "data_demo_map" / "outputs" / "core_rows"
+    folder = tmp_path / "data" / "imports" / "data_demo_map" / "outputs" / "core_rows"
     folder.mkdir(parents=True)
     (folder / "theirs.csv").write_text("not this import's\n")
     pointer = folder.parent / "core_rows.dvc"
@@ -1495,7 +1496,7 @@ def test_a_pointer_the_index_does_not_list_under_this_output_is_refused(
     before = pointer.read_bytes()
 
     with pytest.raises(ImportDestinationExists) as refused:
-        import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path, force=force)
+        import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path / "data" / "imports", force=force)
 
     assert (str(refused.value), refused.value.hint) == (message, hint)
     assert fake.calls == []
@@ -1510,16 +1511,52 @@ def test_another_products_pointer_with_no_folder_is_refused_even_with_force(tmp_
     client = InMemoryCatalogClient()
     _register(client, mutate=_with_primary("outputs/core_rows/"))
     fake = _FakeDvcOps()
-    pointer = tmp_path / "data_demo_map" / "outputs" / "core_rows.dvc"
+    pointer = tmp_path / "data" / "imports" / "data_demo_map" / "outputs" / "core_rows.dvc"
     pointer.parent.mkdir(parents=True)
     _an_import_of(pointer, "outputs/other/", "https://github.com/example-org/someone_else")
     before = pointer.read_bytes()
 
     with pytest.raises(ImportDestinationExists) as refused:
-        import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path, force=True)
+        import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path / "data" / "imports", force=True)
 
     assert refused.value.hint == f"import somewhere else with --dest-root\nor remove that import first:\nrm -r -- {_PTR}"
     assert fake.calls == [] and pointer.read_bytes() == before
+
+
+def test_the_bump_line_comes_only_for_an_import_under_data_imports(tmp_path: Path) -> None:
+    """`--bump` reads only `data/imports`, so under another `--dest-root` its line would fail as printed ("no
+    import for path"), or bump another import of that output. Mutation: print it whatever the root -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_with_primary("outputs/core_rows/"))
+    pointer = tmp_path / "elsewhere" / "data_demo_map" / "outputs" / "core_rows.dvc"
+    pointer.parent.mkdir(parents=True)
+    _an_import_of(pointer, "outputs/extra/")
+
+    with pytest.raises(ImportDestinationExists) as refused:
+        import_product(client, _FakeDvcOps(), "demo_map", cwd=tmp_path, dest_root=tmp_path / "elsewhere", force=True)
+
+    assert refused.value.hint == (
+        "import somewhere else with --dest-root\nor remove it first, to import outputs/core_rows here:\n"
+        "rm -r -- elsewhere/data_demo_map/outputs/core_rows.dvc"
+    )
+
+
+@pytest.mark.parametrize("spelling", ["./outputs/core_rows", "outputs//core_rows", "outputs/x/../core_rows"])
+def test_another_spelling_of_the_path_reimports_this_imports_own_pointer(tmp_path: Path, spelling: str) -> None:
+    """`--force --path ./outputs/core_rows` over this import's own pointer re-imported it on main, but the index
+    lists it as `outputs/core_rows`, so it was refused as another output's import. One spelling per output: it
+    re-imports in place, and dvc is given the plain path, so the pointer records what it always did.
+    Mutation: drop the normalisation -> refused, red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_with_primary("outputs/core_rows/"))
+    fake = _FakeDvcOps()
+    pointer = tmp_path / "data_demo_map" / "outputs" / "core_rows.dvc"
+    pointer.parent.mkdir(parents=True)
+    _an_import_of(pointer, "outputs/core_rows/")
+
+    import_product(client, fake, "demo_map", path=spelling, cwd=tmp_path, dest_root=tmp_path, force=True)
+
+    assert [(c.path, c.dest) for c in fake.calls] == [("outputs/core_rows", pointer.with_suffix(""))]
 
 def test_import_never_clobbers_another_products_import(tmp_path: Path) -> None:
     """The harm the namespace rules exist to prevent, via the vector the

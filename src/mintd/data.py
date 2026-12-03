@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import shlex
 import shutil
 import tempfile
@@ -237,6 +238,9 @@ def import_product(
             factory = producer_view_factory or ProducerView.at
             path = factory(repo_url, rev).primary_or_raise()
         selected = _resolve_paths(dumped, path=path, name=name)
+    # One spelling per output: `./data/x`, `data//x` and `data/y/../x` are `data/x`, so the index finds this
+    # import's own pointer and the pointer records what the plain spelling would. A trailing `/` stays.
+    selected = [posixpath.normpath(p) + ("/" if p.endswith("/") else "") for p in selected]
     paths = _drop_nested_paths(selected, reporter=reporter)
     if all_outputs and reporter is not None:
         declared = [d.rstrip("/") for d in _tracked_output_targets(dumped)]
@@ -1094,7 +1098,8 @@ def _import_destination(
         target_dvc = existing
         dest = existing.with_suffix("")
     elif _pointer_at(target_dvc):
-        _refuse_unlisted_pointer(target_dvc, dest, p, name=name, repo_url=repo_url, cwd=cwd)
+        _refuse_unlisted_pointer(target_dvc, dest, p, name=name, repo_url=repo_url, cwd=cwd,
+                                 bumpable=nested_root.parent == physical(cwd / "data" / "imports"))
     elif dest.is_symlink() or dest.resolve().exists():
         # Something no pointer records is in the way: dvc imports INTO a
         # folder, a level down, and the landed check counts what it held
@@ -1110,37 +1115,42 @@ def _import_destination(
 
 
 def _refuse_unlisted_pointer(
-    target_dvc: Path, dest: Path, p: str, *, name: str, repo_url: str, cwd: Path,
+    target_dvc: Path, dest: Path, p: str, *, name: str, repo_url: str, cwd: Path, bumpable: bool,
 ) -> None:
     """Always raise for the pointer at ``target_dvc``, which the index doesn't list under ``p``, with or without
     `--force`: that re-imports this output and never replaces another, whether another product's import, this
     product's import of another output, or a pointer that isn't an import (`dvc add`, `dvc import-url`). Each
-    hint works as printed: removing the pointer alone leaves its folder, which the next import refuses as a stray."""
+    hint works as printed: removing the pointer alone leaves its folder, which the next import refuses as a stray;
+    `--bump` reads only `data/imports`, so its line comes only for an import there (``bumpable``); and dvc reads
+    every `.dvc` in the project, so one with no `outs` fails an import anywhere until it is moved."""
     from ._registry_git_ops import https_remote
+    from .imports import _read_yaml
 
     where, out = _shown(target_dvc, cwd), p.rstrip("/")
     held = [_where(dest, cwd)] if dest.is_symlink() or dest.exists() else []
     remove = _command(["rm", "-r", "--", *held], target_dvc, cwd)
-    elsewhere = "or import somewhere else with --dest-root"
+    elsewhere = "import somewhere else with --dest-root"
     try:
         dep = DataDependency.from_dvc_file(target_dvc)
     except NotAnImportError:
+        move = "move it, and what it tracks, out of the way"
         raise ImportDestinationExists(
             f"{where} is not a `dvc import` pointer (`dvc add` or `dvc import-url` wrote it, or it isn't a "
             f"pointer); nothing was imported there",
-            hint=f"move it, and what it tracks, out of the way\n{elsewhere}",
+            hint=f"{move}\nor {elsewhere}" if _read_yaml(target_dvc).get("outs") else move,
         ) from None
     if https_remote(dep.producer_repo) != https_remote(repo_url):
         raise ImportDestinationExists(
             f"{where} imports {dep.producer_repo}, not {repo_url}: another product's import; nothing was "
             f"imported there",
-            hint=f"import somewhere else with --dest-root\nor remove that import first:\n{remove}",
+            hint=f"{elsewhere}\nor remove that import first:\n{remove}",
         )
     theirs = dep.output_path.rstrip("/")
     bump = shlex.join(["mintd", "import", name, "--bump", "--path", theirs])
     raise ImportDestinationExists(
         f"{where} imports {theirs!r} of {name!r}, not {out!r}; nothing was imported there",
-        hint=f"to update that import:\n{bump}\n{elsewhere}\nor remove it first, to import {out} here:\n{remove}",
+        hint="\nor ".join([*([f"to update that import:\n{bump}"] if bumpable else []), elsewhere,
+                           f"remove it first, to import {out} here:\n{remove}"]),
     )
 
 
