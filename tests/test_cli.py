@@ -327,9 +327,11 @@ def test_cli_data_add_prints_dvc_path(
                                             "to commit it: git add ../results/table.csv"]),
     (True, "", "scratch/x.csv", ["git ignores this path's pointer, so DVC won't write it",
                              "put data under data/, where git keeps the pointers"]),
+    (True, "", "scratch/results/x.csv", ["git ignores this path's pointer, so DVC won't write it",
+                                         "put data under data/, where git keeps the pointers"]),
     (False, "", "raw/x.csv", ["check the path exists inside a DVC project; 'mintd init' scaffolds one"]),
 ], ids=["results", "results-a-name-with-a-space", "from-inside-results", "from-a-sibling-folder",
-        "another-ignored-folder", "outside-a-dvc-project"])
+        "another-ignored-folder", "a-results-folder-inside-another-ignored-one", "outside-a-dvc-project"])
 def test_data_add_that_dvc_refuses_says_why(tmp_path: Path, capsys: pytest.CaptureFixture[str],
                                             monkeypatch: pytest.MonkeyPatch, real_dvc, dvc_project: bool,
                                             run_from: str, path: str, hint: list[str]) -> None:
@@ -337,7 +339,7 @@ def test_data_add_that_dvc_refuses_says_why(tmp_path: Path, capsys: pytest.Captu
     the hint says so and gives the git command, from any folder of the project; under another ignored folder it
     says why and where data goes; outside a DVC project the hint is the generic one. Mutations: the generic hint
     for every failure; the results/ hint for any ignored path; results/ read from the current folder, not the
-    project's root; the path unquoted -> red."""
+    project's root; results/ matched anywhere in the path; the path unquoted -> red."""
     from tests._harness.git import _git
 
     for key, value in real_dvc.env.items():
@@ -349,7 +351,7 @@ def test_data_add_that_dvc_refuses_says_why(tmp_path: Path, capsys: pytest.Captu
         (tmp_path / ".gitignore").write_text(scaffold + "/scratch/\n", encoding="utf-8")
     here = tmp_path / run_from
     here.mkdir(exist_ok=True)
-    (here / path).parent.mkdir(exist_ok=True)
+    (here / path).parent.mkdir(parents=True, exist_ok=True)
     (here / path).write_text("x\n", encoding="utf-8")
     monkeypatch.chdir(here)
     assert cli.main(["data", "add", path]) == 1
