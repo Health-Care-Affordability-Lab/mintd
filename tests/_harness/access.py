@@ -49,11 +49,12 @@ def answer_access_check(argv: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def clear_access_caches() -> None:
-    """What mintd reads once per process: gh's login, and each producer's check.
-    conftest clears both before every test; a test that changes gh's state
-    partway through clears them again."""
+    """What mintd reads once per process: gh's login, which accounts can see a
+    repo, and each producer's check. conftest clears them before every test;
+    a test that changes gh's state partway through clears them again."""
     from mintd import _registry_git_ops
 
     _registry_git_ops._gh_state.cache_clear()
+    _registry_git_ops._who_sees.cache_clear()
     _registry_git_ops.producer_refusal.cache_clear()
 

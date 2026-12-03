@@ -32,7 +32,7 @@ from .data import (
 )
 from .check import CheckFinding, _resolve_approved_product_url, consumer_walk_failure
 from .producer import MissingPrimaryDataProduct, ProducerView
-from ._dvc_ops import DvcImportPathNotFound, DvcImportRepoUnreachable, DvcImportRevRefused, DvcNotInRepoError, DvcOpError, DvcOps
+from ._dvc_ops import DvcImportCloneFailedHere, DvcImportPathNotFound, DvcImportRepoUnreachable, DvcImportRevRefused, DvcNotInRepoError, DvcOpError, DvcOps
 from ._paths import inside, reads_as_a_drive
 from .errors import MintdError
 from ._dvc_ops import DvcNotInstalled
@@ -93,9 +93,9 @@ class EnclavePullError(DvcOpError):
         elif isinstance(cause, DvcImportRevRefused):
             self.hint = (f"set the pin for this row: mintd enclave add {repo} --pin=<commit>\n"
                          "or edit approved_products[].pin in the manifest")
-        elif isinstance(cause, DvcImportRepoUnreachable):
-            # Its own hint says what to fix first (GitHub access through gh, or the
-            # network); a bare retry would only be refused again.
+        elif isinstance(cause, (DvcImportRepoUnreachable, DvcImportCloneFailedHere)):
+            # Its own hint says what to fix first (GitHub access through gh, the
+            # network, or this computer's disk); a bare retry would fail again.
             self.hint = cause.hint
         else:
             self.hint = f"retry: mintd enclave pull {repo}"

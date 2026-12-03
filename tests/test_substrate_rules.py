@@ -122,7 +122,7 @@ PERMITTED_TARGETS: dict[str, int] = {
     "mintd._fast_sync_ops.subprocess.run": 1,
     # The retry sleep and the boto3 guard live in mintd._s3: same sites, same totals.
     "mintd._s3.time.sleep": 9,
-    "mintd._producer_git_ops.subprocess.run": 7,
+    "mintd._producer_git_ops.subprocess.run": 8,
     "mintd._share_ops._create_s3_client": 2,
     "mintd.check._create_s3_client": 1,
     "mintd._templates._render.importlib.metadata.version": 1,
