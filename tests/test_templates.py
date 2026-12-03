@@ -1249,18 +1249,18 @@ def test_python_data_scaffold_runs_by_its_readme_setup(tmp_path: Path, real_dvc)
             argv = [*in_venv, "-m", "pip", "install", "--no-index", "--disable-pip-version-check", *argv[5:]]
         argvs.append(argv)
 
-    # PATH: dvc and git only, through a folder that holds nothing else.
+    # PATH: dvc and git, and no python. dvc is this environment's own entry point, copied as the installer's
+    # `uv tool install --with-executables-from dvc` copies it: on Windows a dvc.exe, the only kind `uv run` spawns
+    # (a .cmd stand-in is "program not found").
     tools = tmp_path / "tools"
     tools.mkdir()
+    dvc = Path(sysconfig.get_path("scripts")) / ("dvc.exe" if os.name == "nt" else "dvc")
+    shutil.copy2(dvc, tools / dvc.name)
     git = shutil.which("git")
     assert git is not None
-    if os.name == "nt":
-        (tools / "dvc.cmd").write_text(f'@echo off\r\n"{sys.executable}" -m dvc %*\r\n', encoding="utf-8")
-        (tools / "git.cmd").write_text(f'@echo off\r\n"{git}" %*\r\n', encoding="utf-8")
-        path = os.pathsep.join([str(tools), os.path.join(os.environ["SystemRoot"], "System32")])
+    if os.name == "nt":  # git's own folder: Git for Windows' git.exe finds the rest of git relative to itself
+        path = os.pathsep.join([str(tools), os.path.dirname(git), os.path.join(os.environ["SystemRoot"], "System32")])
     else:
-        (tools / "dvc").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m dvc "$@"\n', encoding="utf-8")
-        (tools / "dvc").chmod(0o755)
         (tools / "git").symlink_to(git)
         path = str(tools)
     assert shutil.which("python", path=path) is None
