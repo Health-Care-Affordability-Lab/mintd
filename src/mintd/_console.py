@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional
 import sys
 import logging
+import unicodedata
 from rich.console import Console
 from rich.progress import (
     BarColumn,
@@ -16,6 +17,20 @@ from rich.status import Status
 from rich.text import Text
 
 from .errors import strip_userinfo
+
+
+def unprintable(c: str) -> bool:
+    """A character a terminal acts on or can't print: a control (an escape, a carriage return), a format character
+    (a right-to-left override), a lone surrogate (a name's undecodable byte) or a line or paragraph separator."""
+    return unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp")
+
+
+def for_terminal(text: str) -> str:
+    """``text`` as mintd shows it: no credentials in a URL (`strip_userinfo`), and each unprintable character but a
+    newline and a tab written as Python writes it (``\\x1b``, ``\\u202e``), so a name from the catalog or a file can
+    neither repaint the terminal nor reorder a line. Once: the escaped form is all printable."""
+    return "".join(c.encode("unicode_escape").decode("ascii") if c not in "\n\t" and unprintable(c) else c
+                   for c in strip_userinfo(text))
 
 
 class _ProgressHandle:
@@ -87,7 +102,7 @@ class Reporter:
         # calls Text.from_markup UNCONDITIONALLY -- it does not consult the
         # console's markup setting, so markup=False above does not cover this
         # path. A Text instance is used as-is.
-        rich_status = self._stderr.status(Text(strip_userinfo(msg)))
+        rich_status = self._stderr.status(Text(for_terminal(msg)))
         self._active_status = rich_status
         # Wrap rich.Status in a context manager that ALSO resets
         # ``self._active_status`` on exit. Without the reset, a later
@@ -137,7 +152,7 @@ class Reporter:
         found the other two.
         """
         if self._active_status is not None:
-            self._active_status.update(Text(strip_userinfo(text)))
+            self._active_status.update(Text(for_terminal(text)))
 
     def update_progress_desc(self, msg: str) -> None:
         """Update the active progress widget's description prefix. No-op when
@@ -145,14 +160,14 @@ class Reporter:
         per-output progress like 'Pulling data/final/carrier.parquet (3/9)...'."""
         if self.json_mode or self._active_progress is None or self._progress_task_id is None:
             return
-        self._active_progress.update(self._progress_task_id, description=msg)
+        self._active_progress.update(self._progress_task_id, description=for_terminal(msg))
 
     def _line(self, text: str) -> None:
         """A message line to stderr, printed whole however long (soft_wrap):
         messages carry the paths and commands mintd offers, and rich wrapped
         them at the width, after a `/` or between `rm -r` and `--`, so a
         line-by-line copy named another folder."""
-        self._stderr.print(strip_userinfo(text), soft_wrap=True)
+        self._stderr.print(for_terminal(text), soft_wrap=True)
 
     def info(self, msg: str) -> None:
         if self.level >= 1 and not self.json_mode:
@@ -172,7 +187,7 @@ class Reporter:
     def error(self, msg: str, *, hint: Optional[str] = None) -> None:
         self._line(f"error: {msg}")
         if hint:
-            for line in hint.splitlines():
+            for line in hint.rstrip("\n").split("\n"):  # a \r or U+2028 is escaped, not a new hint line
                 self._line(f"  hint: {line}")
 
     def result(self, payload: Any, *, pretty: Optional[Callable[[Any], str]] = None) -> None:
@@ -184,7 +199,7 @@ class Reporter:
             # Pretty mode: write to stdout directly (no rich wrapping). The
             # pretty callable has already formatted its output; rich.Console
             # would terminal-width-wrap long lines, breaking --detailed mode.
-            text = strip_userinfo(pretty(payload) if pretty else str(payload))
+            text = for_terminal(pretty(payload) if pretty else str(payload))
             sys.stdout.write(text)
             if not text.endswith("\n"):
                 sys.stdout.write("\n")
@@ -234,7 +249,7 @@ class Reporter:
             tail, self._stderr_buf = self._stderr_buf, ""
             visible = strip_userinfo(tail[tail.rfind("\r") + 1:].rstrip())
             if visible and not self.json_mode:
-                self._stderr.print(visible)
+                self._stderr.print(visible, soft_wrap=True)
 
     def _print_child_line(self, line: str) -> None:
         # Final state of any \r-overwritten ticks. soft_wrap/highlight off
@@ -271,7 +286,7 @@ class Reporter:
             visible = line[line.rfind("\r") + 1:] if "\r" in line else line
             visible = strip_userinfo(visible.rstrip())
             if visible:
-                self._stderr.print(visible)
+                self._stderr.print(visible, soft_wrap=True)
         # Now buffer has the in-flight tail (no \n). Find the last
         # complete tick — text between the second-to-last \r and the last
         # \r. Anything after the last \r is partial and stays buffered.
@@ -318,7 +333,7 @@ class Reporter:
             self._active_status.stop()
             self._active_status = None
         prog = Progress(
-            TextColumn("[progress.description]{task.description}"),
+            TextColumn("{task.description}", style="progress.description", markup=False),  # a path, never markup
             BarColumn(),
             DownloadColumn(),
             TransferSpeedColumn(),
@@ -326,7 +341,7 @@ class Reporter:
             console=self._stderr,
             transient=True,  # bar erased on exit; scrollback stays clean
         )
-        task_id = prog.add_task(desc, total=total)
+        task_id = prog.add_task(for_terminal(desc), total=total)
         self._active_progress = prog
         self._progress_task_id = task_id
 
@@ -334,7 +349,7 @@ class Reporter:
             prog.update(task_id, advance=n)
 
         def set_desc(text: str) -> None:
-            prog.update(task_id, description=text)
+            prog.update(task_id, description=for_terminal(text))
 
         try:
             with prog:
@@ -350,7 +365,7 @@ class Reporter:
                 # Text(), like status() and _set_spinner: this REBUILDS the
                 # spinner, so it is a Spinner construction site and parses
                 # markup just like the others.
-                self._active_status = self._stderr.status(Text(base))
+                self._active_status = self._stderr.status(Text(for_terminal(base)))
                 self._active_status.start()
 
     def install_log_bridge(self) -> None:

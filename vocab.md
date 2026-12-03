@@ -395,6 +395,10 @@ External commands are spawned behind Protocols that tests replace with fakes: `D
 
 Why: one seam normalizes subprocess failures into typed exceptions and lets implementations be swapped without touching callers. mintd parses git's stderr, so a translated `fatal:` line would silently stop matching. dvc telemetry is off because an unannounced outbound request on project creation is a governance question for enclave and lab-only projects.
 
+### Terminal output (`Reporter`, `for_terminal`) ([src/mintd/_console.py](src/mintd/_console.py))
+
+Every message line (info, success, warning, error, hint, debug, a logged line), a result's text, the spinner label and the progress description go through `for_terminal`. It drops a URL's credentials, and writes each character a terminal acts on or can't print (`unprintable`: a control, a format character such as a right-to-left override, a lone surrogate, a line or paragraph separator), but a newline and a tab, as Python writes it (`\x1b`, `\u202e`). `--json` output is left to `json.dumps`, which writes those as `\u001b`, so a reader decodes them back. Not covered: what `cli.py` and `config_ops.py` write with `print()`, and a child's own output (git, dvc), which passes through as the child wrote it.
+
 ### `mintd init`: project types, classification tier, resume sentinel
 
 **Project types and scaffold names**: `mintd init <type> <name>` takes `data`, `code`, `project` or `enclave`. The folder and `full_name` are `data_<name>`, `prj_<name>`, `enclave_<name>`, or the bare name for `code`. `dvc init` runs for every type except `enclave`.

@@ -1,0 +1,1 @@
++6: every line, label and result the Reporter prints escapes a character a terminal acts on
