@@ -2888,7 +2888,7 @@ def _handle_config_validate(args: argparse.Namespace) -> int:
         if s3_step is not None and s3_step.status == "ok":
             try:
                 config = Config.load(args.path)
-                endpoint = config.storage_endpoint or "default AWS endpoint"
+                endpoint = config_ops.shown(config.storage_endpoint or "default AWS endpoint")
                 profile = _s3.resolve_profile({}, config.aws_profile_name)[0] or "default"
             except Exception:
                 endpoint, profile = "default AWS endpoint", "default"

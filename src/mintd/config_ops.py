@@ -107,6 +107,16 @@ def shown(value: object) -> str:
     return strip_userinfo(_credentials_out(str(value)))
 
 
+def _masked(value: object) -> object:
+    """``value`` with ``shown`` applied to every string in it, lists and mappings walked: masked before it is
+    quoted, since a quote in front of a URL hides its scheme from ``_credentials_out``."""
+    if isinstance(value, dict):
+        return {_masked(k): _masked(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_masked(v) for v in value]
+    return shown(value) if isinstance(value, str) else value
+
+
 def render_config(config: Config, *, json_out: bool = False, for_display: bool = False) -> str:
     """Render ``config`` as YAML (default) or JSON.
 
@@ -115,7 +125,8 @@ def render_config(config: Config, *, json_out: bool = False, for_display: bool =
     ``Path`` values serialize as strings (matters for both YAML and JSON
     paths through ``yaml.safe_dump``). ``for_display`` passes each value
     through ``shown``: for printing only, as the file must keep a URL's
-    credentials.
+    credentials. What ``config show`` and setup's echo print is rendered so,
+    so pasting it back through ``--from FILE`` saves each URL without them.
     """
     import json
 
@@ -363,7 +374,7 @@ def _check_bucket(
             message=f"failed to create S3 client: {type(e).__name__}: {e}",
             bucket=bucket,
         )
-    via = f" via {endpoint_url}" if endpoint_url else ""
+    via = f" via {shown(endpoint_url)}" if endpoint_url else ""
     start = time.monotonic()
     try:
         client.head_bucket(Bucket=bucket)
@@ -511,6 +522,10 @@ def _ask(label: str, description: str | None, current: object, check, *, prompt_
     print(f"  {description}")
     for _ in range(_TRIES):
         raw = _prompt_field(label, current, prompt_fn=prompt_fn)
+        if raw and current is not None and raw == shown(current) != str(current):
+            # The masked text typed back: most likely "no change", and saving it would drop the token unseen.
+            print(f"  kept the credentials saved in {label}; to drop them: mintd config setup --set {label}={raw}")
+            raw = ""
         value = current if raw == "" else raw
         if value is None:
             return None
@@ -537,7 +552,7 @@ def _ask_timeouts(current: object, path: Path, *, prompt_fn=input) -> dict:
     if current is None:
         current = {}
     elif not isinstance(current, dict):
-        print(f"  timeouts in {path} isn't a mapping ({shown(repr(current))}); starting from the defaults")
+        print(f"  timeouts in {path} isn't a mapping ({_masked(current)!r}); starting from the defaults")
         current = {}
     parts = {}
     for part, info in Timeouts.model_fields.items():

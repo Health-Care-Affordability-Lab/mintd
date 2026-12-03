@@ -1013,6 +1013,7 @@ _ENDPOINT = "https://AKIAEXAMPLE:SEKRET2@s3.example.com"
 @pytest.mark.parametrize("value, expected", [
     (_REGISTRY, "https://e.com/r.git"),
     ("https://u:p@SEKRET@e.com/r.git", "https://e.com/r.git"),  # an unencoded "@" in the password
+    ("https://user:SEKRET@[::1]:8443/r.git", "https://[::1]:8443/r.git"),  # an IPv6 host keeps its brackets and port
     (repr("https://SEKRETTOKEN@e.com/r.git"), "'https://e.com/r.git'"),  # a token, quoted: the backstop takes it
     ("u:SEKRET@host:repo.git", "u@host:repo.git"),
     ("git@github.com:o/r.git", "git@github.com:o/r.git"),
@@ -1065,17 +1066,60 @@ def test_return_at_a_redacted_prompt_saves_the_real_url(
     assert (written["registry_url"], written["storage_endpoint"]) == (_REGISTRY, _ENDPOINT)
 
 
-@pytest.mark.parametrize("timeouts", ["https://u:SEKRET@e.com/x", "https://SEKRETTOKEN@e.com/x"])
+@pytest.mark.parametrize(("timeouts", "printed"), [
+    ("https://u:SEKRET@e.com/x", "'https://e.com/x'"),
+    ("https://SEKRETTOKEN@e.com/x", "'https://e.com/x'"),
+    ("'https://SEKRET#1@e.com/x'", "'https://e.com/x'"),
+    ("'https://tok@SEKRET@e.com/x'", "'https://e.com/x'"),
+    ("['https://u:p#SEKRET1@a.com/r', 'https://u:p#SEKRET2@b.com/r']", "['https://a.com/r', 'https://b.com/r']"),
+    ("['https://SEKRET#1@a.com/r']", "['https://a.com/r']"),
+])
 def test_a_timeouts_that_is_a_url_shows_no_credentials_in_the_notice(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path, timeouts: str,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path, timeouts: str, printed: str,
 ) -> None:
-    """Mutation: print the value with !r -> red."""
+    """Masked before it is quoted, each string in a list too. Mutations: print the value with !r -> red; mask
+    the quoted text (`shown(repr(...))`) -> the "#", "@@" and list cases red."""
     p = tmp_path / "cfg.yaml"
     p.write_text(f"timeouts: {timeouts}\n")
     prompt, seen = _recording_prompt(capsys)
     interactive_setup(p, prompt_fn=prompt, aws_credentials_path=creds)
-    assert f"timeouts in {p} isn't a mapping ('https://e.com/x'); starting from the defaults" in seen[2][0]
+    assert f"timeouts in {p} isn't a mapping ({printed}); starting from the defaults" in seen[2][0]
     assert "SEKRET" not in seen[2][0]
+
+
+@pytest.mark.parametrize(("saved", "kept"), [(_REGISTRY, True), ("https://e.com/r.git", False)])
+def test_the_masked_url_typed_back_keeps_the_saved_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path, saved: str, kept: bool,
+) -> None:
+    """The prompt shows `https://e.com/r.git`; typing that back most likely means "no change", so a saved URL with
+    credentials is kept, and one line says how to drop them. A saved URL without any is just itself, no line.
+    Mutations: save the typed text -> the token is gone, red; drop the `!= str(current)` guard -> a line for a
+    URL with nothing to keep, red."""
+    p = tmp_path / "cfg.yaml"
+    p.write_text(f"registry_url: '{saved}'\n")
+    prompt, seen = _recording_prompt(capsys, "https://e.com/r.git")
+    interactive_setup(p, prompt_fn=prompt, aws_credentials_path=creds)
+    assert yaml.safe_load(p.read_text(encoding="utf-8"))["registry_url"] == saved
+    line = ("  kept the credentials saved in registry_url; to drop them: "
+            "mintd config setup --set registry_url=https://e.com/r.git")
+    assert any(line in printed for printed, _ in seen) is kept
+
+
+@pytest.mark.parametrize("how", ["from", "migrate-v1"])
+def test_from_and_migrate_v1_write_the_real_url_and_echo_it_masked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], how: str,
+) -> None:
+    """Mutation: write the display render (`for_display=True`) in apply_from_file or apply_migrate_v1 -> red."""
+    from mintd import cli
+
+    src = tmp_path / "source.yaml"
+    src.write_text(yaml.safe_dump({"registry_url": _REGISTRY, "storage_endpoint": _ENDPOINT} if how == "from"
+                                  else {"registry": {"url": _REGISTRY}, "storage": {"endpoint": _ENDPOINT}}))
+    p = tmp_path / "cfg.yaml"
+    assert cli.main(["config", "setup", "--path", str(p), f"--{how}", str(src)]) == 0
+    assert "SEKRET" not in capsys.readouterr().out
+    written = yaml.safe_load(p.read_text(encoding="utf-8"))
+    assert (written["registry_url"], written["storage_endpoint"]) == (_REGISTRY, _ENDPOINT)
 
 
 @pytest.mark.parametrize("dry_run", [False, True])

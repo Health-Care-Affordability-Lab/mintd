@@ -258,6 +258,29 @@ def test_a_url_with_credentials_in_a_step_is_printed_without_them(
     assert "user:pass" not in out and host in out
 
 
+@pytest.mark.parametrize("password", ["p@SEKRET", "p#SEKRET", "p?SEKRET"])
+@pytest.mark.parametrize("json_out", [False, True])
+def test_the_endpoint_is_named_without_its_credentials(
+    aws: Path, tmp_path: Path, monkeypatch, capsys, password: str, json_out: bool,
+) -> None:
+    """A password holding "@", "#" or "?" stops strip_userinfo's regex, so the s3 step's "via" and the success
+    line printed it. The bucket answers through a stub: botocore itself refuses such an endpoint, in its own
+    words. Mutations: name the endpoint without `shown` in the s3 step -> red; in the success line -> red."""
+    _env_keys(monkeypatch)
+
+    class _Bucket:
+        def head_bucket(self, Bucket: str) -> dict:
+            return {}
+
+    monkeypatch.setattr(_s3, "create_client", lambda *a, **k: _Bucket())
+    path = _config(tmp_path, f"storage_endpoint: 'https://user:{password}@s3.example.com'\n"
+                             "storage_bucket_prefix: example-lab-data\n")
+    assert cli.main([*(["--json"] if json_out else []), "config", "validate", "--path", str(path)]) == 0
+    out = capsys.readouterr()
+    assert "SEKRET" not in out.out + out.err and "via https://s3.example.com" in out.out
+    assert json_out or "via https://s3.example.com (profile" in out.err
+
+
 @pytest.mark.parametrize(("prefix", "flag"), [
     pytest.param("journey-bucket", None, id="the-config-bucket"),
     pytest.param(None, "journey-bucket", id="the-flag"),
