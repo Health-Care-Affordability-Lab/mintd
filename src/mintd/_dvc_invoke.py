@@ -13,6 +13,25 @@ def dvc_cmd() -> list[str]:
     return [sys.executable, "-m", "dvc"]
 
 
+# What `mintd data pull --dvc-arg` passes to dvc pull, each with whether it takes the next arg as its
+# value. An allow-list, so dvc's --force, which deletes changed files no cache holds, can't get through
+# as --fo, as a cluster like -vf, or by a flag a later dvc adds.
+PULL_DVC_ARGS = {"-v": False, "--verbose": False, "-j": True, "--jobs": True, "-r": True, "--remote": True}
+
+
+def refused_pull_arg(args: list[str]) -> str | None:
+    """The first of ``args`` that is neither in ``PULL_DVC_ARGS`` nor the value after one that takes it."""
+    value_next = False
+    for a in args:
+        if value_next and not a.startswith("-"):
+            value_next = False
+        elif a in PULL_DVC_ARGS:
+            value_next = PULL_DVC_ARGS[a]
+        elif a.partition("=")[0] not in ("--jobs", "--remote"):
+            return a
+    return None
+
+
 def dvc_env() -> dict[str, str]:
     """Return the subprocess env for invoking dvc: the parent env plus
     ``DVC_NO_ANALYTICS``.

@@ -23,6 +23,11 @@ SUPPORTED_EXTENSIONS = {".csv", ".dta", ".json", ".parquet"}
 
 DEFAULT_MISSING_VALUES = ["", "NA", "."]
 
+# A value a number would change: a leading zero before a digit, or 16 or more digits before any point (past 2**53 a
+# double rounds). A CSV column holding one is typed as text. The scaffold's schema writers and its Stata ingest carry
+# the same pattern.
+TEXT_SHAPED = r"^\s*[+-]?(0[0-9]|[0-9]{16})"
+
 
 class SchemaExtraNotInstalled(MintdError):
     """Raised when `mintd data schema generate` runs without the `[schema]` extra.
@@ -102,7 +107,11 @@ def _read_dataframe(file_path: Path) -> Any:
     pd = _lazy_pandas()
     ext = file_path.suffix.lower()
     if ext == ".csv":
-        return pd.read_csv(file_path)
+        df, text = pd.read_csv(file_path), pd.read_csv(file_path, dtype=str)
+        for col in df.columns:  # the file holds 09001: its schema says string
+            if text[col].str.match(TEXT_SHAPED, na=False).any():
+                df[col] = text[col]
+        return df
     if ext == ".dta":
         return pd.read_stata(file_path, convert_categoricals=False)
     if ext == ".json":

@@ -30,6 +30,7 @@ from ._dvc_ops import (
     DvcPullError,
     DvcPullRefused,
     DvcPushResult,
+    DvcStageListError,
     DvcStorageKeyError,
     pull_retry_hint,
 )
@@ -1143,7 +1144,7 @@ def data_push(
     for pipeline in pipelines:
         try:
             names = dvc_ops.stage_names(cwd=project_path / Path(pipeline).parent)
-        except DvcOpError as exc:
+        except DvcStageListError as exc:  # dvc can't read it; a missing dvc says so itself (exit 2)
             raise PushRefused(f"nothing was written or pushed: dvc can't read {pipeline}, so mintd can't tell "
                               f"which of its stages a push would skip: {exc}",
                               hint=f"fix {pipeline}, then push") from exc

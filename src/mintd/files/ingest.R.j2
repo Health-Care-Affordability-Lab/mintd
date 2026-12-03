@@ -75,16 +75,20 @@ main <- function() {
       logger$log("Processing: ", basename(raw_file))
       # ----------------------------------------------------------------------
       # CUSTOMIZE: read each raw format, normalize, write to intermediate.
-      #   CSV:     df <- read_csv(raw_file, show_col_types = FALSE)
+      #   CSV:     df <- read_csv(raw_file, col_types = cols(.default = col_character()), na = "")
       #   Excel:   df <- readxl::read_excel(raw_file)
+      #            (a number cell formatted 00000 reads as its number: format that column as text)
       # ----------------------------------------------------------------------
-      df <- read_csv(raw_file, show_col_types = FALSE)
+      # Every column is read as text, so values reach data/final as written:
+      # 09001 keeps its zero, a long ID every digit, and the text NA stays NA.
+      # Convert a column on purpose in parse_and_clean: mutate(amount = as.numeric(amount))
+      df <- read_csv(raw_file, col_types = cols(.default = col_character()), na = "")
       logger$log("  Loaded ", nrow(df), " rows, ", ncol(df), " columns")
 
       df <- parse_and_clean(df, logger)
 
       output_file <- file.path(INTERMEDIATE_DIR, basename(raw_file))
-      write_csv(df, output_file)
+      write_csv(df, output_file, na = "")  # an empty cell stays empty
       logger$log("  Wrote: ", basename(output_file))
     }
   }

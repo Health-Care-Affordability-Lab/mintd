@@ -1,0 +1,1 @@
++19: config setup's prompts and echo, config show, config validate (its own lines and botocore's error text) and setup's not-a-mapping notice print a URL setting without its credentials, through one helper; typing the masked URL back at the prompt keeps the saved one

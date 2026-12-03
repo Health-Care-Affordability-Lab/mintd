@@ -88,14 +88,17 @@ def run_streaming(
     # underlying buffered streams with newline="" so \r is preserved as-is.
     # Skip the re-wrap on test fakes whose stdout/stderr aren't real
     # TextIOWrapper instances (no .detach()).
+    # errors="replace": a byte that isn't UTF-8 (a file name from a producer's
+    # tree) reads as U+FFFD. Strict, it raised a ValueError the reader takes
+    # for a closed stream, and lost the lines after it, git's reason among them.
     import io
     if proc.stdout is not None and hasattr(proc.stdout, "detach"):
         proc.stdout = io.TextIOWrapper(
-            proc.stdout.detach(), encoding="utf-8", newline="", line_buffering=True,
+            proc.stdout.detach(), encoding="utf-8", errors="replace", newline="", line_buffering=True,
         )
     if proc.stderr is not None and hasattr(proc.stderr, "detach"):
         proc.stderr = io.TextIOWrapper(
-            proc.stderr.detach(), encoding="utf-8", newline="", line_buffering=True,
+            proc.stderr.detach(), encoding="utf-8", errors="replace", newline="", line_buffering=True,
         )
 
     last_line_at = [clock()]
