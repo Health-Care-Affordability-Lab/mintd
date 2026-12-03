@@ -130,7 +130,9 @@ def test_a_push_and_a_pull_dvc_fails_show_dvc_s_error_once(producer, s3_server, 
     (producer / "data" / "final" / "a.csv").unlink()
     assert cli.main(["data", "pull"]) == 1
     err = _out(capsys)
-    assert err.count("failed to pull data from the cloud") == err.count("error: cannot pull ") > 0, err
+    assert err.count("error: cannot pull ") == 2, err
+    # dvc's own line never shows; its words do, inside mintd's error (a target mintd words itself quotes none)
+    assert "ERROR: failed to pull data from the cloud" not in err and "failed to pull data from the cloud" in err, err
     assert "for following targets:" in err and "for following targets: " in err, err  # dvc's lines kept apart
 
 
