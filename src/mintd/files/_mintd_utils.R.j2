@@ -18,6 +18,9 @@ INTERMEDIATE_DIR <- "../data/intermediate"
 FINAL_DIR <- "../data/final"
 ANALYSIS_DIR <- "../data/analysis"
 LOGS_DIR <- "../logs"
+# A value a number would change: a leading zero before a digit, or 16 or more
+# digits before any point (past 2^53 a double rounds). Its column is text.
+TEXT_SHAPED <- "^\\s*[+-]?(0[0-9]|[0-9]{16})"
 
 #' Get standard data directory paths
 #'
@@ -241,6 +244,10 @@ generate_data_schema <- function(data_path, output_path = NULL, allow_numeric_co
     if (ext == "csv") {
       # check.names = FALSE: publish the data's own column names, not R-safe rewrites.
       df <- read.csv(data_path, stringsAsFactors = FALSE, check.names = FALSE)
+      text <- read.csv(data_path, colClasses = "character", check.names = FALSE)
+      for (i in seq_along(df)) {  # the file holds 09001: its schema says string
+        if (any(grepl(TEXT_SHAPED, text[[i]]))) df[[i]] <- text[[i]]
+      }
     } else if (ext == "json") {
       df <- jsonlite::fromJSON(data_path)
       if (!is.data.frame(df)) {
