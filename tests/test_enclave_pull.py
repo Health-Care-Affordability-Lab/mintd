@@ -364,6 +364,38 @@ def test_an_unreachable_producer_keeps_its_own_hint(tmp_path):
     assert ei.value.hint == cause.hint and cause.hint
     assert "retry: mintd enclave pull" not in ei.value.hint
 
+def test_a_missing_dvc_keeps_its_install_hint_and_exit_2(tmp_path):
+    """dvc missing in an enclave that already has `.dvc/`: the import is the first dvc call. The error names the
+    producer but keeps dvc's install hint and exit 2, as from any verb, not "retry", which fails the same way.
+    Mutation: drop the DvcNotInstalled branch -> "retry: …" at exit 1, red."""
+    from mintd._dvc_ops import DvcNotInstalled
+    from mintd.enclave import EnclavePullError
+
+    cause = DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.")
+
+    class _NoDvcOps:
+        def init(self, *, cwd=None):
+            raise AssertionError("the enclave has .dvc/ already")
+
+        def import_(self, repo_url, path, dest, cwd, rev, force, extra_args=None):
+            raise cause
+
+    (tmp_path / ".dvc").mkdir()
+    m_path = tmp_path / "enclave_manifest.yaml"
+    EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="repo-b", registry_entry="e", pin="1"),
+    ]).save(m_path)
+
+    def factory(url, pin):
+        class View:
+            def primary_or_raise(self): return "out"
+        return View()
+
+    with pytest.raises(EnclavePullError) as ei:
+        enclave_pull(_Client(), _NoDvcOps(), manifest_path=m_path, producer_view_factory=factory)
+    assert (ei.value.exit_code, ei.value.hint) == (2, cause.hint)
+    assert "mintd's bundled dvc is missing" in str(ei.value)
+
 # Slice 47 — lazy `dvc init` so a fresh enclave (no `.dvc/`) pulls without a
 # manual `dvc init`.
 

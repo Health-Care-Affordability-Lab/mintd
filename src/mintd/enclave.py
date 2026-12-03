@@ -35,6 +35,7 @@ from .producer import MissingPrimaryDataProduct, ProducerView
 from ._dvc_ops import DvcImportPathNotFound, DvcImportRepoUnreachable, DvcImportRevRefused, DvcNotInRepoError, DvcOpError, DvcOps
 from ._paths import inside, reads_as_a_drive
 from .errors import MintdError
+from ._dvc_ops import DvcNotInstalled
 
 if TYPE_CHECKING:
     from ._console import Reporter
@@ -80,7 +81,9 @@ class EnclavePullError(DvcOpError):
         super().__init__(f"failed to pull {repo!r}: {cause}")
         self.repo = repo
         self.cause = cause
-        if isinstance(cause, DvcNotInRepoError):
+        if isinstance(cause, DvcNotInstalled):  # as from any verb: install dvc, exit 2; a retry fails the same way
+            self.hint, self.exit_code = cause.hint, cause.exit_code
+        elif isinstance(cause, DvcNotInRepoError):
             self.hint = (
                 "enclave is not DVC-initialized; re-run `mintd enclave pull` "
                 "(it initializes DVC automatically) or run `dvc init` once"

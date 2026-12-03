@@ -5431,6 +5431,33 @@ def test_a_missing_dvc_exits_2_with_the_install_hint(
     assert "hint: install DVC: pip install 'dvc[s3]'" in err
 
 
+def test_a_missing_dvc_beside_a_pipeline_exits_2_from_push_and_pull(
+    patched_clients, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Push lists each pipeline's stages before writing anything, and pull lists them to skip stale lock entries.
+    With dvc missing, push said "dvc can't read dvc.yaml … fix dvc.yaml" at exit 1; both now say to install dvc.
+    Mutation: push catches DvcOpError around the stage list again -> rc 1, red."""
+    import yaml
+
+    from mintd._dvc_ops import DvcNotInstalled
+
+    _, dvc_ops = patched_clients
+    missing = DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.")
+    dvc_ops.stage_names_raises = dvc_ops.pull_raises = dvc_ops.push_raises = missing
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".dvc").mkdir()
+    (tmp_path / ".dvc" / "config").write_text('[core]\n    remote = origin\n[remote "origin"]\n    url = s3://b/p\n')
+    (tmp_path / "dvc.yaml").write_text("stages:\n  build:\n    cmd: echo b > b.csv\n    outs: [b.csv]\n")
+    (tmp_path / "dvc.lock").write_text(yaml.safe_dump({"schema": "2.0", "stages": {"build": {
+        "cmd": "echo b > b.csv", "outs": [{"path": "b.csv", "hash": "md5", "md5": "0" * 32, "size": 2}]}}}))
+
+    for argv in (["data", "push"], ["data", "pull"]):
+        assert cli.main(argv) == 2, argv
+        err = " ".join(capsys.readouterr().err.split())
+        assert "error: mintd's bundled dvc is missing" in err and "hint: install DVC: pip install 'dvc[s3]'" in err
+        assert "fix dvc.yaml" not in err
+
+
 @pytest.mark.parametrize("how", ["rev-metadata-read", "dvc-clone"])
 def test_a_token_in_the_catalog_url_is_never_printed(
     how: str, patched_clients, tmp_path: Path, capsys: pytest.CaptureFixture[str],
