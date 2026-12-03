@@ -54,7 +54,7 @@ Closing an issue records how it was verified and which follow-ups were filed.
 ## Commits and PRs
 
 - Title: `<area>: <what the user now sees>`, e.g.
-  `publish: the not-valid-semver error now names the value to write back`.
+  `release: the not-valid-semver error now names the value to write back`.
 - PR body: TLDR, Problem (a concrete failing command), Solution, Reviewer notes.
 - Merging a PR makes no release. The maintainer starts one by hand (`RELEASING.md`):
   `release.yml` on `main` with `patch`, or `minor` when a release adds, renames or

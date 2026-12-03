@@ -7,15 +7,15 @@ case below is parametrized `["fake", "real"]`; the real arm is a genuine
 
 **THE BOUNDARY — read this before adding an assertion anywhere in the suite.**
 
-**148 assert-lines** across **eight** modules read `_FakeDvcOps`'s
+**143 assert-lines** across **seven** modules read `_FakeDvcOps`'s
 call-recording attributes — 108 in `test_data_ops.py` alone, then
-`test_data_clone.py` 19, `test_cli.py` 9, `test_publish.py` 5,
+`test_data_clone.py` 19, `test_cli.py` 9,
 `test_enclave_pull.py` 4, `test_dvc_ops_contract.py` 1,
 `test_harness_contract.py` 1, `test_import_rescue.py` 1.
 
 *Re-measured at unit A, which added `cwd` to every recorded call and six
 assertions that read it: 143 across seven modules before, 148 across eight
-after.*
+after. Retiring `mintd publish` took `test_publish.py`'s 5.*
 
 The number is only meaningful with the query that produced it, so here it is
 rather than a bare figure — re-run it instead of trusting this paragraph:

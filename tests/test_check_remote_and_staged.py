@@ -255,13 +255,15 @@ def test_remote_names_a_pin_s3_cant_settle(pushed, answer, why: str) -> None:
     and nothing proves its bytes wrong, nor right.
 
     Mutations: drop a verdict -> nothing reported, red; change one's
-    severity -> red.
+    severity or kind -> red.
     """
     proj, seam, *_ = pushed
     seam.client = _Heads(seam.moto, lambda kw, head: answer(head) if kw["Key"].endswith("/a.csv") else head())
     severity = "error" if why.startswith("S3 gave") else "warning"
+    # A multipart verdict has its own kind: release passes it on the version ID, never an inconclusive one.
+    kind = "remote_unchecked" if severity == "error" else "remote_multipart_unchecked"
     assert _remote(check_project(proj, remote=True)) == [(
-        severity, "remote_unchecked",
+        severity, kind,
         f"data/final.dvc in the working tree and at HEAD: 1 file(s) where {why}: data/final/a.csv")]
     assert cli.main(["check", "--remote", str(proj)]) == (1 if severity == "error" else 0)
 

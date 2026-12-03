@@ -80,7 +80,7 @@ jobs:
           "$mintd" --help
           "$mintd" init --help
           "$mintd" check --help
-          "$mintd" publish --help
+          "$mintd" release --help
           "$mintd" data --help
           "$mintd" init enclave ci-smoke --path "$RUNNER_TEMP"
   windows-shard:
@@ -158,7 +158,7 @@ jobs:
           & $mintd --help
           & $mintd init --help
           & $mintd check --help
-          & $mintd publish --help
+          & $mintd release --help
           & $mintd data --help
           & $mintd init enclave ci-smoke --path $env:RUNNER_TEMP
   windows-test:

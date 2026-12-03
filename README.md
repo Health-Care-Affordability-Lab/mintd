@@ -101,9 +101,9 @@ mintd data push
 # Check metadata.json, and that importers can get every declared output:
 mintd check
 
-# Add the product to the catalog (this opens a PR), then cut a release:
-mintd registry register
-mintd publish
+# Add the product to the catalog once (this opens a PR); later, tag a version importers can name with --rev:
+mintd register
+mintd release
 ```
 
 The commit takes `schemas/v1/schema.json`, which lists the data's column names
@@ -187,8 +187,9 @@ mintd data     import|clone|pull|push|add|verify|remove|schema|list|ls
 mintd cache    push|pull|ls                        Durable file cache for untracked repo files
 mintd share    put|get                             Ephemeral per-user file handoff
 mintd enclave  add|remove|bump|pull|package|verify|list   package: incremental, --resend re-ships
-mintd registry register|update|status|sync|rebuild   Catalog operations; rebuild: each entry from its product
-mintd publish  [version] [--dry-run] [-y]         Cut a versioned release
+mintd register [path]                             Add this project to the catalog (opens a pull request)
+mintd registry status|sync|rebuild                Catalog operations; rebuild: each entry from its product
+mintd release  [patch|minor|major|X.Y.Z] [--dry-run]   Tag a version: metadata.json, commit, tag, push
 mintd config   show|setup|validate
 mintd update   metadata [path]                    Migrate v1 metadata.json → v2
 ```
