@@ -8,7 +8,8 @@ the uploads: after them ``restore`` puts back any pointer record DVC wasn't
 asked to change; if they fail or are interrupted, every pointer file goes back
 byte for byte as it was before ``prepare`` wrote anything.
 ``judge`` then HEADs every pinned version in gate scope and proves its bytes,
-and only its verdict may print a ✓.
+and only its verdict may print a ✓. When it can't, ``put_back_unverified``
+puts the pointer files back as they were before the push too.
 """
 
 from __future__ import annotations
@@ -233,6 +234,9 @@ class Prepared:
     _tmp: tempfile.TemporaryDirectory
     memo: ProofMemo | None = None
     selection: frozenset[str] | None = None
+    #: each pointer file's bytes as the uploads left them, for
+    #: ``put_back_unverified`` to tell the push's writes from a later edit
+    pushed_bytes: dict[str, bytes] = field(default_factory=dict)
 
     @property
     def proven(self) -> set[tuple]:
@@ -319,12 +323,7 @@ def prepare(
             f"current path and can't be re-uploaded: {abbreviate(stuck)}",
             hint="get the files (mintd data pull, or copy them in), then push",
         )
-    pointer_bytes: dict[str, bytes] = {}
-    for rel in [*dvc_files, *_lockfiles(root)]:
-        try:
-            pointer_bytes[rel] = (root / rel).read_bytes()
-        except OSError:  # missing: nothing to put back
-            continue
+    pointer_bytes = _bytes_of(root, [*dvc_files, *_lockfiles(root)])
     try:
         write_repair(root, plan, name)
         snapshot: dict[str, Any] = {}
@@ -386,6 +385,17 @@ def _lockfiles(root: Path) -> list[str]:
     return found
 
 
+def _bytes_of(root: Path, rels: list[str]) -> dict[str, bytes]:
+    """Each file's bytes; a missing one is left out: nothing to put back."""
+    found: dict[str, bytes] = {}
+    for rel in rels:
+        try:
+            found[rel] = (root / rel).read_bytes()
+        except OSError:
+            continue
+    return found
+
+
 def _put_back(root: Path, pointer_bytes: dict[str, bytes]) -> None:
     """Write each pointer file whose bytes changed back as they were, CRLF
     included, as ``write_repair``'s own rollback does. One that can't be
@@ -431,8 +441,24 @@ def uploading(prepared: Prepared | None) -> Iterator[None]:
         raise
     else:
         restore(prepared)
+        prepared.pushed_bytes = _bytes_of(prepared.root, list(prepared.pointer_bytes))
     finally:
         prepared.close()
+
+
+def put_back_unverified(prepared: Prepared) -> tuple[list[str], list[str]]:
+    """After a push ``judge`` couldn't verify: every pointer file the push
+    rewrote, back byte for byte as it was before ``prepare`` wrote anything,
+    as ``uploading`` does when the upload fails, so records that failed the
+    check aren't committed by mistake. The rerun re-attaches what reached S3.
+    A file whose bytes changed again after the uploads is a later edit, which
+    ``judge`` names, and stays as it is. Returns the files put back and the
+    files left."""
+    now = _bytes_of(prepared.root, list(prepared.pointer_bytes))
+    rewritten = [rel for rel, raw in prepared.pointer_bytes.items() if now.get(rel) != raw]
+    back = [rel for rel in rewritten if now.get(rel) == prepared.pushed_bytes.get(rel)]
+    _put_back(prepared.root, {rel: prepared.pointer_bytes[rel] for rel in back})
+    return back, [rel for rel in rewritten if rel not in back]
 
 
 def restore(prepared: Prepared) -> list[str]:

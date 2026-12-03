@@ -1,0 +1,1 @@
++24: a push the check refuses, or S3 will not let it check, puts back every pointer file it rewrote, so records that failed are not committed by mistake

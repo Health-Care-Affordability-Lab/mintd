@@ -51,7 +51,7 @@ from ._fast_sync_ops import FastSyncOps
 from . import _s3
 from ._s3 import S3AccessDenied
 from .errors import MintdError, strip_userinfo, unreachable_repo_hint
-from ._push_verify import judge as judge_push
+from ._push_verify import Gate, Prepared, judge as judge_push, put_back_unverified
 from ._registry_git_ops import RegistryGitOps, SubprocessRegistryGitOps
 from .catalog import (
     CatalogAlreadyExists,
@@ -1199,6 +1199,33 @@ def _skipped_line(skipped: list[str]) -> str:
     return f"skipped {', '.join(skipped)}: DVC never pushes or pulls {it}, because .gitignore rules exclude {it}"
 
 
+def _put_back_lines(back: list[str], left: list[str]) -> list[str]:
+    """What a push that isn't verified did with the pointer files it rewrote (``put_back_unverified``)."""
+    return ([f"put back as before the push, so records it couldn't verify can't be committed by mistake: "
+             f"{abbreviate(back)}"] if back else []) + (
+        [f"left as is, since it changed after the push: {abbreviate(left)}"] if left else [])
+
+
+def _unverified(reporter: Reporter, gate: Gate, prepared: Prepared, remote: str, git_ops: RegistryGitOps,
+                root: Path, skipped: list[str]) -> int:
+    """The push isn't verified: put back the pointer files it rewrote, say so, exit 1."""
+    back, left = put_back_unverified(prepared)
+    if reporter.json_mode:
+        try:
+            pointers: list[str] | None = [p for p in git_ops.uncommitted_pointers(root) if p not in skipped]
+        except GitOpError:
+            pointers = None
+        reporter.result({"remote": remote, "verify": gate.counts, "errors": gate.lines,
+                         "uncommitted_pointers": pointers, "put_back": back})
+        return 1
+    reporter.error(
+        f"the push isn't verified on {gate.location}: " + "; ".join(gate.lines),
+        hint="\n".join([*_put_back_lines(back, left),
+                        "nothing was committed. Re-run mintd data push; if a file is named as not in this push, push it too"]),
+    )
+    return 1
+
+
 def _handle_data_push(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
@@ -1261,18 +1288,10 @@ def _handle_data_push(args: argparse.Namespace) -> int:
             gate = judge_push(prepared, pointers, head=head, dvc_uploaded_nothing=summary.up_to_date)
         except S3AccessDenied as e:
             raise MintdError(f"S3 refused to show the pinned versions: {e}",
-                             hint="check AWS credentials: mintd config validate") from e
+                             hint="\n".join([*_put_back_lines(*put_back_unverified(prepared)),
+                                             "check AWS credentials: mintd config validate"])) from e
         if not gate.ok:
-            if reporter.json_mode:
-                reporter.result({"remote": summary.remote, "verify": gate.counts, "errors": gate.lines,
-                                 "uncommitted_pointers": pointers})
-                return 1
-            reporter.error(
-                f"the push isn't verified on {gate.location}: " + "; ".join(gate.lines),
-                hint="nothing was committed. Re-run mintd data push; if a file is named as not in "
-                     "this push, push it too",
-            )
-            return 1
+            return _unverified(reporter, gate, prepared, summary.remote, git_ops, root, skipped)
     if pointers and not args.no_commit:
         with reporter.status("Committing and pushing pointer files..."):
             outcome = commit_pushed_pointers(
