@@ -9,11 +9,11 @@ import shutil
 import subprocess
 import tarfile
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 import pytest
 
-from tests._harness.access import REAL_RUN, is_access_check
+from tests._harness.access import REAL_RUN, answer_access_check, is_access_check
 
 from mintd._producer_git_ops import FetchError, GitArchiveFetcher
 
@@ -52,9 +52,11 @@ def _make_symlink_tar() -> bytes:
 
 
 class _Dispatcher:
-    """Mock for `subprocess.run`. Routes by the first non-flag argument and
-    respects the `text=` kwarg per the real subprocess contract. The access
-    check's commands pass through to the real one.
+    """Mock for `subprocess.run`. Routes by the first of `archive`, `clone`,
+    `fetch` and `show` in the call, and respects the `text=` kwarg per the
+    real subprocess contract. The access check's commands get the hermetic
+    gh's and git's answers. Nothing runs for real: a call the plan doesn't
+    name raises at once, naming it.
     """
 
     def __init__(self, plan: dict[str, dict[str, Any]]) -> None:
@@ -63,7 +65,7 @@ class _Dispatcher:
 
     def __call__(self, argv: list[str], **kwargs: Any) -> Any:
         if is_access_check(argv):
-            return REAL_RUN(argv, **kwargs)
+            return answer_access_check(argv)
         self.calls.append(argv)
         subcmd = self._subcmd_for(argv)
         spec = self.plan.get(subcmd)
@@ -102,9 +104,36 @@ class _Dispatcher:
         return sum(1 for argv in self.calls if self._subcmd_for(argv) == subcmd)
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, dispatcher: _Dispatcher) -> _Dispatcher:
-    monkeypatch.setattr("mintd._producer_git_ops.subprocess.run", dispatcher)
-    return dispatcher
+_Run = TypeVar("_Run", bound=Callable[..., Any])
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, run: _Run) -> _Run:
+    monkeypatch.setattr("mintd._producer_git_ops.subprocess.run", run)
+    return run
+
+
+def test_the_canned_access_answers_are_what_the_hermetic_gh_and_git_print(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """`_Dispatcher` answers the access check's commands in place of the gh
+    and git conftest sets up. Each command the check runs on REPO, run for
+    real, prints the same, so the answers can't drift from conftest's token,
+    hosts or helper. Mutation: change the canned token or drop a host -> red."""
+    from mintd._git_invoke import git_env
+    from mintd._registry_git_ops import require_github_access
+
+    asked: list[list[str]] = []
+
+    def record(argv: list[str], **kwargs: Any) -> Any:
+        asked.append(argv)
+        return answer_access_check(argv)
+
+    _install(monkeypatch, record)
+    require_github_access(REPO)
+    assert len(asked) == 3, asked  # the URL git uses, gh's token, git's credential helpers
+    for argv in asked:
+        real = REAL_RUN(argv, capture_output=True, text=True, env=git_env(), cwd=tmp_path, check=False)
+        assert (real.returncode, real.stdout) == (0, answer_access_check(argv).stdout), argv
 
 
 def test_git_archive_argv_includes_format_tar(monkeypatch: pytest.MonkeyPatch) -> None:

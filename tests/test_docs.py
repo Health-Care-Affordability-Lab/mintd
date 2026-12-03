@@ -66,7 +66,7 @@ def test_readme_command_reference_matches_cli() -> None:
     """README's command table lists exactly the groups and verbs the parser has.
 
     It once omitted `data schema` and nothing noticed. A group with no verbs
-    (`init`, `check`, `publish`) only has to be present.
+    (`init`, `check`, `register`, `release`) only has to be present.
     """
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     table = readme.split("## Command reference", 1)[1].split("```")[1]

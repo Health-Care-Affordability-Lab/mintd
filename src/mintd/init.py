@@ -30,7 +30,7 @@ from ._templates import (
     validate_project_name,
 )
 from .model import DvcStorage, Metadata, Storage
-from .publish import atomic_write_json
+from ._atomic import _atomic_write_text
 
 _DVC_INIT_TYPES: frozenset[str] = frozenset({"data", "code", "project"})
 
@@ -341,7 +341,7 @@ def init_project(
                 versioning=True,
                 dvc=DvcStorage(remote_name=remote_name),
             )
-            atomic_write_json(
+            _atomic_write_text(
                 metadata_path,
                 metadata.model_dump_json(by_alias=True, exclude_none=False, indent=2)
                 + "\n",
@@ -376,7 +376,7 @@ def init_project(
                     "could not restage .dvc/config; run: git add .dvc/config"
                 )
 
-    # `mintd check` errors on an empty repository.github_url, and publish refuses
+    # `mintd check` errors on an empty repository.github_url, and register and release refuse
     # an error, so warn now. Read from the file, as `check` reads it, so the two
     # agree; best-effort, since an unreadable file is `check`'s to report.
     if reporter is not None:
@@ -401,7 +401,7 @@ def init_project(
             )
             reporter.warn(
                 f"{metadata_path}: repository.github_url is empty, so "
-                "`mintd check` reports an error here and publish refuses. "
+                "`mintd check` reports an error here, and register and release refuse. "
                 "Run `mintd config setup` to set registry_org (future "
                 "scaffolds derive it from that), and fill this one in."
                 + suggestion

@@ -8,6 +8,7 @@ that earlier drafts encoded has been dropped — the catalog is "metadata
 minus a small exclude list" (see CATALOG_EXCLUDED_PATHS below).
 """
 
+import re
 import types
 from datetime import datetime
 from enum import StrEnum
@@ -39,8 +40,10 @@ class Owner(StrEnum):
     - REGISTRY: the catalog registry's. Set when a product joins and changed
       only by a reviewed registry change: project.name, .type and
       .full_name, and all of repository, access_control, storage and
-      governance. Also the publish stamps: status.last_updated,
-      status.last_published_version and outputs[].last_published.
+      governance. Also the stamps: status.last_updated and
+      status.last_published_version, which a catalog rebuild derives from the
+      product's commit and its release tag, and outputs[].last_published,
+      which nothing writes any more.
     """
     USER = "user"
     MINTD = "mintd"
@@ -66,6 +69,16 @@ CATALOG_EXCLUDED_PATHS: frozenset[str] = frozenset({
 class Mint(BaseModel):
     version: Annotated[str, Owner.MINTD]
     commit_hash: Annotated[str, Owner.MINTD]
+
+
+_RELEASE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+
+
+def release_tuple(version: str) -> tuple[int, int, int] | None:
+    """A release version as (major, minor, patch): plain MAJOR.MINOR.PATCH, as `mint.version` holds and
+    `mintd release` tags; None for anything else. `release` and a catalog rebuild compare versions with it."""
+    found = _RELEASE.match(version or "")
+    return (int(found[1]), int(found[2]), int(found[3])) if found else None
 
 
 class Project(BaseModel):
@@ -130,7 +143,7 @@ class DataProductOutput(BaseModel):
     path: Annotated[RepoPath, Owner.PIPELINE]
     description: Annotated[str, Owner.PIPELINE]
     primary: Annotated[bool, Owner.PIPELINE]
-    # `mintd publish` stamps it, so an entry written by hand may leave it out.
+    # Nothing stamps it any more, so an entry written by hand may leave it out.
     last_published: Annotated[str, Owner.REGISTRY] = ""
 
 
@@ -186,7 +199,7 @@ class Metadata(BaseModel):
     repository: Annotated[Repository, Owner.REGISTRY]
     status: Annotated[Status, Owner.PIPELINE]
     # BaseModel owns the name `schema`, hence the alias. serialize_by_alias
-    # because publish and to_catalog_entry() dump without by_alias; exclude_if
+    # because to_catalog_entry() dumps without by_alias; exclude_if
     # so a product without a schema dumps exactly as before, with no
     # `"schema": null`.
     schema_: Annotated[SchemaRef | None, Owner.MINTD] = Field(

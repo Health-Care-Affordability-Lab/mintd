@@ -109,13 +109,13 @@ select = [
 ]
 ignore = ["E501"]  # line length is not enforced: `ruff format` is not run in CI
 
-# Today's largest function sets each cap (publish.py, cli.py). Lower them as
+# Today's largest function sets each cap (check.py, cli.py). Lower them as
 # functions split; tests/test_substrate_rules.py stops them going up.
 [tool.ruff.lint.mccabe]
-max-complexity = 39
+max-complexity = 37
 
 [tool.ruff.lint.pylint]
-max-branches = 41
+max-branches = 36
 max-statements = 183
 
 [tool.ruff.lint.flake8-tidy-imports]
@@ -184,4 +184,3 @@ banned-module-level-imports = ["pandas", "pyarrow"]
 "src/mintd/data_ops.py" = ["BLE001"]
 "src/mintd/schema_ops.py" = ["BLE001"]
 "src/mintd/model.py" = ["ERA001"]
-"src/mintd/publish.py" = ["ANN001"]

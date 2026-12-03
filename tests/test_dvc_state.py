@@ -488,7 +488,7 @@ def test_delivery_keeps_a_symlinked_checkout_on_its_workspace_path(tmp_path: Pat
     """When reflinks and hardlinks are unavailable (a cache on another
     filesystem), dvc checks a file out as a symlink into `.dvc/cache/`.
     Resolving that link made the out look untracked -- or vanish, with an
-    external cache -- so a delivered product failed `check`, `publish` and
+    external cache -- so a delivered product failed `check`, `release` and
     `register`. Workspace paths are lexical now.
 
     Mutation: resolve the path in `_workspace_rel` (pointer) or in

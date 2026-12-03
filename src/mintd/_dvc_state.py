@@ -1145,7 +1145,7 @@ def require_default_remote(root: Path, *, local_ok: bool = False) -> str:
     """The project's default remote, or the ``MintdError`` dvc's own refusal calls for, with a
     hint that names the remote when the project has exactly one. ``local_ok``: the caller
     only reads (pull, clone), so a default kept in ``config.local`` serves it; push, the cache
-    lane and publish need it committed, where importers and the storage check read it."""
+    lane and release need it committed, where importers and the storage check read it."""
     name = default_remote_name(root)
     if name is not None:
         return name
@@ -1182,8 +1182,8 @@ def get_remote_config(project_path: Path, remote_name: str) -> dict[str, str]:
     profile <name>``), which dvc uses too. Every other key stays the committed one: pointers
     record S3 version IDs against the committed location, the one every importer and fresh
     clone reads, so a ``config.local`` that moves ``url``, ``endpointurl`` or ``version_aware``
-    points where those IDs don't belong (``data_ops._local_redirect`` refuses to publish
-    from there). A remote with no committed section uses its ``config.local`` section: there
+    points where those IDs don't belong (``data_ops._local_redirect`` refuses to push or
+    release from there). A remote with no committed section uses its ``config.local`` section: there
     is no location of record then, and dvc reads that one. The push check reads the other
     view, :func:`merged_remote`."""
     config_path = project_path / ".dvc" / "config"

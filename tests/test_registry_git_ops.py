@@ -1,10 +1,9 @@
 """Tests for `SubprocessRegistryGitOps` against real local git — no `gh`.
 
-These exist because `_FakeRegistryGitOps` clones WITHOUT `--depth`, so every
-fake-backed test would still pass if `checkout_remote_branch` dropped its
-explicit refspec and went back to a plain `fetch origin`. The registry cache is
-a `--depth=1` clone (which implies `--single-branch`), and that blindness to
-remote branches is exactly what made `mintd publish` crash on a second publish.
+These pin what the real commands do: `_FakeRegistryGitOps` clones WITHOUT
+`--depth` and stubs `gh`, so a fake-backed test can't see a shallow registry
+cache, a refused push or the exact argv. The registry cache is a `--depth=1`
+clone, which implies `--single-branch`.
 
 Two rules for every clone here:
   - Build the URL with `Path.as_uri()`. `--depth` is silently ignored for
@@ -67,46 +66,6 @@ def _shallow_cache(remote: Path, dest: Path) -> Path:
     return dest
 
 
-def test_checkout_remote_branch_sees_branch_in_shallow_clone(
-    tmp_path: Path, remote_registry_empty: Path,
-) -> None:
-    """The load-bearing one: a `--depth=1` clone cannot see `update/x` via a
-    plain `fetch origin`, and the explicit refspec is what makes the
-    subsequent push a fast-forward instead of a rejection."""
-    _seed_update_branch(remote_registry_empty, tmp_path, with_pending=False)
-    cache = _shallow_cache(remote_registry_empty, tmp_path / "cache")
-    ops = SubprocessRegistryGitOps()
-
-    ops.fetch(cache)
-    assert "origin/update/x" not in _git(["branch", "-r"], cwd=cache)
-
-    ops.checkout_remote_branch(cache, "update/x")
-    assert (cache / "entry.yaml").read_text(encoding="utf-8") == "v1\n"
-
-    (cache / "entry.yaml").write_text("v2\n", encoding="utf-8")
-    ops.commit_all(cache, "Update x")
-    ops.push_branch(cache, "update/x")  # fast-forwards; must not raise
-
-    assert "v2" in _git(
-        ["--git-dir=" + str(remote_registry_empty), "show", "update/x:entry.yaml"],
-    )
-
-
-def test_checkout_remote_branch_overwrites_untracked_pending_file(
-    tmp_path: Path, remote_registry_empty: Path,
-) -> None:
-    """`.mintd_pending.json` is untracked in the cache but tracked on the
-    branch. `checkout -B <branch> FETCH_HEAD` aborts in exactly this state
-    ("would be overwritten by checkout"); `reset --hard` clobbers it."""
-    _seed_update_branch(remote_registry_empty, tmp_path, with_pending=True)
-    cache = _shallow_cache(remote_registry_empty, tmp_path / "cache")
-    (cache / ".mintd_pending.json").write_text("local-copy\n", encoding="utf-8")
-
-    SubprocessRegistryGitOps().checkout_remote_branch(cache, "update/x")
-
-    assert (cache / ".mintd_pending.json").read_text(encoding="utf-8") == "remote-copy\n"
-
-
 def test_push_branch_raises_registry_branch_exists_on_non_fast_forward(
     tmp_path: Path, remote_registry_empty: Path,
 ) -> None:
@@ -156,16 +115,16 @@ def test_open_pr_conflict_carries_real_branch(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("call", [
-    lambda ops, d: ops.remote_branch_exists(d, "update/x"),
-    lambda ops, d: ops.pr_exists_for_branch(d, "update/x"),
+    lambda ops, d: ops.remote_tag_target(d, "v0.1.0"),
+    lambda ops, d: ops.open_pr(d, title="t", body="b", head="register/x"),
 ])
 def test_timeouts_surface_as_git_op_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call,
 ) -> None:
     """`_git`/`_gh` run under a wall timeout. `subprocess.TimeoutExpired` is
     neither FileNotFoundError nor CalledProcessError, so without an explicit
-    arm it escapes untyped — a raw traceback out of publish step 5, after the
-    DVC push, the version commit, and the tag have all landed."""
+    arm it escapes untyped: a raw traceback out of register's PR, or out of
+    release's tag probe."""
     from tests._harness.access import REAL_RUN, is_access_check
 
     def _timeout(argv: list[str], **kw: object) -> object:
@@ -192,7 +151,7 @@ def test_failed_clone_reports_gits_fatal_line_not_the_progress_blob(
     rule then returned that whole blob, led by a `Cloning into '<temp cache
     path>'...` progress line naming a directory the user never chose.
 
-    That is what `mintd publish` printed to anyone who followed its own
+    That is what mintd printed to anyone who followed its own
     recovery hint and deleted the cache. `fetch` never showed it (it goes
     through `_git`/`capture_output`, which keeps real newlines), so the
     warm-cache path looked fine and no fake could see the difference: this
@@ -429,7 +388,7 @@ def test_every_parsed_git_spawn_actually_passes_git_env(
         elif spawn == "_git":
             ops.fetch(tmp_path)
         elif spawn == "_gh":
-            ops.pr_exists_for_branch(tmp_path, "some-branch")
+            ops.open_pr(tmp_path, title="t", body="b", head="some-branch")
         else:
             GitArchiveFetcher().fetch_metadata_at("https://r.example/x.git", "deadbeef")
 
@@ -838,12 +797,12 @@ def test_remote_default_branch_asks_the_remote(tmp_path: Path) -> None:
     assert ops.remote_default_branch(repo, "gone") is None
 
 
-def test_push_with_tags_sends_the_commit_and_its_tag_or_neither(
+def test_push_with_tag_sends_the_commit_and_its_tag_or_neither(
     tmp_path: Path, local_producer: LocalProducer,
 ) -> None:
     """A teammate pushed first, so origin refuses the branch. The tag must be
     refused with it, or it goes public on a commit `main` never got. Then the
-    recovery publish's hint gives: rebase, delete the stale tag, tag again.
+    recovery release's hint gives: rebase, delete the stale tag, tag again.
     Mutation: drop `--atomic` -> origin lists v0.1.1 after the refused push."""
     me = tmp_path / "me"
     _git(["clone", "-q", local_producer.url, str(me)])
@@ -855,20 +814,76 @@ def test_push_with_tags_sends_the_commit_and_its_tag_or_neither(
     ops = SubprocessRegistryGitOps()
 
     with pytest.raises(GitOpError):
-        ops.push_with_tags(me)
+        ops.push_with_tag(me, "v0.1.1")
     assert local_producer.remote_tags() == []
     assert _git(["rev-parse", "main"], cwd=local_producer.bare).strip() == teammate
 
-    # A rebase leaves the tag on the old commit: publish's tag step would
+    # A rebase leaves the tag on the old commit: release's tag step would
     # call it a collision, so the stale tag has to go before the rerun.
     _git(["pull", "-q", "--rebase"], cwd=me)
-    assert not ops.tag_points_at_head(me, "v0.1.1")
+    assert ops.local_tag_target(me, "v0.1.1") != _git(["rev-parse", "HEAD"], cwd=me).strip()
     _git(["tag", "-d", "v0.1.1"], cwd=me)
     _git(["tag", "-a", "v0.1.1", "-m", "v0.1.1"], cwd=me)
-    ops.push_with_tags(me)
+    ops.push_with_tag(me, "v0.1.1")
     assert local_producer.resolve_remote_tag("v0.1.1") == _git(
         ["rev-parse", "main"], cwd=local_producer.bare
     ).strip()
+
+
+def test_push_with_tag_sends_only_the_tag_it_names(tmp_path: Path) -> None:
+    """A tag a refused push left on an earlier commit stays home: only the
+    release's own tag goes. Mutation: push with `--follow-tags` -> origin
+    lists v0.1.0 too."""
+    repo = _repo(tmp_path)
+    origin = _with_origin(tmp_path, repo)
+    _git(["tag", "-a", "v0.1.0", "-m", "stale"], cwd=repo)
+    (repo / "next.txt").write_text("next\n")
+    _git(["add", "next.txt"], cwd=repo)
+    _git(["commit", "-q", "-m", "next"], cwd=repo)
+    _git(["tag", "-a", "v0.1.1", "-m", "v0.1.1"], cwd=repo)
+    SubprocessRegistryGitOps().push_with_tag(repo, "v0.1.1")
+    assert _git(["tag", "--list"], cwd=origin).split() == ["v0.1.1"]
+    assert _git(["rev-parse", "main"], cwd=origin) == _git(["rev-parse", "HEAD"], cwd=repo)
+
+
+def test_remote_tag_target_names_the_commit_of_each_kind_of_tag(tmp_path: Path) -> None:
+    """The peeled commit of an annotated tag, the commit of a lightweight one,
+    None for a tag origin lacks; and a raise when origin can't answer, so a
+    failed probe never reads as a free tag. Mutations: read only the plain line
+    (an annotated tag names its tag object) -> red; drop the plain-line
+    fallback -> the lightweight tag reads as absent, red; catch the error and
+    return None -> red."""
+    repo = _repo(tmp_path)
+    _with_origin(tmp_path, repo)
+    first = _git(["rev-parse", "HEAD"], cwd=repo).strip()
+    _git(["tag", "-a", "v0.1.0", "-m", "annotated"], cwd=repo)
+    (repo / "two.txt").write_text("two\n")
+    _git(["add", "two.txt"], cwd=repo)
+    _git(["commit", "-q", "-m", "two"], cwd=repo)
+    second = _git(["rev-parse", "HEAD"], cwd=repo).strip()
+    _git(["tag", "v0.2.0"], cwd=repo)
+    _git(["push", "-q", "origin", "main", "v0.1.0", "v0.2.0"], cwd=repo)
+    ops = SubprocessRegistryGitOps()
+    assert ops.remote_tag_target(repo, "v0.1.0", "v0.2.0", "v9.9.9") == {
+        "v0.1.0": first, "v0.2.0": second, "v9.9.9": None}
+    assert ops.local_tag_target(repo, "v0.1.0") == first and ops.local_tag_target(repo, "v9.9.9") is None
+    _git(["remote", "set-url", "origin", str(tmp_path / "missing.git")], cwd=repo)
+    with pytest.raises(GitOpError):
+        ops.remote_tag_target(repo, "v0.1.0")
+
+
+def test_remote_head_names_the_default_branch_and_its_tip(tmp_path: Path) -> None:
+    """Release reads origin's tip from the same `ls-remote` as the branch's
+    name, and checks that HEAD holds it."""
+    repo = _repo(tmp_path)
+    origin = _with_origin(tmp_path, repo)
+    ops = SubprocessRegistryGitOps()
+    tip = _git(["rev-parse", "main"], cwd=origin).strip()
+    assert ops.remote_head(repo, "origin") == ("main", tip)
+    assert ops.is_ancestor(repo, tip)
+    assert not ops.is_ancestor(repo, "0" * 40)
+    _git(["remote", "add", "gone", str(tmp_path / "missing.git")], cwd=repo)
+    assert ops.remote_head(repo, "gone") is None
 
 
 def test_has_commit_reads_an_unborn_branch_whose_name_prefixes_another(tmp_path: Path) -> None:

@@ -166,23 +166,18 @@ mintd enclave verify  --manifest  store type=Path default=Path('enclave_manifest
 mintd enclave verify  --data-root  store type=Path
 mintd registry
 mintd registry  <registry_command>  subcommand
-mintd registry register
-mintd registry register  <path>  store type=Path nargs=? default=Path('.')
-mintd registry update
-mintd registry update  <path>  store type=Path nargs=? default=Path('.')
-mintd registry update  --dry-run  storetrue nargs=0 default=False
 mintd registry status
 mintd registry status  <name>  store nargs=?
 mintd registry sync
 mintd registry rebuild
 mintd registry rebuild  --check  storetrue nargs=0 default=False
 mintd registry rebuild  --registry  store type=Path default=Path('.')
-mintd publish
-mintd publish  <version>  store nargs=?
-mintd publish  --dry-run  storetrue nargs=0 default=False
-mintd publish  --yes, -y  storetrue nargs=0 default=False
-mintd publish  --message, -m  store
-mintd publish  --path  store type=Path default=Path('.')
+mintd register
+mintd register  <path>  store type=Path nargs=? default=Path('.')
+mintd release
+mintd release  <version>  store nargs=?
+mintd release  --dry-run  storetrue nargs=0 default=False
+mintd release  --path  store type=Path default=Path('.')
 mintd config
 mintd config  <config_command>  subcommand
 mintd config show

@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from mintd import cli
 from mintd._catalog_serializer import serialize
-from mintd._registry_git_ops import SubprocessRegistryGitOps
+from mintd._registry_git_ops import GitOpError, SubprocessRegistryGitOps
 from mintd.catalog import copied_leaves, rebuild_catalog
 from mintd.model import Metadata, Owner, _unwrap_container
 
@@ -170,7 +170,7 @@ def test_the_registrys_fields_and_unknown_keys_are_never_copied(tmp_path: Path) 
     }
 
 
-def test_publish_stamps_never_reach_the_entry(tmp_path: Path) -> None:
+def test_a_products_own_stamps_never_reach_the_entry(tmp_path: Path) -> None:
     """Mutation: copy `outputs[].last_published` or `status.last_published_version`."""
     def stamped(m: dict[str, Any]) -> None:
         m["data_products"]["outputs"][0]["last_published"] = "2030-01-01"
@@ -188,6 +188,70 @@ def test_publish_stamps_never_reach_the_entry(tmp_path: Path) -> None:
     entry = _read(path)
     assert entry["data_products"]["outputs"][0]["last_published"] == "2026-01-01"
     assert entry["status"]["last_published_version"] == "1.0.0"
+
+
+@pytest.mark.parametrize("version, tag, shown, want", [
+    ("0.2.0", ["-a", "-m", "v0.2.0"], "", "0.2.0"),
+    ("0.2.0", [], "", "0.2.0"),
+    ("0.3.0", None, "", ""),
+    ("0.2.0", [], "1.0.0", "1.0.0"),
+    ("0.2.0", [], "0.1.0", "0.2.0"),
+    ("0.3.0", None, "0.1.0", "0.1.0"),
+], ids=["annotated", "lightweight", "untagged", "never-lower", "above", "untagged-over-set"])
+def test_a_version_whose_tag_is_on_origin_reaches_the_entry(
+    tmp_path: Path, version: str, tag: list[str] | None, shown: str, want: str,
+) -> None:
+    """`mint.version` becomes the entry's `last_published_version` once its tag
+    is on the product's origin, and never lowers or blanks a set value.
+    Mutations: take `mint.version` without the tag -> "untagged" reads 0.3.0;
+    let a lower one through -> "never-lower" reads 0.2.0; read only the peeled
+    line -> "lightweight" stays blank; blank a set value when the tag is
+    missing -> "untagged-over-set" reads ''."""
+    repo, _ = _product(tmp_path, "demo", _meta("demo", lambda m: m["mint"].update(version=version)))
+    if tag is not None:
+        _git(repo, "tag", *tag, f"v{version}")
+    path = _entry(tmp_path / "registry", "demo", repo, lambda e: e["status"].update(last_published_version=shown))
+
+    _rebuild(tmp_path / "registry")
+
+    assert _read(path)["status"]["last_published_version"] == want
+
+
+class _Probes(SubprocessRegistryGitOps):
+    """Counts the tag probes, and can make them fail as an unreachable origin does."""
+
+    def __init__(self, fail: bool = False) -> None:
+        super().__init__()
+        self.fail, self.calls = fail, []
+
+    def remote_tag_target(self, work_dir: Path, *tags: str) -> dict[str, str | None]:
+        self.calls.append(tags)
+        if self.fail:
+            raise GitOpError(["git", "ls-remote"], "fatal: unable to access the product's origin")
+        return super().remote_tag_target(work_dir, *tags)
+
+
+def test_a_tag_probe_that_cant_answer_keeps_the_version_and_says_so(tmp_path: Path) -> None:
+    """Mutation: read the failure as "no tag" -> no report line, red."""
+    repo, _ = _product(tmp_path, "demo", _meta("demo", lambda m: m["mint"].update(version="0.2.0")))
+    path = _entry(tmp_path / "registry", "demo", repo, lambda e: e["status"].update(last_published_version="0.1.0"))
+
+    (result,) = rebuild_catalog(tmp_path / "registry", git_ops=_Probes(fail=True), write=True)
+
+    assert _read(path)["status"]["last_published_version"] == "0.1.0"
+    assert result.reports == ("can't read v0.2.0's tag on the product's origin; the version shown is the entry's",)
+
+
+def test_no_tag_probe_when_the_version_is_not_new(tmp_path: Path) -> None:
+    """A released product costs no `ls-remote` per run. Mutation: probe every
+    product -> one call, red."""
+    repo, _ = _product(tmp_path, "demo", _meta("demo", lambda m: m["mint"].update(version="0.2.0")))
+    _entry(tmp_path / "registry", "demo", repo, lambda e: e["status"].update(last_published_version="0.2.0"))
+    probes = _Probes()
+
+    rebuild_catalog(tmp_path / "registry", git_ops=probes, write=True)
+
+    assert probes.calls == []
 
 
 def test_the_copied_leaves_are_pinned() -> None:

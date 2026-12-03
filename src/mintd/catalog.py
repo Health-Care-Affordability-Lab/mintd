@@ -5,9 +5,9 @@ Slice 3 adds `GitCatalogClient` (production: git + gh PR) and `status()` on
 the Protocol. The two implementations are interchangeable — every caller
 goes through `CatalogClient`.
 
-The four-method core (register / update / fetch / list) plus `status()` and
-`sync()` is the only public surface for catalog access. No other module
-reads or writes catalog files directly.
+The three-method core (register / fetch / list) plus `status()` and
+`sync()` is the only public surface for catalog access, and `rebuild_catalog`
+the registry job's. No other module reads or writes catalog files directly.
 
 Projection: `Metadata.to_catalog_entry()` drops `model.CATALOG_EXCLUDED_PATHS`
 and keeps the rest; `_catalog_serializer.py` dumps that to YAML unchanged.
@@ -60,7 +60,7 @@ class CatalogEntryInvalid(MintdError):
 
 
 class CatalogNotFound(MintdError):
-    """Raised by fetch()/update() when the named entry is not in the catalog."""
+    """Raised by fetch() when the named entry is not in the catalog."""
 
     hint = "run 'mintd data list' to see available products"
 
@@ -86,18 +86,6 @@ class RegisterResult:
     dry_run: bool
     pr_number: int | None = None
     pr_url: str | None = None
-
-
-@dataclass(frozen=True)
-class UpdateResult:
-    name: str
-    changes: list[FieldChange]
-    dry_run: bool
-    pr_number: int | None = None
-    pr_url: str | None = None
-    # True when the entry was stacked onto an already-open PR rather than
-    # opening a new one.
-    pr_reused: bool = False
 
 
 @dataclass(frozen=True)
@@ -176,10 +164,6 @@ class CatalogClient(Protocol):
         self, metadata: Metadata, *, dry_run: bool = False,
         reporter: Optional["Reporter"] = None,
     ) -> RegisterResult: ...
-    def update(
-        self, metadata: Metadata, *, dry_run: bool = False,
-        reporter: Optional["Reporter"] = None,
-    ) -> UpdateResult: ...
     def fetch(self, name: str) -> CatalogEntry: ...
     def list(self, filter: CatalogFilter | None = None) -> list[CatalogEntry]: ...
     def status(self, name: str) -> RegistrationStatus: ...
@@ -192,12 +176,6 @@ class CatalogClient(Protocol):
         hard reset to `origin/main`) before reporting.
         """
         ...
-    def require_push_access(self) -> None:
-        """Before publish writes anything: GitHub access for every URL
-        ``update`` will push the registry to. A no-op without a git remote."""
-        ...
-
-
 # ---------------------------------------------------------------------------
 # InMemoryCatalogClient — in-process, for tests
 # ---------------------------------------------------------------------------
@@ -225,16 +203,6 @@ class InMemoryCatalogClient:
             self._entries[name] = entry
         return RegisterResult(name=name, dry_run=dry_run)
 
-    def update(self, metadata: Metadata, *, dry_run: bool = False, reporter: Optional["Reporter"] = None) -> UpdateResult:
-        name = metadata.project.name
-        if name not in self._entries:
-            raise CatalogNotFound(name)
-        new_entry = metadata.to_catalog_entry()
-        changes = _diff_entries(self._entries[name], new_entry)
-        if not dry_run:
-            self._entries[name] = new_entry
-        return UpdateResult(name=name, changes=changes, dry_run=dry_run)
-
     def fetch(self, name: str) -> CatalogEntry:
         if name not in self._entries:
             raise CatalogNotFound(name)
@@ -252,19 +220,9 @@ class InMemoryCatalogClient:
             return RegistrationStatus(state="registered")
         return RegistrationStatus(state="not_found")
 
-    def require_push_access(self) -> None:
-        return None
-
     def sync(self) -> int:
         """No-op for in-memory; returns the current entry count."""
         return len(self._entries)
-
-
-def _diff_entries(old: CatalogEntry, new: CatalogEntry) -> list[FieldChange]:
-    """Compute leaf-level FieldChanges between two CatalogEntry dumps.
-    Dicts recurse; lists compare as wholes.
-    """
-    return _dict_diff(old.model_dump(), new.model_dump())
 
 
 def _dict_diff(old: dict[str, Any], new: dict[str, Any], prefix: str = "") -> list[FieldChange]:
@@ -288,7 +246,7 @@ def _dict_diff(old: dict[str, Any], new: dict[str, Any], prefix: str = "") -> li
 class GitCatalogClient:
     """Production CatalogClient.
 
-    register / update open a branch + PR against the registry repo. fetch /
+    register opens a branch + PR against the registry repo. fetch /
     list read from a local clone (`_catalog_cache.py`) that's kept fresh
     transparently on every read. status() resolves PR-pending entries against
     a local state file (`pending_registrations.py`).
@@ -362,82 +320,17 @@ class GitCatalogClient:
         pr = self._commit_and_pr(
             branch=branch,
             entry=entry,
-            entry_name=name,
             content=content,
             commit_message=f"Register {name}",
             pr_title=f"Register {name}",
             pr_body=f"Catalog entry for `{name}`.",
             reporter=reporter,
         )
-        self._record_pending(name=name, pr_number=pr, kind="register")
+        self._record_pending(name=name, pr_number=pr)
         return RegisterResult(
             name=name, dry_run=False,
             pr_number=pr,
             pr_url=_pr_url(self._registry_repo_url, pr),
-        )
-
-    def update(self, metadata: "Metadata", *, dry_run: bool = False, reporter: Optional["Reporter"] = None) -> UpdateResult:
-        from ._catalog_serializer import deserialize, serialize
-
-        self._cache.ensure_fresh()
-        name = metadata.project.name
-
-        existing = self._cache.read_entry(name)
-        if existing is None:
-            raise CatalogNotFound(name)
-
-        new_content = serialize(metadata)
-        new_entry = deserialize(new_content)
-
-        changes = _diff_entries(existing, new_entry)
-
-        if not changes:
-            return UpdateResult(
-                name=name, changes=[], dry_run=dry_run,
-                pr_number=None, pr_url=None,
-            )
-
-        if dry_run:
-            return UpdateResult(name=name, changes=changes, dry_run=True)
-
-        branch = f"update/{name}"
-        # Two separate questions, deliberately not conflated:
-        #
-        #   does the branch exist?  -> decides where we commit. Anything on the
-        #       registry's copy of the branch that we don't have makes a push
-        #       from a fresh main-based branch a non-fast-forward, forever.
-        #       A squash-merged PR whose branch was never deleted looks exactly
-        #       like this and has NO open PR.
-        #   is a PR open on it?     -> decides whether to reuse or open one.
-        #
-        # Both are asked of the registry rather than of `.mintd_pending.json`,
-        # which is per-machine local state (a PR opened from a laptop is
-        # invisible on the cluster). Both are AFTER the no-changes and dry-run
-        # early returns above, so neither path makes these two network calls.
-        branch_exists = self._git_ops.remote_branch_exists(self._work_dir, branch)
-        # No branch means no PR can be open on it — skip the `gh` call entirely.
-        existing_pr = (
-            self._git_ops.pr_exists_for_branch(self._work_dir, branch)
-            if branch_exists else None
-        )
-        pr = self._commit_and_pr(
-            branch=branch,
-            entry=new_entry,
-            entry_name=name,
-            content=new_content,
-            commit_message=f"Update {name}",
-            pr_title=f"Update {name}",
-            pr_body=f"Update for catalog entry `{name}`.",
-            reporter=reporter,
-            branch_exists=branch_exists,
-            existing_pr=existing_pr,
-        )
-        self._record_pending(name=name, pr_number=pr, kind="update")
-        return UpdateResult(
-            name=name, changes=changes, dry_run=False,
-            pr_number=pr,
-            pr_url=_pr_url(self._registry_repo_url, pr),
-            pr_reused=existing_pr is not None,
         )
 
     # ------------------------------------------------------------------
@@ -453,9 +346,6 @@ class GitCatalogClient:
             return RegistrationStatus(state="pending", pr_number=pending.pr_number)
         return RegistrationStatus(state="not_found")
 
-    def require_push_access(self) -> None:
-        self._git_ops.require_github_access(self._work_dir, push=True)
-
     def sync(self) -> int:
         """Force-refresh the registry cache; returns the entry count."""
         self._cache.ensure_fresh()
@@ -470,68 +360,49 @@ class GitCatalogClient:
         *,
         branch: str,
         entry: CatalogEntry,
-        entry_name: str,
         content: str,
         commit_message: str,
         pr_title: str,
         pr_body: str,
         reporter: Optional["Reporter"] = None,
-        branch_exists: bool = False,
-        existing_pr: int | None = None,
     ) -> int:
-        """Commit `entry` on `branch` and return the PR number carrying it.
-
-        `branch_exists` decides WHERE the commit lands: on the registry's copy
-        of the branch (stacked on its tip) or on a new branch off the
-        freshly-reset origin/main. `existing_pr` decides whether a PR is
-        opened afterwards or an already-open one is reused. They are
-        independent — a squash-merged PR leaves its branch behind with no open
-        PR, and branching off main there can never fast-forward the remote.
-        """
-        if branch_exists:
-            if reporter and existing_pr is not None:
-                reporter.update_status(f"Updating open PR #{existing_pr}...")
-            self._git_ops.checkout_remote_branch(self._work_dir, branch)
-            on_branch: CatalogEntry | None = self._cache.read_entry(entry_name)
-        else:
-            self._git_ops.checkout_new_branch(self._work_dir, branch)
-            on_branch = None
-
-        # Nothing to commit when the branch already carries exactly this entry
-        # — the idempotent `mintd publish <same version>` retry the recovery
-        # hint tells users to run. `git commit` exits 1 on a clean tree.
-        #
-        # Content comparison rather than `is_working_tree_clean`: the cache
-        # tree is never reliably clean (untracked `.mintd_pending.json`), and
-        # this compares the thing we actually care about.
-        if on_branch is None or _diff_entries(on_branch, entry):
-            if reporter:
-                reporter.update_status("Writing catalog entry...")
-            self._cache.write_entry(entry, content)
-            if reporter:
-                reporter.update_status("Committing to registry...")
-            self._git_ops.commit_all(self._work_dir, commit_message)
-            if reporter:
-                reporter.update_status("Pushing to registry...")
-            self._git_ops.push_branch(self._work_dir, branch)
-
-        if existing_pr is not None:
-            return existing_pr
+        """Commit `entry` on a new `branch` off the freshly-reset origin/main,
+        push it, and return the number of the PR that carries it."""
+        self._git_ops.checkout_new_branch(self._work_dir, branch)
+        if reporter:
+            reporter.update_status("Writing catalog entry...")
+        self._cache.write_entry(entry, content)
+        if reporter:
+            reporter.update_status("Committing to registry...")
+        self._git_ops.commit_all(self._work_dir, commit_message)
+        if reporter:
+            reporter.update_status("Pushing to registry...")
+        self._git_ops.push_branch(self._work_dir, branch)
         if reporter:
             reporter.update_status("Opening PR...")
-        return self._git_ops.open_pr(
-            self._work_dir,
-            title=pr_title,
-            body=pr_body,
-            head=branch,
-        )
+        from ._registry_git_ops import GhAuthError, GhNotInstalled, GitOpError
+
+        try:
+            return self._git_ops.open_pr(
+                self._work_dir,
+                title=pr_title,
+                body=pr_body,
+                head=branch,
+            )
+        except (GhAuthError, GhNotInstalled):
+            # gh never ran, or ran signed out, so no PR names the branch: take it back, or the rerun the error's
+            # hint asks for is refused on it. Best effort: the error being raised is the one to show.
+            try:
+                self._git_ops.delete_remote_branch(self._work_dir, branch)
+            except GitOpError:
+                pass
+            raise
 
     def _record_pending(
         self,
         *,
         name: str,
         pr_number: int,
-        kind: Literal["register", "update"],
     ) -> None:
         from .pending_registrations import PendingRegistration
 
@@ -539,7 +410,7 @@ class GitCatalogClient:
             PendingRegistration(
                 name=name,
                 pr_number=pr_number,
-                kind=kind,
+                kind="register",
                 created_at=datetime.now(timezone.utc),
             )
         )
@@ -671,7 +542,10 @@ def _rebuild_entry(
         except (WallTimeoutExceeded, OSError) as exc:
             return Rebuilt(name, rel, "unreachable", why=f"can't read the repository ({type(exc).__name__})")
         why, meta, mintd_error = _refusal(product, catalog, unreadable)
-    reports = _reports(entry, meta) if meta is not None else ()
+        # While the clone exists: the version a tag on the product's origin vouches for.
+        released, unread = (_released_version(git_ops, product, meta, entry)
+                            if why is None and meta is not None else (None, None))
+    reports = (*(_reports(entry, meta) if meta is not None else ()), *([unread] if unread else []))
     new = copy.deepcopy(entry)
     source = dict(new.get("source") or {})
     if why is not None:
@@ -682,6 +556,8 @@ def _rebuild_entry(
         assert meta is not None
         _copy_leaves(new, meta.model_dump(mode="json"))
         new.setdefault("status", {})["last_updated"] = date
+        if released is not None:
+            new["status"]["last_published_version"] = released
         source.pop("held", None)
         source["commit"] = sha
     new["source"] = source
@@ -695,6 +571,28 @@ def _rebuild_entry(
     changes = tuple(_dict_diff(entry, new))
     return Rebuilt(name, rel, "held" if why else "updated", commit=sha, why=why, changes=changes, reports=reports,
                    mintd_error=mintd_error)
+
+
+def _released_version(
+    git_ops: "RegistryGitOps", product: Path, meta: "Metadata", entry: dict[str, Any],
+) -> tuple[str | None, str | None]:
+    """The product's `mint.version`, when it is above the entry's version and its tag is on the product's
+    origin (`mintd release` pushed it); and a report line when that tag couldn't be read. Anything else keeps the
+    entry's value: never lower, never blank. Not above the entry's: no probe, so a released product costs
+    nothing. The tag isn't checked to be on the default branch: a one-commit clone has no history to check."""
+    from ._registry_git_ops import GitOpError
+    from .model import release_tuple
+
+    version = meta.mint.version
+    new = release_tuple(version)
+    old = release_tuple(str((entry.get("status") or {}).get("last_published_version") or ""))
+    if new is None or (old is not None and new <= old):
+        return None, None
+    try:
+        found = git_ops.remote_tag_target(product, f"v{version}")[f"v{version}"]
+    except GitOpError:
+        return None, f"can't read v{version}'s tag on the product's origin; the version shown is the entry's"
+    return (version if found else None), None
 
 
 def _refusal(
@@ -749,7 +647,7 @@ def _refusal(
 def _copy_leaves(entry: dict[str, Any], product: dict[str, Any]) -> None:
     """Set each of ``copied_leaves()`` in ``entry`` from ``product``. A list's
     items are the product's, each starting from the entry's item at the same
-    path, so a key the entry keeps on an item (a publish stamp, a key the model
+    path, so a key the entry keeps on an item (a stamp, a key the model
     doesn't know) stays with it."""
     lists: dict[str, list[str]] = {}
     for leaf in copied_leaves():
