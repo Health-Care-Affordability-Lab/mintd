@@ -485,20 +485,20 @@ def test_init_project_licensed_uses_slug_at_bucket_root(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("tier, slug, prefix", [("labonly", None, "lab/"), ("public", None, "pub/"),
-                                                ("licensed", "optum", "optum/")], ids=["labonly", "public", "licensed"])
+                                                ("licensed", "acme", "acme/")], ids=["labonly", "public", "licensed"])
 @pytest.mark.parametrize("project_type", ["data", "code"])
 def test_init_writes_the_chosen_tier_to_metadata_json(
     tmp_path: Path, tier: str, slug: str | None, prefix: str, project_type: str,
 ) -> None:
     """The tier chosen at the prompt set the S3 prefix, while metadata.json said "private" whatever was chosen.
-    Mutation: render the scaffold without the chosen tier -> "private", red."""
+    Mutation: drop the tier from the storage block's rewrite of metadata.json -> "private", red."""
     project_path, _ = init_project(
         project_type=project_type,  # type: ignore[arg-type]
         name="foo",
         target_dir=tmp_path,
         classification=tier,
         slug=slug,
-        bucket="cooper-globus",
+        bucket="example-bucket",
         endpoint="",
         ops=_FakeInitOps(),
     )
@@ -510,7 +510,7 @@ def test_init_writes_the_chosen_tier_to_metadata_json(
 def test_a_resumed_init_records_the_tier_chosen_on_the_rerun(tmp_path: Path) -> None:
     """A run cut short after choosing Public, rerun choosing Licensed: the rerun's tier and prefix, never the first
     run's tier beside the second run's prefix. Mutation: record the tier only when rendering -> "public", red."""
-    kwargs = dict(project_type="data", name="foo", target_dir=tmp_path, bucket="cooper-globus", endpoint="")
+    kwargs = dict(project_type="data", name="foo", target_dir=tmp_path, bucket="example-bucket", endpoint="")
     with pytest.raises(InitOpError, match="dvc_remote_add"):
         init_project(ops=_FakeInitOps(fail_on={"dvc_remote_add"}), classification="public", **kwargs)  # type: ignore[arg-type]
 
