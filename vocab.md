@@ -54,7 +54,7 @@ Why release edits the raw JSON: because sub-models drop unknown keys, writing a 
 Names the **role expected to write** a given field, attached to every `Metadata` field as `Annotated[T, Owner.X]`:
 
 - `USER`: humans edit it (`metadata.*`, `ownership.*`, `status.state`).
-- `MINTD`: written by `mintd init`, `mintd update metadata`, or `mintd release` (which sets `mint.version`). Covers `schema_version`, `mint.*`, `project.created_at`, `project.created_by` and `schema_.location`.
+- `MINTD`: written by `mintd init` or `mintd release` (which sets `mint.version`). Covers `schema_version`, `mint.*`, `project.created_at`, `project.created_by` and `schema_.location`.
 - `PIPELINE`: the declared outputs, `data_products.primary` and each output's `path`, `description` and `primary`. Nothing derives them from DVC, so they're edited by hand.
 - `REGISTRY`: the catalog registry's, set when a product joins and changed only by a reviewed registry change: `project.name`, `project.type` and `project.full_name`, and all of `repository.*`, `access_control.*`, `storage.*` and `governance.*`. Also `status.last_updated` and `status.last_published_version`, which a catalog rebuild derives from the product's commit and the version a tag names, and `outputs[].last_published`, which nothing writes any more. A catalog rebuild copies only USER and PIPELINE leaves.
 
@@ -125,7 +125,7 @@ Why: lets `status` and `register` know about a PR that has not merged yet. The f
 
 ### `mintd register`
 
-`mintd register [path]` loads `metadata.json`, refuses one whose `schema_version` is not `"2.0"` (pointing to `mintd update metadata`), refuses on any `check_project` error, refuses a project with any uncommitted change, an untracked file git doesn't ignore included (whatever `git config status.showUntrackedFiles` says), then opens the registration PR. It runs once per product: an entry already in the catalog is kept up to date by the catalog job (`rebuild`, below), and the refusal's hint says so. A git or `gh` failure while opening the PR is an error with a hint, and nothing in the project changes.
+`mintd register [path]` loads `metadata.json`, refuses one whose `schema_version` is not `"2.0"` (a 1.x one with the hint below, under v1 → v2 migration), refuses on any `check_project` error, refuses a project with any uncommitted change, an untracked file git doesn't ignore included (whatever `git config status.showUntrackedFiles` says), then opens the registration PR. It runs once per product: an entry already in the catalog is kept up to date by the catalog job (`rebuild`, below), and the refusal's hint says so. A git or `gh` failure while opening the PR is an error with a hint, and nothing in the project changes.
 
 Why register refuses uncommitted changes: importers read the commit on the git remote, not your disk.
 
@@ -407,8 +407,8 @@ Why: one seam normalizes subprocess failures into typed exceptions and lets impl
 
 Why only `data` must declare a primary: a code/project repo publishes no consumable data product, and an enclave resolves upstream producers' primaries rather than publishing its own. Why a prompt for the tier: the choice is governance-critical and must not be flag-driven. Why a sentinel: its presence makes "this directory is init's own half-finished output" provable rather than inferred.
 
-### v1 → v2 migration (`mintd update metadata`, `mintd config setup --migrate-v1`)
+### v1 → v2 migration (removed)
 
-`mintd update metadata [path] [--dry-run]` rewrites a schema-1.x `metadata.json` to `"2.0"` and writes the validated model dump; `--dry-run` lists the keys it strips. `mintd config setup --migrate-v1 FILE` maps a v1 config onto the flat v2 `Config`.
+This mintd doesn't convert v1. `mintd update metadata` and `mintd config setup --migrate-v1` were removed: each prints one line naming mintd 0.18.0, the last release with it, and the `uvx` command that runs that release once from its wheel, and exits 64 before config loads. `register` and `release` refuse a schema-1.x `metadata.json` with the same pointer; another schema that isn't `"2.0"` is refused with no hint. `config setup --set` and `--from` refuse a v1 config with it too, beside the interactive setup, which drops a v1 config's keys.
 
-Why the validated dump: legacy fields the v2 model ignores are stripped, so a migrated file is byte-identical to what `mintd init` scaffolds.
+Why removed: the lab's repos and configs are on v2, and 0.18.0's converter refuses some older v1 shapes anyway; a v1 project that is left is moved to v2 by hand.

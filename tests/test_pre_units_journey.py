@@ -7,10 +7,10 @@ file mintd did not create.
 
 Two rules this file exists to keep:
 
-- **The project is seeded by migrating the v1 fixture**, not by scaffolding at
-  v2. A v2 scaffold never invokes `update metadata`, so P3's storage carry is
-  load-bearing nowhere in the journey and the question gets signed off on three
-  slices out of four.
+- **The project is seeded from a migrated v1 project**
+  (`metadata_v2_from_v1.json`, what the v1 migration, since removed, made of a
+  real v1 file), not by scaffolding at v2. Its storage block was derived from
+  the v1 DVC remote, which a v2 scaffold never has.
 - **`check_project`, `download_object` and `write_profile` are never patched.**
   Those are the three functions the plan repairs; substituting any of them
   means the fix landed at the wrong layer. What stands in is the process
@@ -46,7 +46,8 @@ from tests._harness.git import _git
 pytestmark = pytest.mark.journey
 
 FIXTURES = Path(__file__).parent / "fixtures"
-V1_REAL_WORLD = FIXTURES / "metadata_v1_real_world.json"
+V2_FROM_V1 = FIXTURES / "metadata_v2_from_v1.json"
+V1_REMOTE_URL = "s3://cooper-globus/lab/data_demo-weights/"  # the v1 project's DVC remote, which V2_FROM_V1 came from
 V2_MINIMAL = FIXTURES / "metadata_v2_minimal.json"
 
 PRIMARY = "data/final/weights.parquet"
@@ -112,30 +113,22 @@ def _seed_project(tmp_path: Path) -> Path:
     """A v1 project migrated to v2 — the shape a real lab repo arrives in."""
     proj = tmp_path / "project"
     proj.mkdir()
-    v1 = json.loads(V1_REAL_WORLD.read_text(encoding="utf-8"))
-    (proj / "metadata.json").write_text(json.dumps(v1, indent=2) + "\n", encoding="utf-8")
+    data = json.loads(V2_FROM_V1.read_text(encoding="utf-8"))
 
-    # The repo arrives with its DVC remote already wired — that is the v1 state,
-    # written before the migration runs, not something derived from its output.
-    # Anchoring it here is what makes P3 load-bearing: a migration that drops the
-    # storage block leaves this remote with nothing in metadata to match, and
-    # `check` reports drift.
-    remote = v1["storage"]["dvc"]["remote_name"]
+    # The repo arrives with its DVC remote already wired, as it was at v1. The
+    # migration derived the storage block from this remote, so `check` reports
+    # drift if the two stop matching.
+    remote = data["storage"]["dvc"]["remote_name"]
     (proj / ".dvc").mkdir()
     (proj / ".dvc" / "config").write_text(
         f"[core]\n"
         f"    remote = {remote}\n"
         f"['remote \"{remote}\"']\n"
-        f"    url = {v1['storage']['dvc']['remote_url']}\n",
+        f"    url = {V1_REMOTE_URL}\n",
         encoding="utf-8",
     )
 
-    assert cli.main(["update", "metadata", str(proj)]) == 0
-
-    # The researcher's own keys, added *after* migration: migration drops stray
-    # nested keys by design (it reports them), so planting them in the v1 file
-    # would test the wrong thing.
-    data = json.loads((proj / "metadata.json").read_text(encoding="utf-8"))
+    # The researcher's own keys, added after the migration.
     data["ownership"]["slack"] = SLACK
     data["metadata"]["doi"] = DOI
     data["data_products"]["primary"] = PRIMARY
@@ -322,7 +315,7 @@ def test_local_loop_never_destroys_a_file_mintd_did_not_create(
 # ---------------------------------------------------------------------------
 # The scaffold lane (rule 3a)
 #
-# Everything above seeds by migrating the v1 fixture, and the file's own
+# Everything above seeds from the migrated v1 fixture, and the file's own
 # docstring makes that a rule — so nothing here has ever walked a project
 # `mintd init` produced. That is the only lane reaching the two blockers PRs
 # #26 and #27 fixed, and both were shipped without a journey that crosses them.

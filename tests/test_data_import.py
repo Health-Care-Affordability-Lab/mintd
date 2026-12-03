@@ -1554,8 +1554,8 @@ def test_import_reports_a_v1_shaped_entry_instead_of_tracebacking(
     documented error, never as `AttributeError: 'str' object has no attribute
     'get'`.
 
-    Not hypothetical: `metadata_migrate.py` documents v1 files where
-    `primary` is a list, and an entry registered before the v2 shape landed
+    Not hypothetical: a v1 metadata.json can hold `primary` as a list, and
+    an entry registered before the v2 shape landed
     sits in the registry as-is. `_section` is what makes the block readers
     survive it; `project` as a scalar is a *degrade*, not an error — the
     namespace simply falls back to the product name, which is what `or name`

@@ -1266,7 +1266,7 @@ def test_clone_default_refuses_a_primary_that_is_not_a_string(
     with pytest.raises(UnknownProductPath, match="non-string data_products.primary") as exc:
         clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", rev="v1.0")
 
-    assert exc.value.hint == "ask the producer to run 'mintd update metadata'"
+    assert exc.value.hint == "ask the producer to set data_products.primary to one path; until then, pass --path or --all"
     assert dvc.pull_calls == []
     assert not (tmp_path / "data_demo-map").exists()
 

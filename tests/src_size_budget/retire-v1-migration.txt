@@ -1,0 +1,1 @@
+-275: config setup --migrate-v1 and update metadata are removed, with both v1 converters; each names mintd 0.18.0, the last release with it
