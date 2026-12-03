@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -1193,3 +1194,127 @@ _MIN_CONTEXT: dict[str, object] = {
     "mirror_purpose": "",
     "data_products_primary": "",
 }
+
+
+# --- a Python scaffold's environment, set up by its README ----------------------
+
+_README_SETUP = [
+    "uv venv",
+    "uv pip install --python .venv -r requirements.txt",
+    "uv run --python .venv dvc repro",
+]
+
+
+def test_python_data_scaffold_runs_by_its_readme_setup(tmp_path: Path, real_dvc) -> None:
+    """The data README's set-up block is three uv commands, and run as written
+    they build data/final on a PATH with no `python`, `dvc_vars.yaml` untouched.
+    Another environment is active (a decoy `VIRTUAL_ENV`, empty), as conda or a
+    second project leaves one: `--python .venv` is what runs the pipeline in
+    `.venv`.
+
+    Two stand-ins, so CI needs no network. `uv venv` gets this interpreter. The
+    install is `.venv`'s own pip with `--no-index`, which a `.pth` points at this
+    environment's packages: it still fails on a requirement nothing installs.
+    (`uv pip install --offline` needs the index pages a lock-based `uv sync`
+    never fetches, and uv doesn't count `.pth` packages as installed.)
+
+    Mutations: put `rpy2` back in the requirements (the install fails); drop
+    or reorder a README line; drop `--python .venv` from the run line (the
+    decoy, without pandas, runs it) -> red.
+    """
+    uv = shutil.which("uv")
+    if uv is None:
+        if os.environ.get("CI"):
+            pytest.fail("uv isn't on PATH, and CI must run this test")
+        pytest.skip("uv isn't on PATH")
+    root = _scaffold(tmp_path, "python")
+    assert not any((p / "pyproject.toml").exists() for p in root.parents), (
+        "a pyproject.toml above the scaffold makes `uv run` act on that project; use pytest's default tmp_path"
+    )
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    block = re.search(r"Set up a Python environment, then run the pipeline in it:\n```bash\n(.*?)```", readme, re.S)
+    assert block is not None, "the data README has no set-up block"
+    commands = [line for line in block[1].splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    assert commands == _README_SETUP
+
+    argvs = []
+    for command in commands:
+        argv = [uv, *command.split()[1:]]
+        if argv[1] == "venv":
+            argv += ["--python", sys.executable, "--no-python-downloads"]
+        if argv[1:3] == ["pip", "install"]:  # README: uv pip install --python .venv -r requirements.txt
+            assert argv[3:5] == ["--python", ".venv"]
+            in_venv = [uv, "run", "--python", ".venv", "python"]
+            argvs += [[*in_venv, "-m", "ensurepip"], ["<pth>"]]
+            argv = [*in_venv, "-m", "pip", "install", "--no-index", "--disable-pip-version-check", *argv[5:]]
+        argvs.append(argv)
+
+    # PATH: dvc and git only, through a folder that holds nothing else.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    git = shutil.which("git")
+    assert git is not None
+    if os.name == "nt":
+        (tools / "dvc.cmd").write_text(f'@echo off\r\n"{sys.executable}" -m dvc %*\r\n', encoding="utf-8")
+        (tools / "git.cmd").write_text(f'@echo off\r\n"{git}" %*\r\n', encoding="utf-8")
+        path = os.pathsep.join([str(tools), os.path.join(os.environ["SystemRoot"], "System32")])
+    else:
+        (tools / "dvc").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m dvc "$@"\n', encoding="utf-8")
+        (tools / "dvc").chmod(0o755)
+        (tools / "git").symlink_to(git)
+        path = str(tools)
+    assert shutil.which("python", path=path) is None
+
+    cache = subprocess.run([uv, "cache", "dir"], capture_output=True, text=True, check=True).stdout.strip()
+    decoy = tmp_path / "decoy"
+    subprocess.run([uv, "venv", "--python", sys.executable, "--no-python-downloads", str(decoy)],
+                   capture_output=True, check=True)
+    env = {k: v for k, v in real_dvc.env.items() if k not in ("UV_PROJECT_ENVIRONMENT", "PYTHONPATH", "CONDA_PREFIX")}
+    env.update(PATH=path, VIRTUAL_ENV=str(decoy), UV_CACHE_DIR=cache)
+
+    _git(["init", "-q", "-b", "main"], cwd=root)
+    real_dvc(["init", "-q"], cwd=root, check=True)
+    (root / "data" / "raw" / "claims.csv").write_bytes(_SEED_CSV)
+    for argv in argvs:
+        if argv == ["<pth>"]:  # this environment's packages, visible to `.venv`'s pip and python
+            site = subprocess.run([uv, "run", "--python", ".venv", "python", "-c",
+                                   "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                  cwd=root, env=env, capture_output=True, text=True, check=True).stdout.strip()
+            ours = {sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}
+            (Path(site) / "_test_env.pth").write_text("\n".join(sorted(ours)) + "\n", encoding="utf-8")
+            continue
+        run = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True)
+        assert run.returncode == 0, f"{argv}: {run.stdout}\n{run.stderr}"
+
+    assert (root / "data" / "final" / "claims.csv").is_file()
+    out = subprocess.run([uv, "pip", "list", "--python", str(decoy), "--format", "json"],
+                         env=env, capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == []
+
+
+def test_python_scaffolds_name_the_environment_their_readmes_set_up(tmp_path: Path) -> None:
+    """The data README's replicators run the pipeline the way its set-up does
+    (Python only), the project README installs into `.venv` the same way, and
+    neither requirements file asks for rpy2, which no Python scaffold uses.
+
+    Mutations: leave a Python replicator line at plain `dvc repro`; put the
+    `uv run` on an R or Stata line; drop the project README's uv lines; put
+    `rpy2` back in either requirements file; `python_cmd: python3` -> red."""
+    for language in ("python", "r", "stata"):
+        root = tmp_path / f"data-{language}"
+        render_scaffold(project_type="data", name="foo", language=language, target_dir=root)
+        replicators = (root / "README.md").read_text(encoding="utf-8").split("## Instructions to Replicators", 1)[1]
+        replicators = replicators.split("\n## ", 1)[0]
+        runs = re.findall(r"^(?:uv run --python \.venv )?dvc repro.*$", replicators, re.M)
+        prefix = "uv run --python .venv " if language == "python" else ""
+        assert runs == [f"{prefix}dvc repro", f"{prefix}dvc repro ingest      # or: dvc repro validate"], language
+    data = tmp_path / "data-python"
+    assert "\npython_cmd: python\n" in (data / "dvc_vars.yaml").read_text(encoding="utf-8")
+    assert "rpy2" not in (data / "requirements.txt").read_text(encoding="utf-8")
+
+    project = tmp_path / "project-python"
+    render_scaffold(project_type="project", name="foo", language="python", target_dir=project)
+    assert "```bash\nuv venv\nuv pip install --python .venv -r requirements.txt\n```" in (
+        project / "README.md"
+    ).read_text(encoding="utf-8")
+    assert "rpy2" not in (project / "requirements.txt").read_text(encoding="utf-8")

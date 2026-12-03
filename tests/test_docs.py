@@ -120,6 +120,21 @@ def test_readme_gives_the_release_install_lines() -> None:
         assert "git+ssh" not in text and "git+https" not in text, path.name
 
 
+def test_readme_produce_example_sets_up_the_environment_before_the_pipeline() -> None:
+    """The scaffold's pipeline runs `python`, which a stock machine lacks: the
+    example makes `.venv` and runs the pipeline in it, as the scaffold's own
+    README does. Mutation: drop or reorder a uv line, or go back to a bare
+    `dvc repro` -> red."""
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    example = readme.split("## Example: produce a dataset", 1)[1].split("\n## ", 1)[0]
+    lines = [line.strip() for line in example.splitlines()]
+    steps = ["cd data_my-cleaned-survey", "uv venv", "uv pip install --python .venv -r requirements.txt",
+             "uv run --python .venv dvc repro", "git status"]
+    assert all(step in lines for step in steps), [step for step in steps if step not in lines]
+    assert [lines.index(step) for step in steps] == sorted(lines.index(step) for step in steps)
+    assert "dvc repro" not in lines
+
+
 def _subparser(*path: str) -> argparse.ArgumentParser:
     parser: argparse.ArgumentParser = _build_parser()
     for name in path:

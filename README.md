@@ -83,8 +83,12 @@ every setting, and what `config validate` can't check.
 mintd init data my-cleaned-survey
 cd data_my-cleaned-survey
 
+# A Python environment for the pipeline (uv comes with mintd's installer):
+uv venv
+uv pip install --python .venv -r requirements.txt
+
 # Fill in metadata.json (below), put the source files in data/raw/, and build data/final/:
-dvc repro
+uv run --python .venv dvc repro
 
 # Commit what dvc repro and the default Python scaffold wrote, by path (--lang r
 # or stata writes other files in place of requirements.txt). `git add -A` would

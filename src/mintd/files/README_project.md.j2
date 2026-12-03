@@ -61,9 +61,10 @@ User-written commands are documented in `citations.md`.
 - Python {{ language_version | default('3.9+', true) }}
 - See `requirements.txt` for package dependencies
 
-Install Python dependencies:
+Install them in a Python environment (`uv` comes with mintd's installer):
 ```bash
-pip install -r requirements.txt
+uv venv
+uv pip install --python .venv -r requirements.txt
 ```
 {% endif %}
 
