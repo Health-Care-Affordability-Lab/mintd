@@ -364,6 +364,46 @@ def test_cli_data_add_prints_dvc_path(
     assert "raw.csv.dvc" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("dvc_project", "run_from", "path", "hint"), [
+    (True, "", "results/table.csv", ["results/ is committed with git, not DVC", "to commit it: git add results/table.csv"]),
+    (True, "", "results/a b.csv", ["results/ is committed with git, not DVC", "to commit it: git add 'results/a b.csv'"]),
+    (True, "results", "table.csv", ["results/ is committed with git, not DVC", "to commit it: git add table.csv"]),
+    (True, "data", "../results/table.csv", ["results/ is committed with git, not DVC",
+                                            "to commit it: git add ../results/table.csv"]),
+    (True, "", "scratch/x.csv", ["git ignores this path's pointer, so DVC won't write it",
+                             "put data under data/, where git keeps the pointers"]),
+    (True, "", "scratch/results/x.csv", ["git ignores this path's pointer, so DVC won't write it",
+                                         "put data under data/, where git keeps the pointers"]),
+    (False, "", "raw/x.csv", ["check the path exists inside a DVC project; 'mintd init' scaffolds one"]),
+], ids=["results", "results-a-name-with-a-space", "from-inside-results", "from-a-sibling-folder",
+        "another-ignored-folder", "a-results-folder-inside-another-ignored-one", "outside-a-dvc-project"])
+def test_data_add_that_dvc_refuses_says_why(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+                                            monkeypatch: pytest.MonkeyPatch, real_dvc, dvc_project: bool,
+                                            run_from: str, path: str, hint: list[str]) -> None:
+    """Real dvc won't write a pointer git ignores. Under results/, which the scaffold's .gitignore commits with git,
+    the hint says so and gives the git command, from any folder of the project; under another ignored folder it
+    says why and where data goes; outside a DVC project the hint is the generic one. Mutations: the generic hint
+    for every failure; the results/ hint for any ignored path; results/ read from the current folder, not the
+    project's root; results/ matched anywhere in the path; the path unquoted -> red."""
+    from tests._harness.git import _git
+
+    for key, value in real_dvc.env.items():
+        monkeypatch.setenv(key, value)
+    _git(["init", "-q", "-b", "main", str(tmp_path)])
+    if dvc_project:
+        real_dvc(["init", "-q"], cwd=tmp_path, check=True)
+        scaffold = (Path(cli.__file__).parent / "files" / "gitignore.txt").read_text(encoding="utf-8")
+        (tmp_path / ".gitignore").write_text(scaffold + "/scratch/\n", encoding="utf-8")
+    here = tmp_path / run_from
+    here.mkdir(exist_ok=True)
+    (here / path).parent.mkdir(parents=True, exist_ok=True)
+    (here / path).write_text("x\n", encoding="utf-8")
+    monkeypatch.chdir(here)
+    assert cli.main(["data", "add", path]) == 1
+    err = capsys.readouterr().err
+    assert [line.removeprefix("  hint: ") for line in err.splitlines() if line.startswith("  hint: ")] == hint
+
+
 def test_cli_data_verify_dirty_exits_one(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
