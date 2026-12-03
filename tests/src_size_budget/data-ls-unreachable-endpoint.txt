@@ -1,0 +1,1 @@
++14: data ls against an S3 endpoint that does not answer (refused, timed out, TLS, closed, proxy down) stops with one error naming the endpoint, not a traceback
