@@ -1,0 +1,1 @@
++8: data ls against an S3 endpoint that does not answer stops with one error naming the endpoint, not a traceback
