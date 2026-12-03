@@ -283,12 +283,16 @@ def test_a_refused_push_is_finished_by_a_rerun(tmp_path) -> None:
 
 
 def test_a_feature_branch_is_released_where_it_is_and_can_lower_its_version(tmp_path) -> None:
-    """No release-X.Y.Z off a branch that isn't the default. Its 0.5.0 never reached main, so 0.4.5 skips nothing,
-    and it is still above main's 0.4.1. Mutation: require a version above the branch's own -> refused, red."""
+    """No release-X.Y.Z off a branch that isn't the default. A plain rerun there means its own 0.5.0. That 0.5.0
+    never reached main, so 0.4.5 skips nothing, and it is still above main's 0.4.1. Mutations: resolve a plain
+    release against main's version -> 0.4.2 committed, red; require a version above the branch's own -> refused,
+    red."""
     proj, origin = _project(tmp_path)
     _git(["switch", "-q", "-c", "feature"], cwd=proj)
     assert _release(proj, "minor").version == "0.5.0"
     assert _upstream(proj) == "origin/feature"
+    again = _release(proj)
+    assert (again.state, again.version, again.ahead) == ("re-proved", "0.5.0", 1)
     done = _release(proj, "0.4.5")
     assert (done.state, done.version, done.branch, done.ahead) == ("committed", "0.4.5", "feature", 2)
     assert _tip(origin, "feature") == done.commit and _branches(origin) == ["feature", "main"]
