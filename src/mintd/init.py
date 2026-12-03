@@ -275,9 +275,6 @@ def init_project(
                 name=name,
                 language=language,
                 target_dir=project_path,
-                # The tier chosen at the prompt, which also sets the S3 prefix; without it metadata.json said
-                # "private" whatever was chosen. An enclave has no prompt and keeps the renderer's default.
-                context_overrides={"classification": classification} if classification else None,
             )
         )
     except OSError as exc:
@@ -336,6 +333,9 @@ def init_project(
                 raise InitOpError(
                     f"{metadata_path} is not valid mintd metadata: {exc}"
                 ) from exc
+            # The tier just chosen, on a resume too: one answered differently from the run cut short
+            # would otherwise keep the first answer while the prefix below follows the new one.
+            metadata.governance.classification = classification or metadata.governance.classification
             metadata.storage = Storage(
                 provider="s3",
                 bucket=storage_bucket,

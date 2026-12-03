@@ -507,6 +507,27 @@ def test_init_writes_the_chosen_tier_to_metadata_json(
     assert m.storage is not None and m.storage.prefix.startswith(prefix)
 
 
+def test_a_resumed_init_records_the_tier_chosen_on_the_rerun(tmp_path: Path) -> None:
+    """A run cut short after choosing Public, rerun choosing Licensed: the rerun's tier and prefix, never the first
+    run's tier beside the second run's prefix. Mutation: record the tier only when rendering -> "public", red."""
+    kwargs = dict(project_type="data", name="foo", target_dir=tmp_path, bucket="cooper-globus", endpoint="")
+    with pytest.raises(InitOpError, match="dvc_remote_add"):
+        init_project(ops=_FakeInitOps(fail_on={"dvc_remote_add"}), classification="public", **kwargs)  # type: ignore[arg-type]
+
+    project_path, _ = init_project(ops=_FakeInitOps(), classification="licensed", slug="acme", **kwargs)  # type: ignore[arg-type]
+
+    m = _read_metadata(project_path)
+    assert m.governance.classification == "licensed"
+    assert m.storage is not None and m.storage.prefix == "acme/data_foo/"
+
+
+def test_an_enclave_records_no_tier_of_its_own(tmp_path: Path) -> None:
+    """An enclave has no tier prompt, so its metadata.json keeps the renderer's "private". Mutation: record a tier
+    when none was chosen -> red."""
+    project_path, _ = init_project(project_type="enclave", name="foo", target_dir=tmp_path, ops=_FakeInitOps())
+    assert _read_metadata(project_path).governance.classification == "private"
+
+
 def test_init_project_rollback_on_remote_add_failure(tmp_path: Path) -> None:
     """If dvc_remote_add raises, .dvc/ is removed and the exception
     re-raises. metadata.json is intentionally left in place."""
@@ -969,10 +990,10 @@ def test_init_project_patches_storage_even_when_template_emits_partial_block(
     fake = _FakeInitOps()
     real_render = init_mod.render_scaffold
 
-    def _wrap_with_poison(*, project_type, name, language, target_dir, context_overrides=None):
+    def _wrap_with_poison(*, project_type, name, language, target_dir):
         written = real_render(
             project_type=project_type, name=name,
-            language=language, target_dir=target_dir, context_overrides=context_overrides,
+            language=language, target_dir=target_dir,
         )
         meta_path = target_dir / "metadata.json"
         raw = json.loads(meta_path.read_text())
