@@ -21,6 +21,8 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ._atomic import _atomic_write_text
 from ._config import Config, ConfigError, Timeouts, _default_config_path, _plain_errors
+from ._registry_git_ops import _credentials_out
+from .errors import strip_userinfo
 
 
 # ---------------------------------------------------------------------------
@@ -98,17 +100,28 @@ def _check_unknown_keys(data: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-def render_config(config: Config, *, json_out: bool = False) -> str:
+def shown(value: object) -> str:
+    """A config value as mintd prints it, never as it is saved: a URL's credentials taken out by its structure
+    (``_credentials_out``), then ``strip_userinfo`` over the rest. The setup prompt, setup's echo, ``config show``
+    and setup's notices all print values through this."""
+    return strip_userinfo(_credentials_out(str(value)))
+
+
+def render_config(config: Config, *, json_out: bool = False, for_display: bool = False) -> str:
     """Render ``config`` as YAML (default) or JSON.
 
     ``exclude_none=True`` so the output is the minimal valid config a user
     could paste back through ``--from FILE``. ``mode="json"`` ensures
     ``Path`` values serialize as strings (matters for both YAML and JSON
-    paths through ``yaml.safe_dump``).
+    paths through ``yaml.safe_dump``). ``for_display`` passes each value
+    through ``shown``: for printing only, as the file must keep a URL's
+    credentials.
     """
     import json
 
     data = config.model_dump(exclude_none=True, mode="json")
+    if for_display:  # every string setting is top-level; `timeouts` holds numbers
+        data = {key: shown(value) if isinstance(value, str) else value for key, value in data.items()}
     if config.timeouts.fast is None:  # its default is 30: dropped, the null would read back as 30
         data["timeouts"]["fast"] = None
     if json_out:
@@ -482,7 +495,7 @@ def _prompt_field(name: str, current: object, *, prompt_fn=input) -> str:
     Returns the raw user input (empty string to keep current). Separated
     so tests can monkeypatch ``prompt_fn``.
     """
-    current_display = "(unset)" if current is None else str(current)
+    current_display = "(unset)" if current is None else shown(current)
     return prompt_fn(f"  {name} [{current_display}]: ").strip()
 
 
@@ -524,7 +537,7 @@ def _ask_timeouts(current: object, path: Path, *, prompt_fn=input) -> dict:
     if current is None:
         current = {}
     elif not isinstance(current, dict):
-        print(f"  timeouts in {path} isn't a mapping ({current!r}); starting from the defaults")
+        print(f"  timeouts in {path} isn't a mapping ({shown(repr(current))}); starting from the defaults")
         current = {}
     parts = {}
     for part, info in Timeouts.model_fields.items():

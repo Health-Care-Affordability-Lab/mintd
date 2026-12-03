@@ -1,0 +1,1 @@
++6: config setup's prompts, its echo, config show and setup's not-a-mapping notice print a URL setting without its credentials, through one helper

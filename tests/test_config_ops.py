@@ -1003,3 +1003,92 @@ def test_a_bad_file_reads_the_same_for_every_command(tmp_path: Path) -> None:
     assert "timeouts.fast: Input should be a valid number" in str(ei.value)
     assert "errors.pydantic.dev" not in str(ei.value)
     assert "mintd config setup" in ei.value.hint and "--set <field>=" in ei.value.hint  # what fixes it
+
+
+# A URL in the config can carry a token or a password. The file keeps it; nothing mintd prints shows it.
+_REGISTRY = "https://x-access-token:SEKRET#1@e.com/r.git"  # a "#" in the password: urlsplit's netloc stops there
+_ENDPOINT = "https://AKIAEXAMPLE:SEKRET2@s3.example.com"
+
+
+@pytest.mark.parametrize("value, expected", [
+    (_REGISTRY, "https://e.com/r.git"),
+    ("https://u:p@SEKRET@e.com/r.git", "https://e.com/r.git"),  # an unencoded "@" in the password
+    (repr("https://SEKRETTOKEN@e.com/r.git"), "'https://e.com/r.git'"),  # a token, quoted: the backstop takes it
+    ("u:SEKRET@host:repo.git", "u@host:repo.git"),
+    ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+    ("jane@example.edu", "jane@example.edu"),
+    (30.0, "30.0"),
+])
+def test_a_shown_config_value_has_no_credentials_and_keeps_the_rest(value: object, expected: str) -> None:
+    """Mutation: drop _credentials_out from `shown` -> the "#" and "@" cases red; drop strip_userinfo -> the
+    quoted token red."""
+    from mintd.config_ops import shown
+
+    assert shown(value) == expected
+
+
+@pytest.mark.parametrize("json_out", [False, True])
+def test_a_config_rendered_for_display_shows_no_url_credentials(json_out: bool) -> None:
+    """`config show` and setup's echo print this; the file is written without for_display, so it keeps them.
+    Mutation: skip `shown` for a top-level string -> red."""
+    cfg = Config(registry_url=_REGISTRY, storage_endpoint=_ENDPOINT, author="Jane Doe")
+    out = render_config(cfg, json_out=json_out, for_display=True)
+    assert "SEKRET" not in out
+    assert "https://e.com/r.git" in out and "https://s3.example.com" in out and "Jane Doe" in out
+    assert _REGISTRY in render_config(cfg, json_out=json_out)  # what setup writes
+
+
+def test_setup_prompts_show_no_url_credentials(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path,
+) -> None:
+    """Mutation: print the current value with str() at the prompt -> red."""
+    p = tmp_path / "cfg.yaml"
+    p.write_text(f"registry_url: '{_REGISTRY}'\nstorage_endpoint: {_ENDPOINT}\n")
+    prompt, seen = _recording_prompt(capsys)
+    interactive_setup(p, prompt_fn=prompt, aws_credentials_path=creds)
+    assert "  registry_url [https://e.com/r.git]: " in [msg for _, msg in seen]
+    assert "  storage_endpoint [https://s3.example.com]: " in [msg for _, msg in seen]
+    assert not any("SEKRET" in printed or "SEKRET" in msg for printed, msg in seen)
+
+
+def test_return_at_a_redacted_prompt_saves_the_real_url(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path,
+) -> None:
+    """The prompt shows the URL without its credentials; return keeps the URL with them.
+    Mutation: keep the shown value on return -> red."""
+    p = tmp_path / "cfg.yaml"
+    p.write_text(f"registry_url: '{_REGISTRY}'\nstorage_endpoint: {_ENDPOINT}\n")
+    prompt, _ = _recording_prompt(capsys)
+    cfg = interactive_setup(p, prompt_fn=prompt, aws_credentials_path=creds)
+    assert (cfg.registry_url, cfg.storage_endpoint) == (_REGISTRY, _ENDPOINT)
+    written = yaml.safe_load(p.read_text(encoding="utf-8"))
+    assert (written["registry_url"], written["storage_endpoint"]) == (_REGISTRY, _ENDPOINT)
+
+
+@pytest.mark.parametrize("timeouts", ["https://u:SEKRET@e.com/x", "https://SEKRETTOKEN@e.com/x"])
+def test_a_timeouts_that_is_a_url_shows_no_credentials_in_the_notice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path, timeouts: str,
+) -> None:
+    """Mutation: print the value with !r -> red."""
+    p = tmp_path / "cfg.yaml"
+    p.write_text(f"timeouts: {timeouts}\n")
+    prompt, seen = _recording_prompt(capsys)
+    interactive_setup(p, prompt_fn=prompt, aws_credentials_path=creds)
+    assert f"timeouts in {p} isn't a mapping ('https://e.com/x'); starting from the defaults" in seen[2][0]
+    assert "SEKRET" not in seen[2][0]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_setup_echoes_the_config_without_url_credentials_and_writes_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], dry_run: bool,
+) -> None:
+    """Mutation: echo the config without for_display -> red."""
+    from mintd import cli
+
+    p = tmp_path / "cfg.yaml"
+    args = ["config", "setup", "--path", str(p), "--set", f"registry_url={_REGISTRY}",
+            "--set", f"storage_endpoint={_ENDPOINT}", *(["--dry-run"] if dry_run else [])]
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert "SEKRET" not in out and "registry_url: https://e.com/r.git" in out
+    assert dry_run or yaml.safe_load(p.read_text(encoding="utf-8"))["registry_url"] == _REGISTRY

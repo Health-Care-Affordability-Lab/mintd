@@ -2850,7 +2850,7 @@ def _handle_release(args: argparse.Namespace) -> int:
 def _handle_config_show(args: argparse.Namespace) -> int:
     config = Config.load(args.path) if args.path is not None else Config.load()
     # A registry_url can carry a token; the shown config never does.
-    text = strip_userinfo(config_ops.render_config(config, json_out=args.json_out))
+    text = config_ops.render_config(config, json_out=args.json_out, for_display=True)
     # YAML emits a trailing newline already; JSON does not. Use print's
     # default newline only when the rendered text doesn't carry one.
     print(text, end="" if text.endswith("\n") else "\n")
@@ -2873,7 +2873,7 @@ def _handle_config_setup(args: argparse.Namespace) -> int:
         config = config_ops.interactive_setup(args.path, write=write)
     if args.dry_run:
         print("# dry-run: would write the following:")
-    print(config_ops.render_config(config), end="")
+    print(config_ops.render_config(config, for_display=True), end="")  # the file keeps a URL's credentials; the echo doesn't
     return 0
 
 
