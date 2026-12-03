@@ -1432,6 +1432,46 @@ def test_data_list_imported_populated(patched_clients, capsys, tmp_path, monkeyp
     assert "demo-map" in out
     assert "4f7c2a1" in out
 
+def test_data_list_imported_names_each_import_and_where_it_landed(patched_clients, capsys, tmp_path, monkeypatch):
+    """After `mintd data import demo-map`, `data list --imported` leads with the name typed, then the pin and the
+    folder that landed, and `--json` carries both. Mutation: list the pointer's own `outs` path (`final`) -> red."""
+    client, _ = patched_clients
+    _register_demo_map(client, primary="data/final/")
+    (tmp_path / ".dvc").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["data", "import", "demo-map"]) == 0
+    capsys.readouterr()
+    landed = Path("data/imports/data_demo-map/data/final")
+    cli.main(["data", "list", "--imported"])
+    assert capsys.readouterr().out.strip() == f"demo-map @ fake0pi → {landed}/"
+    cli.main(["--json", "data", "list", "--imported"])
+    [entry] = json.loads(capsys.readouterr().out)
+    assert (entry["name"], entry["landed"]) == ("demo-map", str(landed))
+
+
+@pytest.mark.parametrize(("pointer", "url", "name"), [
+    ("data/imports/data_demo-map/data/final.dvc", "https://github.com/example-org/demo-map", "demo-map"),
+    ("data/imports/prj_atlas/out.csv.dvc", "https://github.com/example-org/atlas", "atlas"),
+    ("data/imports/demo_map/data/final.dvc", "https://github.com/example-org/demo-map", "demo_map"),
+    ("data/imports/core_rows.dvc", "https://github.com/example-org/other-src.git/", "other-src"),
+    ("dvc.lock", "https://github.com/example-org/other-src", "other-src"),
+], ids=["a-data-product", "a-project", "a-folder-with-no-type-prefix", "a-pointer-outside-any-folder",
+        "a-pipeline-stage"])
+def test_an_import_is_named_for_its_folder_under_data_imports_or_else_its_repository(
+        pointer: str, url: str, name: str) -> None:
+    """Import puts each product in a folder of its own under `data/imports/`, named `data_<name>` (`prj_<name>`
+    for a project), so the name comes from there, less that prefix. A pointer in no such folder, or a pipeline
+    stage's import, is named for its producer's repository. Mutations: keep the prefix; take the folder of a
+    pointer directly under `data/imports/`; keep `.git` -> red."""
+    from mintd.cli import _import_name
+    from mintd.imports import DataDependency
+
+    dep = DataDependency(source=Path(pointer), kind="dvc_lock_stage" if pointer == "dvc.lock" else "dvc_file",
+                         producer_repo=url, contract_pin="4f7c2a1", output_path="",
+                         local_path="data/raw/x.csv" if pointer == "dvc.lock" else Path(pointer).stem)
+    assert _import_name(dep) == name
+
+
 def test_data_list_imported_with_type_exits_64(patched_clients, capsys):
     # Slice 25: handler now uses reporter.error + return 2 (architectural
     # consistency) instead of argparse's SystemExit(64) for arg-combo errors.
@@ -3554,6 +3594,7 @@ def test_import_summary_parses_import_dvc(tmp_path: Path) -> None:
     assert summary["total_bytes"] == 2048
     assert summary["file_count"] == 3
     assert summary["dest"] == str(tmp_path)
+    assert summary["landed"] == str(tmp_path / "final.parquet")
 
 
 def test_import_summary_falls_back_on_non_import_dvc(tmp_path: Path) -> None:
@@ -5514,6 +5555,44 @@ def test_cli_data_import_through_a_dest_root_linked_inside_the_project_names_the
     assert rc == 0, printed
     assert "→ real_imports/data_demo-map/data/" in printed, printed
     assert str(Path.cwd()) not in printed and os.path.realpath(Path.cwd()) not in printed, printed
+
+
+@pytest.mark.parametrize(("primary", "landed"), [
+    ("data/final/", f"{Path('data/imports/data_demo-map/data/final')}/"),
+    ("outputs/main.parquet", str(Path("data/imports/data_demo-map/outputs/main.parquet"))),
+], ids=["a-folder", "a-file"])
+def test_the_import_line_names_the_folder_or_file_that_landed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_clients, capsys: pytest.CaptureFixture[str],
+    primary: str, landed: str,
+) -> None:
+    """`✓ imported demo-map … → <where>` names what the import wrote, not the folder its pointer sits in.
+    Mutations: name the pointer's folder -> both red (`data/`, `outputs/`); end every path in `/` -> the file
+    case is red."""
+    client, _ = patched_clients
+    _register_demo_map(client, primary=primary)
+    (tmp_path / ".dvc").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["data", "import", "demo-map"]) == 0
+    out = capsys.readouterr()
+    assert f"→ {landed} " in " ".join((out.out + out.err).split()) + " "
+
+
+def test_the_import_line_names_the_folder_several_outputs_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_clients, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Two outputs imported at once land side by side, and the line names the folder they share.
+    Mutation: name the first output's folder -> red."""
+    client, _ = patched_clients
+    data = json.loads(MINIMAL.read_text(encoding="utf-8"))
+    data["project"]["name"], data["project"]["full_name"] = "demo-map", "data_demo-map"
+    data["data_products"]["outputs"].append(
+        {"path": "data/extra/", "description": "more", "primary": False, "last_published": ""})
+    client.register(Metadata.model_validate(data))
+    (tmp_path / ".dvc").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["data", "import", "demo-map", "--path", "data/final/", "--path", "data/extra/"]) == 0
+    out = capsys.readouterr()
+    assert f"→ {Path('data/imports/data_demo-map/data')}/ " in " ".join((out.out + out.err).split()) + " "
 
 
 def test_cli_data_import_to_a_dest_root_outside_the_project_stays_absolute(

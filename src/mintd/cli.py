@@ -115,7 +115,7 @@ from .enclave import (
     missing_downloads,
     subscription_label,
 )
-from .imports import scan_imports
+from .imports import DataDependency, scan_imports
 from .init import init_project
 from .model import Metadata
 from .pending_registrations import PendingRegistrations
@@ -2091,9 +2091,10 @@ def _pretty_data_push(payload: dict) -> str:
 def _import_summary(produced: list[Path]) -> dict:
     """Derive provenance + size facts from the produced `.dvc` files for the
     `data import` completion line (slice 38b). Best-effort: a non-import-shaped
-    `.dvc` degrades to a count-only summary rather than raising."""
+    `.dvc` degrades to a count-only summary rather than raising. ``landed`` is
+    where the import landed: the folder or file one pointer records, or the
+    folder several share; ``dest`` is the first pointer's folder."""
     import yaml as _yaml
-    from .imports import DataDependency
 
     pin: str | None = None
     repo: str | None = None
@@ -2114,12 +2115,15 @@ def _import_summary(produced: list[Path]) -> dict:
         except Exception:
             file_count += 1
     dest = produced[0].parent if produced else None
+    landed = [p.with_suffix("") for p in produced]
+    where = (landed[0] if len(landed) == 1 else Path(os.path.commonpath(landed))) if landed else None
     return {
         "pin": pin,
         "producer_repo": repo,
         "file_count": file_count or len(produced),
         "total_bytes": total_bytes,
         "dest": str(dest) if dest else None,
+        "landed": str(where) if where else None,
     }
 
 
@@ -2224,7 +2228,7 @@ def _handle_data_import(args: argparse.Namespace) -> int:
         pin = summary["pin"]
         prov = f" @ {pin[:7]}" if pin else ""
         size = f", {_human_bytes(summary['total_bytes'])}" if summary["total_bytes"] else ""
-        dest = f" → {summary['dest']}/" if summary["dest"] else ""
+        dest = f" → {_landed(summary['landed'])}" if summary["landed"] else ""
         reporter.success(
             f"✓ imported {args.name}{prov} ({summary['file_count']} file(s){size}){dest}"
         )
@@ -2240,7 +2244,8 @@ def _handle_data_list(args: argparse.Namespace) -> int:
     if args.imported:
         deps = scan_imports(Path("."))
         payload = [
-            {"local_path": str(d.local_path),
+            {"name": _import_name(d), "landed": str(d.source.parent / d.local_path),
+             "local_path": str(d.local_path),
              "producer_repo": d.producer_repo,
              "contract_pin": d.contract_pin,
              "output_path": d.output_path}
@@ -2270,10 +2275,25 @@ def _handle_data_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _import_name(dep: DataDependency) -> str:
+    """The name an import is known by: the `data/imports/` folder import put it in, named for the product
+    (`data_<name>`, or `prj_<name>` for a project), less that prefix; else its producer repository's name."""
+    parts = (dep.source.parent / dep.local_path).parts
+    if parts[:2] == ("data", "imports") and len(parts) > 3:
+        return next((parts[2][len(p):] for p in ("data_", "prj_") if parts[2].startswith(p)), parts[2])
+    return dep.producer_repo.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+
+
+def _landed(path: str) -> str:
+    """A path an import landed at, a folder ending in `/`."""
+    return f"{path}/" if Path(path).is_dir() else path
+
+
 def _pretty_imports(payload: list[dict]) -> str:
     lines = []
     for d in payload:
-        lines.append(f"{d['local_path']} ← {d['producer_repo']}@{d['contract_pin'][:7]} ({d['output_path']})")
+        pin = f" @ {d['contract_pin'][:7]}" if d["contract_pin"] else ""
+        lines.append(f"{d['name']}{pin} → {_landed(d['landed'])}")
     return "\n".join(lines)
 
 
