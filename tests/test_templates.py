@@ -373,11 +373,12 @@ _SEED_CSV = b"zip,amount\n01234,1.5\n02345,\n"
 _STATA = next(filter(None, map(shutil.which, ("stata-mp", "stata-se", "stata"))), None)
 
 
-def _r_ready() -> bool:
-    """Rscript plus the packages validate.R loads; a runner can have one without the other."""
+def _r_ready(*more: str) -> bool:
+    """Rscript plus the packages validate.R loads, and any `more`; a runner can have one without the other."""
     if shutil.which("Rscript") is None:
         return False
-    probe = 'quit(status = as.integer(!all(vapply(c("R6","readr","jsonlite"), requireNamespace, logical(1), quietly = TRUE))))'
+    packages = ",".join(f'"{p}"' for p in ("R6", "readr", "jsonlite", *more))
+    probe = f'quit(status = as.integer(!all(vapply(c({packages}), requireNamespace, logical(1), quietly = TRUE))))'
     return subprocess.run(["Rscript", "-e", probe], capture_output=True).returncode == 0
 
 
@@ -405,6 +406,10 @@ def _run_validate(root: Path, language: str) -> list[subprocess.CompletedProcess
             [sys.executable, "-m", "mintd", "data", "schema", "generate", "--project-dir", ".."],
         ]
     return [subprocess.run(c, cwd=code, capture_output=True, text=True) for c in cmds]
+
+
+def _committed_types(raw: bytes) -> dict[str, str]:
+    return {c["name"]: c["type"] for t in json.loads(raw)["files"] for c in t["schema"]["fields"]}
 
 
 def _committed_columns(raw: bytes) -> list[list[str]]:
@@ -475,7 +480,8 @@ def test_fresh_data_scaffold_commits_its_schema_where_the_catalog_entry_points(
     Mutations: drop `cache: false` or `persist: true`, drop the scaffold's `schema` key or
     `serialize_by_alias`, exclude `schema` from the catalog, write the old
     `variables` shape, put back a row count or statistic, or put back the
-    `generated_at` timestamp -> red.
+    `generated_at` timestamp; read the raw file without `dtype=str`, or drop the
+    rule from the scaffold's schema writer -> red.
     """
     root = _scaffold(tmp_path, "python")
     # The scaffold's `python` may lack pandas, and CI's Windows job does not
@@ -491,6 +497,9 @@ def test_fresh_data_scaffold_commits_its_schema_where_the_catalog_entry_points(
 
     run = real_dvc(["repro", "-q"], cwd=root)
     assert run.returncode == 0, run.stdout + run.stderr
+    # The ZIPs keep their zeros on the way through, and the schema says what the file holds.
+    assert (root / "data" / "final" / "claims.csv").read_bytes().replace(b"\r\n", b"\n") == _SEED_CSV
+    assert _committed_types((root / "schemas" / "v1" / "schema.json").read_bytes()) == {"zip": "string", "amount": "number"}
 
     schema = "schemas/v1/schema.json"
     assert not is_ignored(root, schema)
@@ -515,6 +524,92 @@ def test_fresh_data_scaffold_commits_its_schema_where_the_catalog_entry_points(
     no_data = real_dvc(["repro", "-q"], cwd=root)
     assert no_data.returncode != 0, no_data.stdout + no_data.stderr
     assert _git(["status", "--porcelain", "--", "schemas"], cwd=root) == ""
+
+# Columns a number would change, and a plain number. `{iso}` adds a column holding the text NA (Namibia) where
+# ingest keeps it as written; Python's ingest still reads pandas' NA words as empty cells.
+_RAW_TEXT = ("county_fips,state,amount,big_id,note{iso}\n"
+             "09001, CT ,95000,12345678901234567890,{na}\n"
+             "36061,NY,1.10,12345678901234567891, x {us}\n")
+_FINAL_TEXT = ("county_fips,state,amount,big_id,note{iso}\n"
+               "09001,CT,95000,12345678901234567890,{na}\n"
+               "36061,NY,1.10,12345678901234567891,x{us}\n")
+
+
+@pytest.mark.parametrize("language", ["python", "r", "stata"])
+def test_ingest_and_validate_keep_leading_zeros_and_type_them_as_text(tmp_path: Path, language: str) -> None:
+    """From data/raw to data/final, a FIPS code keeps its zero and two 20-digit IDs every digit, and the schema
+    types them `string`; a plain number stays `number`. Python and R ship the file as written (whitespace
+    stripped, an empty cell empty, R's text NA kept); Stata stores those columns as text. Python's ingest runs
+    with DeprecationWarning as an error, which pandas 3's warning for `select_dtypes(include=["object"])` is.
+
+    The R and Stata cells need their runtimes and skip in CI; the template guard below covers them there.
+
+    Mutations: read without `dtype=str` (Python), `col_character()` or `na = ""` (R), or `stringcols(_all)`
+    or the destring guard (Stata); drop the rule from a schema writer; R's write without `na = ""`; put back
+    `select_dtypes(include=["object"])` -> red.
+    """
+    if language == "r" and not _r_ready("dplyr", "stringr"):
+        pytest.skip("Rscript with the packages ingest.R and validate.R load is not installed")
+    if language == "stata" and _STATA is None:
+        pytest.skip("Stata is not installed")
+    root = _scaffold(tmp_path, language)
+    na = {} if language == "python" else {"iso": ",iso2", "na": ",NA", "us": ",US"}
+    cols = {"iso": "", "na": "", "us": "", **na}
+    (root / "data" / "raw").mkdir(parents=True, exist_ok=True)
+    (root / "data" / "raw" / "t.csv").write_bytes(_RAW_TEXT.format(**cols).encode())
+    ingest = {"python": [sys.executable, "-W", "error::DeprecationWarning", "ingest.py"],
+              "r": ["Rscript", "ingest.R"], "stata": ["sh", "run_stata.sh", "ingest", str(_STATA)]}[language]
+
+    runs = [subprocess.run(ingest, cwd=root / "code", capture_output=True, text=True), *_run_validate(root, language)]
+
+    for r in runs:
+        assert r.returncode == 0, f"{r.args}: {r.stdout}\n{r.stderr}"
+    final = root / "data" / "final"
+    if language == "stata":
+        import pandas as pd
+
+        got = pd.read_stata(final / "t.dta")
+        assert got["county_fips"].tolist() == ["09001", "36061"]
+        assert got["big_id"].tolist() == ["12345678901234567890", "12345678901234567891"]
+        assert got["iso2"].tolist() == ["NA", "US"]
+        assert pd.api.types.is_numeric_dtype(got["amount"])
+    else:
+        assert (final / "t.csv").read_bytes().replace(b"\r\n", b"\n") == _FINAL_TEXT.format(**cols).encode()
+    assert _committed_types((root / "schemas" / "v1" / "schema.json").read_bytes()) == {
+        "county_fips": "string", "state": "string", "amount": "number", "big_id": "string", "note": "string",
+        **({"iso2": "string"} if na else {})}
+
+
+def test_the_scaffold_reads_as_text_and_carries_one_rule_for_text(tmp_path: Path) -> None:
+    """CI has neither R nor Stata, so their cells above skip there; this holds the templates' text instead. Each
+    ingest reads as text (R also writes an empty cell empty), and the pattern that keeps a column text is the same
+    in the four places that carry it. It pins the text, not the behaviour: the cells above, run locally, do that.
+
+    Mutations: drop `stringcols(_all)`, the destring guard, `col_character()`, either `na = ""`, or R's rule;
+    change any one copy of the pattern -> red.
+    """
+    from mintd.schema_ops import TEXT_SHAPED
+
+    def code(path: Path, comment: str) -> list[str]:
+        return [s for s in (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+                if s and not s.startswith(comment)]
+
+    py, r, do = (_scaffold(tmp_path / lang, lang) / "code" for lang in ("python", "r", "stata"))
+    ingest_do, ingest_r, utils_r = code(do / "ingest.do", "*"), code(r / "ingest.R", "#"), code(r / "_mintd_utils.R", "#")
+    assert 'import delimited "$RAW_DIR/`file\'", clear stringcols(_all)' in ingest_do
+    assert "if r(N) == 0 quietly destring `v', replace" in ingest_do
+    assert 'df <- read_csv(raw_file, col_types = cols(.default = col_character()), na = "")' in ingest_r
+    assert any(s.startswith('write_csv(df, output_file, na = "")') for s in ingest_r)
+    assert "if (any(grepl(TEXT_SHAPED, text[[i]]))) df[[i]] <- text[[i]]" in utils_r
+    copies = {
+        "_mintd_utils.py": re.search(r'^TEXT_SHAPED = r"(.*)"$', (py / "_mintd_utils.py").read_text(encoding="utf-8"), re.M),
+        "_mintd_utils.R": re.search(r'^TEXT_SHAPED <- "(.*)"$', (r / "_mintd_utils.R").read_text(encoding="utf-8"), re.M),
+        "ingest.do": re.search(r'ustrregexm\(`v\', "(.*)"\)', (do / "ingest.do").read_text(encoding="utf-8")),
+    }
+    assert all(copies.values()), copies
+    found = {k: m.group(1).replace("\\\\", "\\") if k.endswith(".R") else m.group(1) for k, m in copies.items()}
+    assert found == dict.fromkeys(copies, TEXT_SHAPED)
+
 
 # The no-data stop names the format each validate step reads.
 _NO_DATA = {
