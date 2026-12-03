@@ -333,16 +333,17 @@ def _dvc_failure_why(exc: Exception) -> str:
 
 def _would_empty_a_folder(
     project_path: Path, targets: list[str], remote_name: str, *, dvc_ops: DvcOps, remote: str | None,
+    jobs: int | None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """The targets ``dvc pull`` must not be given, as ``(why, hint)`` maps by
     target: those reaching a folder out recorded by a folder hash (``….dir``) whose
     list isn't in the cache. dvc 3.67.1's checkout reads such a folder as
     empty and deletes each file in it whose bytes the cache holds; on a
     remote that isn't version-aware it then removes the folder. The lists are
-    fetched first, from the pull's remote and with none of its dvc args (a
-    pull after a crash reaches here before anything was fetched), so a folder
-    is refused only when ``dvc fetch`` can't bring its list either. Imports
-    are left to their own lane."""
+    fetched first, with the pull's remote and ``--jobs`` and none of its other
+    dvc args (a pull after a crash reaches here before anything was fetched),
+    so a folder is refused only when ``dvc fetch`` can't bring its list
+    either. Imports are left to their own lane."""
     root = Path(os.path.normpath(project_path))
     cache_dir = dvc_cache_dir(root)
 
@@ -355,7 +356,11 @@ def _would_empty_a_folder(
     wholes = sorted({w for outs in reached.values() for o in outs if (w := spelled_whole(root, o)) is not None})
     for group in _shape_groups(wholes):  # dvc's fetch skips a stage key after a .dvc in one argv
         try:
-            dvc_ops.fetch(cwd=project_path, targets=group, remote=remote)
+            dvc_ops.fetch(cwd=project_path, targets=group, remote=remote, jobs=jobs)
+        except DvcPullRefused:
+            # GitHub isn't ready for an import. Pull runs the same check before dvc and refuses
+            # each target with its own hint, so dvc never runs and nothing is refused here.
+            return {}, {}
         except DvcOpError as exc:
             logger.warning("dvc fetch of %s failed: %s", ", ".join(group), _dvc_failure_why(exc))
     refused = {t: _would_empty_why(root, still) for t, outs in reached.items()
@@ -419,7 +424,8 @@ def _pull_isolating_failures(
         )
 
     # A failure's own hint (a refused GitHub import's, a folder dvc would empty): retrying won't help.
-    failed, hints = _would_empty_a_folder(project_path, targets, remote_name, dvc_ops=dvc_ops, remote=remote)
+    failed, hints = _would_empty_a_folder(
+        project_path, targets, remote_name, dvc_ops=dvc_ops, remote=remote, jobs=jobs)
 
     def _fail(target: str, exc: DvcPullError) -> None:
         failed[target] = _dvc_failure_why(exc)

@@ -988,13 +988,17 @@ def test_a_refused_import_fails_every_dvc_pull_target_with_its_gh_hint(
     """dvc pull clones every import's producer whatever its targets, so with
     one GitHub import refused, a pipeline output through dvc pull is refused
     too. Each target fails on its own, and says how to fix gh, never "retry
-    just this target", which would be refused again."""
+    just this target", which would be refused again. A folder whose list
+    (``….dir``) isn't cached, which pull fetches first, is refused the same
+    way, not as a folder never pushed."""
     from mintd.data_ops import _pull_isolating_failures
 
     spawned: list[list[str]] = []
     monkeypatch.setattr(SubprocessDvcOps, "_spawn", lambda self, cmd, **kw: spawned.append(cmd))
     (tmp_path / ".dvc").mkdir()
     _import_pointer(tmp_path / "demo.dvc", "git@github.com:example-lab/demo.git")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "d.dvc").write_text(f"outs:\n- md5: {'c' * 32}.dir\n  size: 2\n  nfiles: 1\n  path: d\n")
 
     class Reporter:
         def __init__(self) -> None:
@@ -1005,13 +1009,13 @@ def test_a_refused_import_fails_every_dvc_pull_target_with_its_gh_hint(
 
     reporter = Reporter()
     failed = _pull_isolating_failures(
-        tmp_path, ["data/stage_out.csv", "demo.dvc"], "storage", {},
+        tmp_path, ["data/stage_out.csv", "demo.dvc", "data/d.dvc"], "storage", {},
         dvc_ops=SubprocessDvcOps(timeouts=Timeouts()), remote=None, jobs=None, extra_dvc_args=None,
         reporter=reporter,  # type: ignore[arg-type]
     )
-    assert sorted(failed) == ["data/stage_out.csv", "demo.dvc"]
+    assert sorted(failed) == ["data/d.dvc", "data/stage_out.csv", "demo.dvc"]
     assert spawned == []
-    assert len(reporter.errors) == 2
+    assert len(reporter.errors) == 3
     assert all(SSH_TO_HTTPS in (hint or "") and "retry" not in (hint or "") for _, hint in reporter.errors)
 
 

@@ -119,12 +119,14 @@ def test_subprocess_pull_appends_extra_args_after_typed_flags(
     ]
 
 
-def test_fetch_asks_the_remote_it_is_given(tmp_path: Path, real_dvc) -> None:
+def test_fetch_asks_the_remote_it_is_given(tmp_path: Path, real_dvc, caplog: pytest.LogCaptureFixture) -> None:
     """``fetch(remote=...)`` reads that remote, not the project's default: a
     folder pushed only to ``other`` comes back into the cache from it. Pull
     passes its own ``--remote`` here, so a folder on the remote it names is
-    not refused as missing. Mutation: drop ``--remote`` from fetch's argv ->
-    dvc asks the empty default and the list stays missing, red."""
+    not refused as missing, and its ``--jobs``, as the fetch does the
+    download. Mutations: drop ``--remote`` from fetch's argv -> dvc asks the
+    empty default and the list stays missing, red; drop ``--jobs`` -> red."""
+    import logging
     import os
     import stat
 
@@ -146,9 +148,11 @@ def test_fetch_asks_the_remote_it_is_given(tmp_path: Path, real_dvc) -> None:
     os.chmod(folder_list, stat.S_IWRITE)  # dvc leaves its cache read-only, and Windows won't delete a read-only file
     folder_list.unlink()
 
-    SubprocessDvcOps(timeouts=Timeouts()).fetch(cwd=ws, targets=["data/d.dvc"], remote="other")
+    caplog.set_level(logging.DEBUG, logger="mintd._subprocess")
+    SubprocessDvcOps(timeouts=Timeouts()).fetch(cwd=ws, targets=["data/d.dvc"], remote="other", jobs=3)
 
     assert folder_list.is_file()
+    assert [r.getMessage() for r in caplog.records if " fetch " in r.getMessage() and "--jobs 3 -- data/d.dvc" in r.getMessage()]
 
 
 def test_subprocess_pull_extra_args_none_keeps_legacy_argv(

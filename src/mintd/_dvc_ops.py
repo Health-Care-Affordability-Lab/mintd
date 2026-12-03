@@ -406,7 +406,7 @@ class DvcOps(Protocol):
         """Run `dvc pull`."""
         ...
 
-    def fetch(self, *, cwd: Path, targets: list[str], remote: str | None = None) -> None:
+    def fetch(self, *, cwd: Path, targets: list[str], remote: str | None = None, jobs: int | None = None) -> None:
         """Run `dvc fetch`: ``targets``' objects into the cache, the
         workspace untouched."""
         ...
@@ -748,11 +748,12 @@ class SubprocessDvcOps:
                 f"dvc pull failed (exit {r.returncode}): {stderr.strip()}"
             )
 
-    def fetch(self, *, cwd: Path, targets: list[str], remote: str | None = None) -> None:
+    def fetch(self, *, cwd: Path, targets: list[str], remote: str | None = None, jobs: int | None = None) -> None:
         # dvc pull runs this fetch first, so it asks GitHub for what pull asks for.
         _require_github_access(_import_urls(cwd, None), "dvc fetch", pull=True)
         # `--remote=` one word and `--` before the targets: a name or a target like a flag stays itself.
-        cmd = [*dvc_cmd(), "fetch", *([f"--remote={remote}"] if remote else []), "--", *targets]
+        cmd = [*dvc_cmd(), "fetch", *([f"--remote={remote}"] if remote else []),
+               *(["--jobs", str(jobs)] if jobs else []), "--", *targets]
         # json_mode drops dvc's stdout summary ("Everything is up to date."), which read as the
         # opposite of the refusal pull prints next; progress and warnings stay on stderr.
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd, json_mode=True)

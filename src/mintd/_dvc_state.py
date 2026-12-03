@@ -1469,21 +1469,44 @@ def push_targets(
     return groups, frozenset([*dvc_files, *stages])
 
 
+def _stage_outs(root: Path, target: str, remote_name: str) -> list[DvcOut]:
+    """``target``'s outs when it names a pipeline or a stage in one:
+    ``[<dir>/]dvc.yaml`` is every stage in it, ``[<dir>/]dvc.yaml:<stage>``
+    that stage, and a bare name a stage of the root ``dvc.yaml``, which dvc
+    3.67.1 reads a bare name as before it tries a path. They are read from
+    that pipeline's ``dvc.lock`` alone, as dvc reads a stage. A ``foreach``
+    or ``matrix`` group (``fan``) is each of its members, which the lock keys
+    as ``fan@a``. ``[]`` for any other target."""
+    pipeline, colon, name = target.rpartition(":")
+    if not colon:
+        pipeline, name = (target, "") if Path(target).name == "dvc.yaml" else ("dvc.yaml", target)
+    if Path(pipeline).name != "dvc.yaml" or (name and not _names_a_stage(root / pipeline, name)):
+        return []
+    base = Path(pipeline).parent.as_posix()
+    outs = [o for o in parse_dvc_lock_outs(root / base, remote_name) if o.stage is not None
+            and (not name or o.stage == name or ("@" not in name and o.stage.startswith(f"{name}@")))]
+    if base == ".":
+        return outs
+    return [dataclasses.replace(o, path=f"{base}/{o.path}", target=f"{base}/{o.target}") for o in outs]
+
+
 def outs_a_pull_reaches(project_path: Path, targets: list[str], remote_name: str) -> dict[str, list[DvcOut]]:
     """Each of ``targets``, read from the root, with the outs ``dvc pull`` of
     it checks out. A target with its own ``.dvc`` file is that pointer's outs,
-    as ``data_pull`` reads it, so a damaged pointer elsewhere in the project
-    doesn't stop it. Any other spelling (a path inside or above an out, a
-    stage key or a bare stage name) is what ``push_targets`` resolves it to,
-    each spelling read back to its outs, so none reaches dvc unseen; reading
-    the project's outs for it stops at a damaged pointer, as push does. A
-    target that reaches no out maps to ``[]``."""
+    as ``data_pull`` reads it, and a pipeline or stage its ``dvc.lock``
+    entries (``_stage_outs``), so a damaged pointer elsewhere in the project
+    stops neither, as it stops neither for dvc. Any other spelling (a path
+    inside or above an out) is what ``push_targets`` resolves it to, each
+    spelling read back to its outs; reading the project's outs for it stops
+    at a damaged pointer, as push does. A target read to no out is read as
+    every out of the project, so a spelling read wrong fails closed: it is
+    checked against everything dvc could check out, never passed on unseen."""
     root = Path(os.path.normpath(project_path))
     outs: list[DvcOut] | None = None
     by_whole: dict[str, list[DvcOut]] = {}
     reached: dict[str, list[DvcOut]] = {}
     for t in targets:
-        if own := outs_for_target(root, t, remote_name):
+        if own := outs_for_target(root, t, remote_name) or _stage_outs(root, t, remote_name):
             reached[t] = own
             continue
         if outs is None:
@@ -1492,7 +1515,7 @@ def outs_a_pull_reaches(project_path: Path, targets: list[str], remote_name: str
                 if (whole := spelled_whole(root, o)) is not None:
                     by_whole.setdefault(whole, []).append(o)
         wholes = sorted(push_targets(root, [t], remote_name, cwd=root, outs=outs)[1])
-        reached[t] = [o for w in wholes for o in by_whole.get(w, [])]
+        reached[t] = [o for w in wholes for o in by_whole.get(w, [])] or outs
     return reached
 
 

@@ -16,13 +16,17 @@
   - e (not version-aware): `data/d` pushed and its list gone from the cache;
     the remote's keys in `.dvc/config.local` and none in the environment.
     `mintd data pull`.
-- Pass: in a to d the folder is byte for byte as it was, the exit is 1, and
-  the error names the folder and how to record it again for its kind of
-  output. In e the list is fetched first, and the pull lands and exits 0.
-- Catches: a pull that deletes a teammate's files (a, d) or the user's own
-  (c), and one that empties a folder, exits 0 and says nothing (b).
-- Mutations: drop the guard in `_pull_isolating_failures` -> a to d red;
-  decide on the cache alone, without `dvc fetch` -> e red.
+  - f (version-aware): as a, for a `foreach` group `fan` whose members write
+    `data/fan_a` and `data/fan_b`. B runs `mintd data pull fan`, or
+    `mintd data pull dvc.yaml`.
+- Pass: in a to d and f the folders are byte for byte as they were, the exit
+  is 1, and the error names the folders and how to record them again for
+  their kind of output. In e the list is fetched first, and the pull lands
+  and exits 0.
+- Catches: a pull that deletes a teammate's files (a, d, f) or the user's
+  own (c), and one that empties a folder, exits 0 and says nothing (b, f).
+- Mutations: drop the guard in `_pull_isolating_failures` -> a to d and f
+  red; decide on the cache alone, without `dvc fetch` -> e red.
 """
 
 from __future__ import annotations
@@ -43,6 +47,9 @@ from tests._harness.s3 import BUCKET
 
 COPY = "import pathlib, shutil; p = pathlib.Path('data/s'); p.mkdir(parents=True, exist_ok=True); shutil.copy('src.txt', p / 'out.csv')"
 STAGE = yaml.safe_dump({"stages": {"build": {"cmd": f'"{sys.executable}" -c "{COPY}"', "deps": ["src.txt"], "outs": ["data/s"]}}})
+FAN_COPY = COPY.replace("data/s", "data/fan_${item}")
+FAN = yaml.safe_dump({"stages": {"fan": {"foreach": ["a", "b"], "do": {
+    "cmd": f'"{sys.executable}" -c "{FAN_COPY}"', "deps": ["src.txt"], "outs": ["data/fan_${item}"]}}}})
 
 
 def _producer(s3_server, tmp_path: Path, *, version_aware: bool) -> tuple[LocalProducer, dict[str, str]]:
@@ -176,3 +183,24 @@ def test_e_a_pull_without_fast_sync_fetches_the_list_before_it_decides(mintd, s3
     assert run.returncode == 0, run.stdout + run.stderr
     assert folder_list.is_file()
     assert _files(a / "data" / "d") == before
+
+
+@pytest.mark.parametrize("target", ["fan", "dvc.yaml"])
+def test_f_a_group_run_again_without_a_push_leaves_each_members_folder(target, mintd, s3_server, tmp_path) -> None:
+    producer, remote = _producer(s3_server, tmp_path, version_aware=True)
+    a = producer.work
+    publish_pipeline_payload(a, remote, FAN, seed={"src.txt": b"first run\n"}, push=False)
+    _commit(a, "run fan")
+    _pushed(mintd, a)
+    _share(a)
+    b = _teammate(mintd, producer, tmp_path)
+    before = {m: _files(b / "data" / f"fan_{m}") for m in "ab"}
+    publish_pipeline_payload(a, remote, FAN, seed={"src.txt": b"second run\n"}, push=False)
+    _commit(a, "run fan again, not pushed")
+    _share(a)
+    _git(["pull", "-q", "--ff-only"], cwd=b)
+
+    run = mintd("data", "pull", target, cwd=b, json=False)
+
+    assert {m: _files(b / "data" / f"fan_{m}") for m in "ab"} == before == {m: {"out.csv": b"first run\n"} for m in "ab"}
+    _refused(run, target, "data/fan_a and data/fan_b", "dvc commit dvc.yaml:fan@a")

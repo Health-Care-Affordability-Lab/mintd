@@ -1,1 +1,1 @@
-+51: pull leaves a folder dvc can't check out as it is: it fetches the folder's list first (DvcOps.fetch), reads a target as push does, and says by kind of output who to ask and how to keep the folder
++88: pull leaves a folder dvc can't check out as it is: it fetches the folder's list first (DvcOps.fetch, with the pull's jobs), reads a target to the outs dvc checks out and fails closed on one it can't read, and says by kind of output who to ask and how to keep the folder

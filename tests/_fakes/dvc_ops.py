@@ -85,6 +85,7 @@ class DvcFetchCall(NamedTuple):
     cwd: Path
     targets: list[str]
     remote: str | None
+    jobs: int | None
 
 
 class DvcAddCall(NamedTuple):
@@ -310,8 +311,8 @@ class _FakeDvcOps:
             for t in targets or []:
                 self._materialize_target(t, root=cwd, as_pull=True)
 
-    def fetch(self, *, cwd: Path, targets: list[str], remote: str | None = None) -> None:
-        self.fetch_calls.append(DvcFetchCall(cwd=cwd, targets=targets, remote=remote))
+    def fetch(self, *, cwd: Path, targets: list[str], remote: str | None = None, jobs: int | None = None) -> None:
+        self.fetch_calls.append(DvcFetchCall(cwd=cwd, targets=targets, remote=remote, jobs=jobs))
         if self.fetch_raises:
             raise self.fetch_raises
         if self.on_fetch is not None:
