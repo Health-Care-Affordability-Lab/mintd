@@ -1,6 +1,7 @@
 import contextlib
 import json
 import logging
+import unicodedata
 
 import pytest
 
@@ -356,11 +357,55 @@ def test_a_message_shows_an_escape_and_an_override_escaped(capsys, say, line):
 
 
 def test_a_message_keeps_its_own_newlines_and_tabs(capsys):
-    """The lines and indents of a message are mintd's own. Mutation: escape a newline and a tab too -> red."""
-    Reporter(no_color=True).error("two\tcolumns\nsecond line", hint="first\n\tindented")
+    """The lines and indents of a message are mintd's own, and a hint's last newline ends it. Mutations: escape a
+    newline and a tab too; print an empty hint line after the last newline -> red."""
+    Reporter(no_color=True).error("two\tcolumns\nsecond line", hint="first\n\tindented\n")
     err = capsys.readouterr().err
     assert [line.split()[-1] for line in err.splitlines()] == ["columns", "line", "first", "indented"]
     assert "\\n" not in err and "\\t" not in err
+
+
+@pytest.mark.parametrize(("char", "category"), [
+    ("\x1b", "Cc"), ("\u202e", "Cf"), ("\u200d", "Cf"), ("\ud800", "Cs"), ("\u2028", "Zl"), ("\u2029", "Zp"),
+], ids=["escape", "right-to-left-override", "zero-width-joiner", "lone-surrogate", "line-separator",
+        "paragraph-separator"])
+def test_each_kind_of_character_a_terminal_acts_on_is_escaped(capsys, char, category):
+    """A control, a format character, a lone surrogate (a name's undecodable byte), a line and a paragraph
+    separator, as `data._unprintable` reads them. A zero-width joiner is a format character too, so an emoji
+    it joins prints with `\\u200d` in it. Mutation: drop any one category -> red."""
+    assert unicodedata.category(char) == category
+    Reporter(no_color=True).warn(f"a{char}b")
+    assert capsys.readouterr().err == f"warning: a{char.encode('unicode_escape').decode('ascii')}b\n"
+
+
+@pytest.mark.parametrize("char", ["\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"],
+                         ids=["CR", "VT", "FF", "FS", "GS", "RS", "NEL", "LS", "PS"])
+def test_a_hint_is_split_into_lines_only_at_a_newline(capsys, char):
+    """`str.splitlines` splits at each of these too, so one name in a hint made a second `hint:` line. Each prints
+    escaped, in the one line. Mutation: split the hint with `splitlines` -> red."""
+    Reporter(no_color=True).error("x", hint=f"a{char}b")
+    assert capsys.readouterr().err.splitlines() == ["error: x", f"  hint: a{char.encode('unicode_escape').decode('ascii')}b"]
+
+
+@pytest.mark.parametrize("text", ["[link=https://example.com]x[/link]", "[conceal]secret[/conceal]", "data/[/x].csv"],
+                         ids=["link", "conceal", "closing-tag"])
+def test_text_that_reads_as_rich_markup_prints_as_typed(capsys, text):
+    """A name can read as rich markup: `[link=…]` writes an OSC 8 hyperlink, `[conceal]` hides what follows, and a
+    closing tag with no opening one raises MarkupError. A message line, a result, the spinner label and the
+    progress description each show it as typed. Mutations: parse the progress description as markup, as
+    `TextColumn` does by default; read the spinner label or the message console as markup -> red."""
+    reporter = Reporter(no_color=True)
+    reporter.warn(text)
+    reporter.result({}, pretty=lambda _: text)
+    with reporter.status(text):
+        assert _rendered_status(reporter) == text
+    with reporter.progress(10, desc=text):
+        progress = reporter._active_progress
+        shown = progress.columns[0].render(progress.tasks[0])
+        assert (shown.plain, shown.spans) == (text, [])
+    out, err = capsys.readouterr()
+    assert out == f"{text}\n"
+    assert f"warning: {text}" in err.splitlines()
 
 
 def test_a_pretty_result_shows_an_escape_and_an_override_escaped(capsys):

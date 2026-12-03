@@ -187,7 +187,7 @@ class Reporter:
     def error(self, msg: str, *, hint: Optional[str] = None) -> None:
         self._line(f"error: {msg}")
         if hint:
-            for line in hint.splitlines():
+            for line in hint.rstrip("\n").split("\n"):  # a \r or U+2028 is escaped, not a new hint line
                 self._line(f"  hint: {line}")
 
     def result(self, payload: Any, *, pretty: Optional[Callable[[Any], str]] = None) -> None:
@@ -333,7 +333,7 @@ class Reporter:
             self._active_status.stop()
             self._active_status = None
         prog = Progress(
-            TextColumn("[progress.description]{task.description}"),
+            TextColumn("{task.description}", style="progress.description", markup=False),  # a path, never markup
             BarColumn(),
             DownloadColumn(),
             TransferSpeedColumn(),
