@@ -38,13 +38,6 @@ class FakePR:
 
 
 @dataclass
-class FakeTag:
-    work_dir: Path
-    name: str
-    message: str
-
-
-@dataclass
 class ResetHardCall:
     work_dir: Path
     ref: str
@@ -64,14 +57,10 @@ class _FakeRegistryGitOps:
 
     open_prs: dict[str, FakePR] = field(default_factory=dict)            # branch -> PR
     _next_pr: int = 100
-    tag_calls: list[FakeTag] = field(default_factory=list)
     reset_hard_calls: list[ResetHardCall] = field(default_factory=list)
     clone_calls: list[CloneCall] = field(default_factory=list)
     auto_merge_pr: bool = True
-    tag_raises: Exception | None = None
     commit_all_raises: Exception | None = None
-    push_with_tag_raises: Exception | None = None
-    push_with_tag_calls: list[tuple[Path, str]] = field(default_factory=list)
     current_commit_value: str = "abcdef0"
     access_checks: list[tuple[Path, str, bool]] = field(default_factory=list)
 
@@ -148,27 +137,6 @@ class _FakeRegistryGitOps:
     def delete_remote_branch(self, repo_dir: Path, branch: str) -> None:
         self._git(["push", "origin", "--delete", branch], cwd=repo_dir)
 
-    def push_with_tag(self, work_dir: Path, tag: str) -> None:
-        if self.push_with_tag_raises:
-            raise self.push_with_tag_raises
-        self.push_with_tag_calls.append((Path(work_dir), tag))
-        self._git(["push", "--atomic", "origin", "HEAD", f"refs/tags/{tag}"], cwd=work_dir)
-
-    def tag(self, work_dir: Path, name: str, message: str) -> None:
-        if self.tag_raises:
-            raise self.tag_raises
-        self.tag_calls.append(FakeTag(work_dir, name, message))
-        try:
-            self._git(["tag", "-a", name, "-m", message], cwd=work_dir)
-        except subprocess.CalledProcessError as e:
-            # The Protocol forbids a bare CalledProcessError reaching a
-            # caller, so make the same translation production does: a fake
-            # that leaks the raw error hides the typed collision.
-            if "already exists" in (e.stderr or ""):
-                from mintd._registry_git_ops import GitTagAlreadyExists
-                raise GitTagAlreadyExists(name, str(work_dir)) from e
-            raise
-
     def uncommitted_pointers(self, work_dir: Path) -> list[str]:
         # Delegates: this fake's `_git` leaks `CalledProcessError`, and the CLI
         # routes on the typed `GitOpError`.
@@ -200,6 +168,10 @@ class _FakeRegistryGitOps:
         from mintd._registry_git_ops import SubprocessRegistryGitOps
         return SubprocessRegistryGitOps().head_text(work_dir, path)
 
+    def commit_text(self, work_dir: Path, rev: str, path: str) -> str | None:
+        from mintd._registry_git_ops import SubprocessRegistryGitOps
+        return SubprocessRegistryGitOps().commit_text(work_dir, rev, path)
+
     def index_text(self, work_dir: Path, path: str) -> str | None:
         from mintd._registry_git_ops import SubprocessRegistryGitOps
         return SubprocessRegistryGitOps().index_text(work_dir, path)
@@ -228,9 +200,9 @@ class _FakeRegistryGitOps:
         from mintd._registry_git_ops import SubprocessRegistryGitOps
         return SubprocessRegistryGitOps().branch_info(work_dir)
 
-    def push_to(self, work_dir: Path, remote: str, ref: str) -> None:
+    def push_to(self, work_dir: Path, remote: str, ref: str, *, set_upstream: bool = False) -> None:
         from mintd._registry_git_ops import SubprocessRegistryGitOps
-        SubprocessRegistryGitOps().push_to(work_dir, remote, ref)
+        SubprocessRegistryGitOps().push_to(work_dir, remote, ref, set_upstream=set_upstream)
 
     def remote_default_branch(self, work_dir: Path, remote: str) -> str | None:
         from mintd._registry_git_ops import SubprocessRegistryGitOps
@@ -245,17 +217,25 @@ class _FakeRegistryGitOps:
         from mintd._registry_git_ops import SubprocessRegistryGitOps
         return SubprocessRegistryGitOps().remote_tag_target(work_dir, *tags)
 
-    def local_tag_target(self, work_dir: Path, tag: str) -> str | None:
-        from mintd._registry_git_ops import SubprocessRegistryGitOps
-        return SubprocessRegistryGitOps().local_tag_target(work_dir, tag)
-
     def is_ancestor(self, work_dir: Path, sha: str) -> bool:
         from mintd._registry_git_ops import SubprocessRegistryGitOps
         return SubprocessRegistryGitOps().is_ancestor(work_dir, sha)
 
-    def head_subject(self, work_dir: Path) -> str:
+    def count_ahead(self, work_dir: Path, base: str, rev: str = "HEAD") -> int | None:
         from mintd._registry_git_ops import SubprocessRegistryGitOps
-        return SubprocessRegistryGitOps().head_subject(work_dir)
+        return SubprocessRegistryGitOps().count_ahead(work_dir, base, rev)
+
+    def switch_new_branch(self, work_dir: Path, branch: str) -> None:
+        from mintd._registry_git_ops import SubprocessRegistryGitOps
+        SubprocessRegistryGitOps().switch_new_branch(work_dir, branch)
+
+    def branch_exists(self, work_dir: Path, branch: str) -> str | None:
+        from mintd._registry_git_ops import SubprocessRegistryGitOps
+        return SubprocessRegistryGitOps().branch_exists(work_dir, branch)
+
+    def remote_url(self, work_dir: Path, remote: str) -> str | None:
+        from mintd._registry_git_ops import SubprocessRegistryGitOps
+        return SubprocessRegistryGitOps().remote_url(work_dir, remote)
 
     # ------------------------------------------------------------------
     # gh (stubbed)

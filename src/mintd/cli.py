@@ -272,7 +272,7 @@ class _Removed(argparse.Action):
 #: Verbs a release removed, by their words, and where their job went: one line in `_Removed`'s shape, exit 64.
 _RETIRED = {
     ("publish",): "the registry's catalog job updates each product's entry from its default branch: push the data, "
-                  "then the commits (mintd data push, then git push), and tag a version with mintd release",
+                  "then the commits (mintd data push, then git push), and set a version with mintd release",
     ("registry", "update"): "the registry's catalog job updates each product's entry from its default branch: push "
                             "the data, then the commits (mintd data push, then git push). The name, storage, "
                             "classification and schema stay as registered: a pull request to the registry changes them",
@@ -861,10 +861,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_register.set_defaults(_handler=_handle_register)
 
     p_release = subs.add_parser(
-        "release", help="Tag a version: raise mint.version, commit it, tag vX.Y.Z and push the commit with the tag",
+        "release", help="Set a version on a branch: commit mint.version, push the branch, print the pull request link",
     )
     p_release.add_argument("version", nargs="?",
-                           help="patch (the default), minor, major, or a version MAJOR.MINOR.PATCH")
+                           help="patch (the default, or the branch's version once release set it), minor, major, "
+                                "or a version MAJOR.MINOR.PATCH")
     p_release.add_argument("--dry-run", action="store_true", dest="dry_run",
                            help="Run every check and say what would happen; write nothing")
     p_release.add_argument("--path", type=Path, default=Path("."), help="Project root (default: current directory)")
@@ -2800,7 +2801,7 @@ def _handle_registry_rebuild(args: argparse.Namespace) -> int:
 
 
 def _handle_release(args: argparse.Namespace) -> int:
-    """Release the project: every check first, then the version commit, its tag and one push (`release.py`)."""
+    """Release the project on a branch: every check first, then the version commit and the push (`release.py`)."""
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
     metadata = _load_metadata_with_schema_hint(args.path / "metadata.json")
@@ -2824,27 +2825,25 @@ def _handle_release(args: argparse.Namespace) -> int:
     if done.multipart:
         reporter.warn("multipart files' checksums couldn't be compared without them in the cache; "
                       "their S3 version IDs fix the exact objects")
-    if done.state == "already" and done.version != done.previous:
-        # A tag made by hand: the catalog reads mint.version, so it would never show this one.
-        reporter.warn(f"metadata.json's mint.version is {done.previous}, not {done.version}, so the catalog keeps "
-                      f"showing {done.previous}: set it to {done.version}, commit, then git push")
-    tag, short = f"v{done.version}", done.commit[:7]
     if reporter.json_mode:
-        reporter.result({"project": done.name, "version": done.version, "tag": tag, "state": done.state,
-                         "branch": done.branch, "commit": done.commit, "dry_run": done.dry_run})
+        reporter.result({"project": done.name, "version": done.version, "state": done.state, "branch": done.branch,
+                         "pr_url": done.pr_url, "commit": done.commit})
         return 0
     data = "the data at HEAD is on S3 (mintd check --remote --all)" if done.tracks_data else "it tracks no data"
-    if done.state == "already":
-        reporter.info(f"already released: {tag} is on origin at HEAD")
-    elif done.dry_run and done.state == "tag_only":
-        reporter.info(f"release {done.name} {tag} at {short} on {done.branch}: tag only, no version commit; {data}")
+    if done.state == "dry_run":
+        reporter.info(f"release {done.name} {done.version} on {done.branch} ({done.default} holds "
+                      f"{done.previous or 'no version'}): {data}")
         reporter.info("(dry run: nothing written)")
-    elif done.dry_run:
-        reporter.info(f"release {done.name} {done.previous} -> {done.version} from {done.branch} at {short}: {data}")
-        reporter.info("(dry run: nothing written)")
-    else:
-        reporter.success(f"✓ released {done.name} {tag}: the commit and tag {tag} are on origin/{done.branch}; "
-                         f"the catalog shows {done.version} after its next run")
+        return 0
+    reporter.success(f"✓ {done.name} {done.version} {done.state} on {done.branch} and pushed to origin; {data}")
+    if done.ahead > 1:
+        reporter.warn(f"the pull request carries {done.ahead} commits, not only the version commit")
+    reporter.info(f"open the pull request: {done.pr_url}" if done.pr_url
+                  else f"open a PR from {done.branch} into {done.default}")
+    reporter.info("commits added after now aren't checked on S3: rerun mintd release before you merge")
+    reporter.info(f"the catalog shows {done.version} after the merge into {done.default}")
+    if done.reset:
+        reporter.info(f"{done.default} here is ahead of origin's, with its commits on {done.branch}: {done.reset}")
     return 0
 
 
