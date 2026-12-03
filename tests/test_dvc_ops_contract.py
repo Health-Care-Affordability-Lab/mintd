@@ -208,6 +208,22 @@ def test_pull_materializes_the_target(ops, workspace: Path, tmp_path: Path) -> N
     assert payload.is_file()
 
 
+def test_checkout_lands_no_file_for_a_folder_whose_list_was_never_fetched(ops, workspace: Path) -> None:
+    """In a clone that never fetched a folder's list, checkout can't land the
+    folder: real dvc 3.67.1 exits 255 and writes no file. A fake that stood a
+    file in would let the landed check pass a folder dvc never wrote.
+    Mutation: let the fake land its stand-in file there -> the fake arm, red."""
+    (workspace / "data.dvc").write_text(
+        f"outs:\n- md5: {'a' * 32}.dir\n  size: 4\n  nfiles: 2\n  hash: md5\n  path: data\n", encoding="utf-8")
+
+    try:
+        ops.checkout(targets=["data.dvc"], cwd=workspace)
+    except DvcOpError:  # dvc's exit 255
+        pass
+
+    assert [p for p in (workspace / "data").rglob("*") if p.is_file()] == []
+
+
 def test_module_docstring_states_the_calls_boundary() -> None:
     """The licence is narrow; the narrowness has to be written down.
 

@@ -2369,6 +2369,27 @@ def test_init_enclave_skips_dvc_in_output(
     assert patched_init_ops.dvc_calls == []
 
 
+def test_cli_init_honours_timeouts_fast_and_a_timeout_is_an_error_and_a_hint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `timeouts: {fast: 7}`, init's git init runs at 7 s, and running out of time exits 1 without a traceback."""
+    import subprocess
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "config.yaml").write_text("timeouts:\n  fast: 7\n", encoding="utf-8")
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(cfg))
+    limits: list[float] = []
+
+    def fake_run(argv, **kwargs):
+        limits.append(kwargs["timeout"])
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert cli.main(["init", "enclave", "ws", "--path", str(tmp_path)]) == 1
+    assert limits == [7]
+    error, hint = capsys.readouterr().err.splitlines()
+    assert error.startswith("error: ") and hint.startswith("  hint: ")
+
 def test_init_existing_metadata_exits_one(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -3215,11 +3236,29 @@ def test_cli_config_setup_from_stdin(
     """--from - reads stdin (sentinel translated to None in apply_from_file)."""
     import io as _io
     target = tmp_path / "cfg.yaml"
-    monkeypatch.setattr("sys.stdin", _io.StringIO("registry_url: piped\n"))
+    monkeypatch.setattr("sys.stdin", _io.TextIOWrapper(_io.BytesIO(b"registry_url: piped\n")))
     monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
     rc = cli.main(["config", "setup", "--path", str(target), "--from", "-"])
     assert rc == 0
     assert "registry_url: piped" in target.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("stdin, source", [(b"", "-"), ("registry_url: new\n".encode("utf-16"), "-"), (b"", "new.yaml")],
+                         ids=["empty stdin", "utf-16 stdin", "utf-16 file"])
+def test_cli_config_setup_from_unreadable_input_exits_1_and_keeps_the_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, stdin: bytes, source: str,
+) -> None:
+    """`gh api … | mintd config setup --from -` when gh prints nothing, or a file PowerShell 5.1's `>` wrote."""
+    import io as _io
+    monkeypatch.chdir(tmp_path)
+    Path("cfg.yaml").write_text("registry_url: kept\n", encoding="utf-8")
+    Path("new.yaml").write_bytes("registry_url: new\n".encode("utf-16"))
+    monkeypatch.setattr("sys.stdin", _io.TextIOWrapper(_io.BytesIO(stdin), encoding="utf-8"))
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    assert cli.main(["config", "setup", "--path", "cfg.yaml", "--from", source]) == 1
+    [line] = capsys.readouterr().err.splitlines()
+    assert ("stdin" if source == "-" else source) in line
+    assert Path("cfg.yaml").read_text(encoding="utf-8") == "registry_url: kept\n"
 
 
 # ---------------------------------------------------------------------------

@@ -70,6 +70,25 @@ def _resuming(sentinel: Path, metadata_path: Path, full_name: str) -> bool:
         return False
 
 
+def _undo_dvc_init(project_path: Path, ops: InitOps) -> None:
+    """Remove and unstage the .dvc/ this init made; the unstage is best-effort and never raises over the first error."""
+    shutil.rmtree(project_path / ".dvc", ignore_errors=True)
+    ops.git_unstage(project_path, [".dvc"])
+
+
+def _dvc_init(project_path: Path, ops: InitOps) -> None:
+    """``dvc init``. One that fails or runs out of time can leave a .dvc/, and a resume skips dvc init when one
+    exists, so it is removed as the storage step's rollback removes it. Only when nothing was at .dvc before: a
+    user's own .dvc file or link is neither removed nor unstaged."""
+    made_here = not os.path.lexists(project_path / ".dvc")
+    try:
+        ops.dvc_init(project_path)
+    except Exception:
+        if made_here:
+            _undo_dvc_init(project_path, ops)
+        raise
+
+
 def _https_remote(raw: str) -> str:
     """A git remote URL in the form the ``github_url`` field wants: the shared
     ``https_remote``. Only ever *suggested* to a human, who confirms it."""
@@ -150,6 +169,7 @@ def init_project(
     force: bool = False,
     ops: InitOps | None = None,
     reporter: Reporter | None = None,
+    timeout: float | None = 30.0,  # each git and dvc call's limit, when ops isn't given
 ) -> tuple[Path, list[Path]]:
     """Initialize a fresh mintd project with storage configuration."""
     # Preflight: validate, then refuse, then write. Nothing touches the disk until
@@ -214,7 +234,7 @@ def init_project(
             ),
         )
 
-    ops = ops or SubprocessInitOps()
+    ops = ops or SubprocessInitOps(timeout=timeout)
 
     # Storage's names, and its one refusal, are known before any write, so they
     # are settled here with the other refusals.
@@ -272,7 +292,7 @@ def init_project(
     # The rollback below deletes the .dvc/ it made, so a resume after it inits again.
     dvc_initialized_here = False
     if project_type in _DVC_INIT_TYPES and not (project_path / ".dvc").is_dir():
-        ops.dvc_init(project_path)
+        _dvc_init(project_path, ops)
         dvc_initialized_here = True
 
     if storage_bucket:
@@ -332,8 +352,7 @@ def init_project(
             # and the sentinel stay, so the same command resumes. A .dvc/ that was
             # already there may hold credentials and unpushed cache: not ours.
             if dvc_initialized_here:
-                shutil.rmtree(project_path / ".dvc", ignore_errors=True)
-                ops.git_unstage(project_path, [".dvc"])
+                _undo_dvc_init(project_path, ops)
             elif reporter is not None:
                 # Nothing to undo safely, but `dvc remote add -d` has already
                 # repointed core.remote in a config we do not own. Say so.

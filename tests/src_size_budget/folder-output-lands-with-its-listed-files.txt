@@ -1,0 +1,1 @@
++25: a folder output counts as landed only when its listed files are there at their recorded sizes; a damaged cached list refuses it, and a missing one falls back to the non-empty check

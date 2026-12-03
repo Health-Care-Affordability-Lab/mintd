@@ -399,7 +399,8 @@ class _FakeDvcOps:
         (`workspace_path_for`, `DvcOut.materializes_as_dir`,
         `EMPTY_DIR_MD5`) — the fake WRITES the paths production STATS, so
         writer and reader must agree on the address by construction. Only
-        the stand-in file CONTENT below is fake-specific."""
+        the stand-in file CONTENT below is fake-specific, and it is as long as
+        the size the pointer records, as dvc's real bytes are."""
         from mintd._dvc_state import (
             EMPTY_DIR_MD5,
             cache_path_for,
@@ -430,7 +431,7 @@ class _FakeDvcOps:
                 if out.files is not None:
                     # files-format: exactly the pinned entries — an empty
                     # files: [] list yields an EMPTY directory, like real dvc.
-                    rels = [fe.relpath for fe in out.files]
+                    rels = [(fe.relpath, fe.size) for fe in out.files]
                 elif out.md5 == EMPTY_DIR_MD5:
                     rels = []  # empty-manifest md5 dir: real dvc makes it empty
                 else:
@@ -438,7 +439,9 @@ class _FakeDvcOps:
                     # (e.g. the import-rescue lane seeded it plus the blobs),
                     # materialize the REAL entries by copying each cached blob
                     # to dest/relpath — byte-correct, like real dvc over a
-                    # populated cache. Otherwise stand in one file.
+                    # populated cache. Otherwise land nothing: in a clone that
+                    # never fetched the list, dvc 3.67.1 can't check the folder
+                    # out (exit 255, no files).
                     cache_dir = dvc_cache_dir(root)  # `cache.dir` when one is set, as dvc reads it
                     manifest = read_cached_dir_manifest(cache_dir, out.md5)
                     if manifest:
@@ -449,13 +452,13 @@ class _FakeDvcOps:
                             if blob.is_file():
                                 p.write_bytes(blob.read_bytes())
                             else:
-                                p.write_text("materialized")
+                                p.write_bytes(_stand_in(fe.size))
                         continue
-                    rels = [".materialized"]
-                for rel in rels:
+                    rels = []
+                for rel, size in rels:
                     p = dest / rel
                     p.parent.mkdir(parents=True, exist_ok=True)
-                    p.write_text("materialized")
+                    p.write_bytes(_stand_in(size))
             else:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text("materialized")
@@ -720,3 +723,9 @@ class _FakeDvcOps:
                 f"the cloud - '{target}' does not exist as an output or a "
                 f"stage name in 'dvc.yaml'"
             )
+
+
+def _stand_in(size: int) -> bytes:
+    """A checked-out file's stand-in bytes: as many as the pointer records, as
+    dvc's real bytes are (none for ``0``, recorded or not)."""
+    return b"m" * size

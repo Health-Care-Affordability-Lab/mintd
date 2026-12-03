@@ -1097,6 +1097,7 @@ def _handle_init(args: argparse.Namespace) -> int:
         endpoint=endpoint,
         profile=profile,
         reporter=reporter,
+        timeout=config.timeouts.fast,
     )
     # Render paths relative to cwd when possible so the user sees the subdir.
     from ._paths import inside

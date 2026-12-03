@@ -1,0 +1,1 @@
++10: config setup --from refuses input with no config in it, and bytes that are not UTF-8, with one line rather than defaults or a traceback
