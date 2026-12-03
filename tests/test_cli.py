@@ -1455,14 +1455,20 @@ def test_data_list_imported_names_each_import_and_where_it_landed(patched_client
     ("data/imports/demo_map/data/final.dvc", "https://github.com/example-org/demo-map", "demo_map"),
     ("data/imports/core_rows.dvc", "https://github.com/example-org/other-src.git/", "other-src"),
     ("dvc.lock", "https://github.com/example-org/other-src", "other-src"),
+    ("dvc.lock", "https://github.com/example-org/data_demo-map", "demo-map"),
+    ("data/imports/core_rows.dvc", "git@github.com:data_demo-map.git", "demo-map"),
+    ("data/imports/deep/data_demo-map/data/final.dvc", "https://github.com/example-org/data_demo-map", "demo-map"),
 ], ids=["a-data-product", "a-project", "a-folder-with-no-type-prefix", "a-pointer-outside-any-folder",
-        "a-pipeline-stage"])
+        "a-pipeline-stage", "a-repository-with-a-type-prefix", "an-ssh-url-with-no-slash",
+        "a-dest-root-inside-data-imports"])
 def test_an_import_is_named_for_its_folder_under_data_imports_or_else_its_repository(
         pointer: str, url: str, name: str) -> None:
     """Import puts each product in a folder of its own under `data/imports/`, named `data_<name>` (`prj_<name>`
-    for a project), so the name comes from there, less that prefix. A pointer in no such folder, or a pipeline
-    stage's import, is named for its producer's repository. Mutations: keep the prefix; take the folder of a
-    pointer directly under `data/imports/`; keep `.git` -> red."""
+    for a project), so the name comes from there, less that prefix. A pointer in no such folder, a pipeline
+    stage's import, or a folder with no prefix holding one that has (`--dest-root data/imports/deep`), is named
+    for its producer's repository, less the same prefix. Mutations: keep the prefix, on the folder or on the
+    repository; take the folder of a pointer directly under `data/imports/`; keep `.git`; split the URL only at
+    `/`; take a prefix-less folder above a prefixed one -> red."""
     from mintd.cli import _import_name
     from mintd.imports import DataDependency
 

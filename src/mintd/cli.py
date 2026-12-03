@@ -20,6 +20,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import shlex
 import sys
 import time
@@ -2275,13 +2276,20 @@ def _handle_data_list(args: argparse.Namespace) -> int:
     return 0
 
 
+_TYPE_PREFIXES = ("data_", "prj_")
+
+
 def _import_name(dep: DataDependency) -> str:
-    """The name an import is known by: the `data/imports/` folder import put it in, named for the product
-    (`data_<name>`, or `prj_<name>` for a project), less that prefix; else its producer repository's name."""
+    """The name an import is known by, less a `data_` or `prj_` prefix: the `data/imports/` folder import put it
+    in, named for the product (`data_<name>`, `prj_<name>` for a project). Else, as when that folder has no
+    prefix but one inside it has (`--dest-root data/imports/deep`), its producer repository's name."""
     parts = (dep.source.parent / dep.local_path).parts
-    if parts[:2] == ("data", "imports") and len(parts) > 3:
-        return next((parts[2][len(p):] for p in ("data_", "prj_") if parts[2].startswith(p)), parts[2])
-    return dep.producer_repo.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+    folders = parts[2:-1] if parts[:2] == ("data", "imports") else ()
+    if folders and (folders[0].startswith(_TYPE_PREFIXES) or not any(f.startswith(_TYPE_PREFIXES) for f in folders)):
+        name = folders[0]
+    else:
+        name = re.split("[/:]", dep.producer_repo.rstrip("/"))[-1].removesuffix(".git")
+    return next((name[len(p):] for p in _TYPE_PREFIXES if name.startswith(p)), name)
 
 
 def _landed(path: str) -> str:
