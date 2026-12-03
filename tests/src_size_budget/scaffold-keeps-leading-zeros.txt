@@ -1,0 +1,1 @@
++5: mintd data schema generate types a CSV column string when a value has a leading zero or 16 or more digits, as the file holds it, instead of integer

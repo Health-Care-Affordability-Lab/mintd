@@ -212,8 +212,10 @@ key, and arrays are always present, possibly empty, never null.
 
 - `data list` — array of entries sorted by `project_type`, then `name`;
   each has `name`, `project_type`, `description` (str or null).
-- `data list --imported` — array of entries; each has `local_path`,
-  `producer_repo`, `contract_pin`, `output_path`.
+- `data list --imported` — array of entries; each has `name` (its folder
+  under `data/imports/` less the `data_` or `prj_` prefix, else its producer
+  repository's name less the same prefix), `landed` (where it landed),
+  `local_path`, `producer_repo`, `contract_pin`, `output_path`.
 - `clone` / `data clone` — object: `dest` (absolute), `primary` (str or null),
   `elapsed_s` (two decimals), `files`, `bytes`, `rev` (str or null),
   `remote_bucket` (str or null).

@@ -20,6 +20,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import shlex
 import sys
 import time
@@ -46,7 +47,7 @@ from ._registry_git_ops import (
     RegistryBranchExists,
     specific_hint,
 )
-from ._dvc_invoke import dvc_root
+from ._dvc_invoke import PULL_DVC_ARGS, dvc_root, refused_pull_arg
 from ._fast_sync_ops import FastSyncOps
 from . import _s3
 from ._s3 import S3AccessDenied
@@ -115,7 +116,7 @@ from .enclave import (
     missing_downloads,
     subscription_label,
 )
-from .imports import scan_imports
+from .imports import DataDependency, scan_imports
 from .init import init_project
 from .model import Metadata
 from .pending_registrations import PendingRegistrations
@@ -278,6 +279,7 @@ _RETIRED = {
     ("registry", "update"): "the registry's catalog job updates each product's entry from its default branch: push "
                             "the data, then the commits (mintd data push, then git push). The name, storage, "
                             "classification and schema stay as registered: a pull request to the registry changes them",
+    ("registry", "register"): "it is now mintd register [path]",
     ("update", "metadata"): f"mintd {config_ops.LAST_V1_RELEASE}, the last release with it, migrates a schema 1.x "
                             f"metadata.json once without installing it, run in the project's folder: "
                             f"{config_ops.LAST_V1_MINTD} update metadata",
@@ -673,11 +675,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pull.add_argument("--path", type=Path, default=Path("."))
     p_pull.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
-        help="Append an arg to the underlying `dvc` invocation. "
+        help="Append an arg to the underlying `dvc pull`: -v, -j N or -r NAME. "
              "Use `--dvc-arg=VALUE` form for hyphen-prefixed values "
              "(repeatable; ignored on fast-sync code paths).",
     )
-    p_pull.set_defaults(_handler=_handle_data_pull)
+    p_pull.set_defaults(_handler=_handle_data_pull, _parser=p_pull)
 
     _add_clone_parser(p_data_sub, "mintd data ")
 
@@ -1132,6 +1134,9 @@ def _handle_data_pull(args: argparse.Namespace) -> int:
     # `dvc pull failed (exit 253): ERROR: you are not inside of a DVC
     # repository` — they're confusing `pull` (refresh own data) with
     # `import` (declare and fetch from registry).
+    if (refused := refused_pull_arg(args.dvc_args)) is not None:
+        args._parser.error(f"--dvc-arg={refused} isn't passed to dvc pull, which takes only {', '.join(PULL_DVC_ARGS)} "
+                           "this way: its --force deletes changed files no cache holds, without asking")
     name_hint = args.targets[0] if args.targets else "<name>"
     project_path = _require_project(
         args.path,
@@ -1482,6 +1487,18 @@ def _handle_share_get(args: argparse.Namespace) -> int:
     return 0
 
 
+def _require_enclave(manifest: Path) -> None:
+    """Stop a verb that reads an enclave's manifest before it reads the catalog or runs
+    dvc, when there is none: an enclave project has ``enclave_manifest.yaml`` at its root,
+    or the file ``--manifest`` names. ``enclave add`` writes one, so it alone runs anywhere."""
+    if not manifest.is_file():
+        raise MintdError(
+            f"not inside an enclave project (no {manifest.name} at {manifest.resolve().parent})",
+            hint="run this in the enclave's folder, or pass --manifest <path>\n"
+                 "to start an enclave: mintd init enclave <name>",
+        )
+
+
 def _require_project(project_path: Path, *, hint: str, or_above: bool = False) -> Path:
     """Stop a verb that works on a project before it reads the catalog or runs
     dvc, when ``project_path`` isn't one: a mintd project has ``.dvc/`` at its
@@ -1661,11 +1678,24 @@ def _handle_cache_ls(args: argparse.Namespace) -> int:
     return 0
 
 
+def _data_add_hint(error: DvcOpError, path: Path) -> str:
+    """`dvc add`'s failure as advice. dvc won't write a pointer git ignores: under results/ (read from the project's
+    root, the folder holding .dvc/), which the scaffold commits with git, that is the rule; elsewhere data belongs
+    under data/, whose pointers the scaffold lets git keep."""
+    if "is git-ignored" not in str(error):
+        return "check the path exists inside a DVC project; 'mintd init' scaffolds one"
+    full = path.resolve()
+    root = next((p for p in full.parents if (p / ".dvc").is_dir()), None)
+    if root is not None and full.relative_to(root).parts[:1] == ("results",):
+        return f"results/ is committed with git, not DVC\nto commit it: git add {shlex.quote(path.as_posix())}"
+    return "git ignores this path's pointer, so DVC won't write it\nput data under data/, where git keeps the pointers"
+
+
 def _handle_data_add(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
     dvc_ops = _resolve_dvc_ops(config, reporter)
-    with _hint(DvcOpError, "check the path exists inside a DVC project; 'mintd init' scaffolds one"):
+    with _hint(DvcOpError, lambda e: _data_add_hint(e, args.path)):
         produced = data_add(args.path, project_path=Path("."), dvc_ops=dvc_ops)
     print(str(produced))
     return 0
@@ -2088,9 +2118,10 @@ def _pretty_data_push(payload: dict) -> str:
 def _import_summary(produced: list[Path]) -> dict:
     """Derive provenance + size facts from the produced `.dvc` files for the
     `data import` completion line (slice 38b). Best-effort: a non-import-shaped
-    `.dvc` degrades to a count-only summary rather than raising."""
+    `.dvc` degrades to a count-only summary rather than raising. ``landed`` is
+    where the import landed: the folder or file one pointer records, or the
+    folder several share; ``dest`` is the first pointer's folder."""
     import yaml as _yaml
-    from .imports import DataDependency
 
     pin: str | None = None
     repo: str | None = None
@@ -2111,12 +2142,15 @@ def _import_summary(produced: list[Path]) -> dict:
         except Exception:
             file_count += 1
     dest = produced[0].parent if produced else None
+    landed = [p.with_suffix("") for p in produced]
+    where = (landed[0] if len(landed) == 1 else Path(os.path.commonpath(landed))) if landed else None
     return {
         "pin": pin,
         "producer_repo": repo,
         "file_count": file_count or len(produced),
         "total_bytes": total_bytes,
         "dest": str(dest) if dest else None,
+        "landed": str(where) if where else None,
     }
 
 
@@ -2221,7 +2255,7 @@ def _handle_data_import(args: argparse.Namespace) -> int:
         pin = summary["pin"]
         prov = f" @ {pin[:7]}" if pin else ""
         size = f", {_human_bytes(summary['total_bytes'])}" if summary["total_bytes"] else ""
-        dest = f" → {summary['dest']}/" if summary["dest"] else ""
+        dest = f" → {_landed(summary['landed'])}" if summary["landed"] else ""
         reporter.success(
             f"✓ imported {args.name}{prov} ({summary['file_count']} file(s){size}){dest}"
         )
@@ -2237,7 +2271,8 @@ def _handle_data_list(args: argparse.Namespace) -> int:
     if args.imported:
         deps = scan_imports(Path("."))
         payload = [
-            {"local_path": str(d.local_path),
+            {"name": _import_name(d), "landed": str(d.source.parent / d.local_path),
+             "local_path": str(d.local_path),
              "producer_repo": d.producer_repo,
              "contract_pin": d.contract_pin,
              "output_path": d.output_path}
@@ -2267,10 +2302,32 @@ def _handle_data_list(args: argparse.Namespace) -> int:
     return 0
 
 
+_TYPE_PREFIXES = ("data_", "prj_")
+
+
+def _import_name(dep: DataDependency) -> str:
+    """The name an import is known by, less a `data_` or `prj_` prefix: the `data/imports/` folder import put it
+    in, named for the product (`data_<name>`, `prj_<name>` for a project). Else, as when that folder has no
+    prefix but one inside it has (`--dest-root data/imports/deep`), its producer repository's name."""
+    parts = (dep.source.parent / dep.local_path).parts
+    folders = parts[2:-1] if parts[:2] == ("data", "imports") else ()
+    if folders and (folders[0].startswith(_TYPE_PREFIXES) or not any(f.startswith(_TYPE_PREFIXES) for f in folders)):
+        name = folders[0]
+    else:
+        name = re.split("[/:]", dep.producer_repo.rstrip("/"))[-1].removesuffix(".git")
+    return next((name[len(p):] for p in _TYPE_PREFIXES if name.startswith(p)), name)
+
+
+def _landed(path: str) -> str:
+    """A path an import landed at, a folder ending in `/`."""
+    return f"{path}/" if Path(path).is_dir() else path
+
+
 def _pretty_imports(payload: list[dict]) -> str:
     lines = []
     for d in payload:
-        lines.append(f"{d['local_path']} ← {d['producer_repo']}@{d['contract_pin'][:7]} ({d['output_path']})")
+        pin = f" @ {d['contract_pin'][:7]}" if d["contract_pin"] else ""
+        lines.append(f"{d['name']}{pin} → {_landed(d['landed'])}")
     return "\n".join(lines)
 
 
@@ -2314,12 +2371,8 @@ def _render_catalog_table(entries, *, detailed: bool, width: int) -> str:
 
 
 def _handle_enclave_list(args: argparse.Namespace) -> int:
-    with _hint(
-        FileNotFoundError,
-        "create one with 'mintd enclave add <repo> --pin <sha>', or pass --manifest <path>",
-        message=f"enclave_manifest.yaml not found at {args.manifest}",
-    ):
-        manifest = EnclaveManifest.load(args.manifest)
+    _require_enclave(args.manifest)
+    manifest = EnclaveManifest.load(args.manifest)
     repo_filter: str | None = args.repo
 
     approved = [ap for ap in manifest.approved_products if repo_filter is None or ap.repo == repo_filter]
@@ -2353,6 +2406,7 @@ def _handle_enclave_list(args: argparse.Namespace) -> int:
 
 
 def _handle_enclave_bump(args: argparse.Namespace) -> int:
+    _require_enclave(args.manifest)
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
     client = _resolve_catalog_client(config)
@@ -2441,6 +2495,7 @@ def _handle_enclave_add(args: argparse.Namespace) -> int:
 
 
 def _handle_enclave_remove(args: argparse.Namespace) -> int:
+    _require_enclave(args.manifest)
     config = Config.load()
     client = _resolve_catalog_client(config)
     with _hint(ImportNotFound, "'mintd enclave list' to see subscribed repos"):
@@ -2496,18 +2551,12 @@ def _handle_enclave_pull(args: argparse.Namespace) -> int:
             hint=f"cd {shlex.quote(str(enclave_dir))} && {shlex.join(retry)}",
         )
         return 1
+    _require_enclave(args.manifest)  # after the cwd guard: a manifest elsewhere gets its cd hint first
     config = Config.load()
     client = _resolve_catalog_client(config)
     dvc_ops = _resolve_dvc_ops(config, reporter)
     with (
         _hint(ValueError),
-        # The enclave manifest itself is missing. The cwd guard above funnels
-        # every user into this path.
-        _hint(
-            FileNotFoundError,
-            "run this from the enclave repo root, or pass --manifest <path>",
-            message=f"{args.manifest.name} not found at {args.manifest}",
-        ),
         reporter.status("Pulling enclave data..."),
     ):
         _, written = enclave_pull(
@@ -2565,6 +2614,7 @@ def _handle_enclave_pull(args: argparse.Namespace) -> int:
 
 
 def _handle_enclave_package(args: argparse.Namespace) -> int:
+    _require_enclave(args.manifest)
     reporter = getattr(args, "_reporter", None) or Reporter()
     # When --output is unset, hand `enclave_package` an output_dir; it
     # builds the filename from the computed `transfer_id` so same-day
@@ -2625,14 +2675,9 @@ def _handle_enclave_package(args: argparse.Namespace) -> int:
 
 
 def _handle_enclave_verify(args: argparse.Namespace) -> int:
+    _require_enclave(args.manifest)
     reporter = getattr(args, "_reporter", None) or Reporter()
     with (
-        # The enclave manifest itself is missing.
-        _hint(
-            FileNotFoundError,
-            "run this from the enclave repo root, or pass --manifest <path>",
-            message=f"enclave_manifest.yaml not found at {args.manifest}",
-        ),
         # The base class's hint; its subclasses carry their own.
         _hint(InvalidTransferManifest, "the archive is malformed; re-export from source"),
         reporter.status("Verifying enclave manifest..."),

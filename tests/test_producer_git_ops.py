@@ -490,6 +490,49 @@ def test_timeout_in_fallback_clone_maps_to_unreachable(
     assert d.count("show") == 0
 
 
+def test_a_path_missing_at_the_pin_names_the_pin(tmp_path: Path) -> None:
+    """The clone reads FETCH_HEAD, but the message names the pin the user gave, as before. Mutation: keep git's
+    stderr as it is -> "does not exist in 'FETCH_HEAD'", red."""
+    from tests._harness.git import _git
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q"], cwd=repo)
+    (repo / "a.txt").write_text("old")
+    _git(["add", "a.txt"], cwd=repo)
+    _git(["commit", "-q", "-m", "old"], cwd=repo)
+    _git(["tag", "v1.0.0"], cwd=repo)
+    (repo / "b.txt").write_text("new")
+    _git(["add", "b.txt"], cwd=repo)
+    _git(["commit", "-q", "-m", "new"], cwd=repo)
+
+    with pytest.raises(FetchError) as raised:
+        GitArchiveFetcher()._fallback_clone(repo.as_uri(), "v1.0.0", "b.txt")
+
+    assert raised.value.reason == FetchError.Reason.PATH_MISSING
+    assert "does not exist in 'v1.0.0'" in raised.value.detail and "FETCH_HEAD" not in raised.value.detail
+
+
+@pytest.mark.parametrize("tag", [[], ["-a", "-m", "v1.0.0"]], ids=["lightweight", "annotated"])
+def test_the_fallback_clone_reads_a_tag_behind_head(tmp_path: Path, tag: list[str]) -> None:
+    """GitHub refuses `git archive --remote`, so an import reads through this clone. Its one commit is HEAD, and the
+    tag fetched after it gets no ref, so an older release read as unreachable ("invalid object name 'v1.0.0'").
+    Over file://, so --depth=1 holds as it does for GitHub. Mutation: show `<pin>:<path>` -> unreachable, red."""
+    from tests._harness.git import _git
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q"], cwd=repo)
+    (repo / "a.txt").write_text("old")
+    _git(["add", "a.txt"], cwd=repo)
+    _git(["commit", "-q", "-m", "old"], cwd=repo)
+    _git(["tag", *tag, "v1.0.0"], cwd=repo)
+    (repo / "a.txt").write_text("new")
+    _git(["commit", "-q", "-am", "new"], cwd=repo)
+
+    assert GitArchiveFetcher()._fallback_clone(repo.as_uri(), "v1.0.0", "a.txt") == b"old"
+
+
 def test_timeout_in_fallback_fetch_maps_to_unreachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -673,8 +716,9 @@ def test_fetch_path_at_falls_back_to_clone_for_subpath(
     result = GitArchiveFetcher().fetch_path_at(REPO, PIN, SCHEMA_PATH)
 
     assert result == show_bytes
+    fetch_call = next(c for c in d.calls if d._subcmd_for(c) == "fetch")
     show_call = next(c for c in d.calls if d._subcmd_for(c) == "show")
-    assert show_call[-1] == f"{PIN}:{SCHEMA_PATH}"
+    assert fetch_call[-1] == PIN and show_call[-1] == f"FETCH_HEAD:{SCHEMA_PATH}"  # the pin's commit, by the fetch
 
 
 def test_fetch_path_at_clone_show_missing_path_maps_to_path_missing(

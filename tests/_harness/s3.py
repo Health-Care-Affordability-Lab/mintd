@@ -14,6 +14,7 @@ import base64
 import dataclasses
 import threading
 import zlib
+from collections.abc import Iterator
 from http import HTTPStatus
 import urllib.request
 from typing import Any
@@ -24,6 +25,8 @@ import pytest
 
 BUCKET = "journey-bucket"
 _ERROR_CODES = {500: "InternalError", 503: "SlowDown"}
+#: An object GET's body goes out in writes of this size, so a client that stops reading is charged what it was sent.
+_WRITE = 64 * 1024
 
 
 @dataclasses.dataclass
@@ -32,7 +35,9 @@ class S3Server:
     client: Any
     #: the path (`/<bucket>/<key>`) of each object PUT, in order
     puts: list[str]
-    #: `(path, bytes served)` of each object GET that succeeded, in order
+    #: `(path, bytes served)` of each object GET that succeeded, in the order each finished sending. Bytes
+    #: served are the bytes written to the client's socket: a client that stops reading and closes is charged
+    #: what it was sent, at most a few socket buffers more than it read. Read it through `settled_gets`.
     gets: list[tuple[str, int]]
     #: Set to k to stop an upload partway: once `puts` holds k paths, each
     #: later object PUT sets `holding`, waits for `release`, then fails with
@@ -48,6 +53,35 @@ class S3Server:
     #: still answers. Each failed GET is recorded in `failed_gets`, not `gets`.
     fail_gets: dict[str, tuple[int, int | None]] = dataclasses.field(default_factory=dict)
     failed_gets: list[str] = dataclasses.field(default_factory=list)
+    #: object GETs still sending their body, and the paths they send
+    sending: list[str] = dataclasses.field(default_factory=list)
+    sent: threading.Condition = dataclasses.field(default_factory=threading.Condition)
+
+    def settled_gets(self, timeout: float = 30) -> list[tuple[str, int]]:
+        """`gets` once no GET is still sending: a GET is recorded after its last write, which can come after its
+        client has the bytes and the command that asked for them has exited."""
+        with self.sent:
+            if not self.sent.wait_for(lambda: not self.sending, timeout):
+                raise AssertionError(f"GETs still sending after {timeout}s: {self.sending}")
+            return list(self.gets)
+
+    def _send(self, path: str, body: bytes) -> Iterator[bytes]:
+        """`body` in `_WRITE`-byte writes, then `(path, bytes written)` in `gets`. The server asks for each write
+        only once it has written the last, and on a client that closed it stops and closes this, so a write that
+        failed or never happened isn't counted."""
+        with self.sent:
+            self.sending.append(path)
+        written = 0
+        try:
+            for start in range(0, len(body), _WRITE):
+                chunk = body[start:start + _WRITE]
+                yield chunk
+                written += len(chunk)
+        finally:
+            with self.sent:
+                self.gets.append((path, written))
+                self.sending.remove(path)
+                self.sent.notify_all()
 
 
 @pytest.fixture
@@ -106,7 +140,7 @@ def s3_server():
             finally:
                 getattr(response, "close", lambda: None)()
             if status[0].startswith("2"):  # a 404 or an injected 500 served no object
-                gets.append((path, len(body)))
+                return recorder._send(path, body)
             return [body]
         return app(environ, start_response)
 

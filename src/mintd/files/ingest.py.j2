@@ -40,9 +40,12 @@ def parse_and_clean(df, logger):
     if initial_rows - len(df) > 0:
         logger.log(f"  Removed {initial_rows - len(df)} empty rows")
 
-    string_cols = df.select_dtypes(include=["object"]).columns
+    # The dtype, not the column: pandas 2 says a text column with an empty cell isn't text.
+    string_cols = [
+        col for col in df.columns if pd.api.types.is_string_dtype(df[col].dtype)
+    ]
     for col in string_cols:
-        df[col] = df[col].astype(str).str.strip().replace("nan", pd.NA)
+        df[col] = df[col].str.strip()
     if len(string_cols) > 0:
         logger.log(f"  Stripped whitespace from {len(string_cols)} string columns")
 
@@ -80,11 +83,16 @@ def main():
             # ------------------------------------------------------------------
             # CUSTOMIZE: read each raw format, normalize, write to intermediate.
             # Examples:
-            #   CSV:         df = pd.read_csv(raw_file)
+            #   CSV:         df = pd.read_csv(raw_file, dtype=str)
             #   Parquet:     df = pd.read_parquet(raw_file)
-            #   Fixed-width: df = pd.read_fwf(raw_file, widths=[...])
+            #   Fixed-width: df = pd.read_fwf(raw_file, widths=[...], dtype=str)
             # ------------------------------------------------------------------
-            df = pd.read_csv(raw_file)
+            # Every column is read as text, so values reach data/final as written:
+            # 09001 keeps its zero, and a long ID every digit. Except that pandas
+            # still reads NA, null, N/A, None, nan and its other missing-value words
+            # as an empty cell. Convert a column on purpose in parse_and_clean:
+            # df["amount"] = pd.to_numeric(df["amount"])
+            df = pd.read_csv(raw_file, dtype=str)
             logger.log(f"  Loaded {len(df)} rows, {len(df.columns)} columns")
 
             df = parse_and_clean(df, logger)
