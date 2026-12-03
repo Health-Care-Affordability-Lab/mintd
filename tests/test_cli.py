@@ -1457,7 +1457,7 @@ def test_data_list_imported_names_each_import_and_where_it_landed(patched_client
     ("dvc.lock", "https://github.com/example-org/other-src", "other-src"),
     ("dvc.lock", "https://github.com/example-org/data_demo-map", "demo-map"),
     ("data/imports/core_rows.dvc", "git@github.com:data_demo-map.git", "demo-map"),
-    ("data/imports/deep/data_demo-map/data/final.dvc", "https://github.com/example-org/data_demo-map", "demo-map"),
+    ("data/imports/deep/data_demo-map/data/final.dvc", "https://github.com/example-org/data_map-src", "map-src"),
 ], ids=["a-data-product", "a-project", "a-folder-with-no-type-prefix", "a-pointer-outside-any-folder",
         "a-pipeline-stage", "a-repository-with-a-type-prefix", "an-ssh-url-with-no-slash",
         "a-dest-root-inside-data-imports"])
@@ -1468,7 +1468,7 @@ def test_an_import_is_named_for_its_folder_under_data_imports_or_else_its_reposi
     stage's import, or a folder with no prefix holding one that has (`--dest-root data/imports/deep`), is named
     for its producer's repository, less the same prefix. Mutations: keep the prefix, on the folder or on the
     repository; take the folder of a pointer directly under `data/imports/`; keep `.git`; split the URL only at
-    `/`; take a prefix-less folder above a prefixed one -> red."""
+    `/`; take a prefix-less folder above a prefixed one; take the first prefixed folder however deep -> red."""
     from mintd.cli import _import_name
     from mintd.imports import DataDependency
 
