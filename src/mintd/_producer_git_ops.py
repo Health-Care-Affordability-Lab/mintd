@@ -226,7 +226,8 @@ class GitArchiveFetcher:
                 binary_stdout=True,
             )
             if show.returncode != 0:
-                stderr_text = show.stderr.decode("utf-8", errors="replace")
+                # git names the commit it read; the user named the pin.
+                stderr_text = show.stderr.decode("utf-8", errors="replace").replace("'FETCH_HEAD'", f"'{pin}'")
                 if _classify_path_missing(stderr_text, path):
                     raise FetchError.path_missing(repo, pin, detail=stderr_text.strip())
                 classified = _classify_stderr(stderr_text)
