@@ -148,8 +148,8 @@ def test_two_imports_sharing_a_basename_are_both_kept(tmp_path: Path) -> None:
     `local_path` alone collapsed them, so one became invisible to `check`
     and could never be bumped.
 
-    Mutation: drop the differing-`output_path` arm of `_dedup` -> this test
-    sees one dep instead of two.
+    Mutation: merge `.dvc` files that share `(producer_repo, local_path,
+    contract_pin)` -> this test sees one dep instead of two.
     """
     def _import_dvc(producer_path: str) -> str:
         return (
@@ -173,6 +173,38 @@ def test_two_imports_sharing_a_basename_are_both_kept(tmp_path: Path) -> None:
 
     assert len(deps) == 2
     assert sorted(d.output_path for d in deps) == ["archive/final/", "data/final/"]
+
+
+def test_two_stages_depending_on_one_import_are_one_import(tmp_path: Path) -> None:
+    """Two pipeline stages that read one import record it twice in `dvc.lock`: one import, reported once.
+    Mutation: keep every stage -> two deps, red."""
+    dep = ("      - path: core_rows\n        repo:\n          url: https://github.com/example-org/demo-map\n"
+           "          rev_lock: 4f7c2a1abcd1234567890abcdef0123456789abc\n")
+    _write(tmp_path / "dvc.lock", "schema: '2.0'\nstages:\n"
+           + "".join(f"  {stage}:\n    cmd: true\n    deps:\n{dep}" for stage in ("clean", "plot")))
+
+    assert [d.stage_name for d in scan_imports(tmp_path)] == ["clean"]
+
+def test_two_pointers_of_one_output_at_one_pin_are_both_kept(tmp_path: Path) -> None:
+    """Two `.dvc` files in different folders that import one producer output at one pin: a product imported again
+    under `--dest-root data/imports/copy`, or two catalog names for one repository. Merged, the one second in path
+    order had no `check` finding, so `--bump` on it ended "no consumer finding". A `dvc.lock` stage recording the
+    same import is still dropped.
+    Mutations: merge `.dvc` files that share `(producer_repo, local_path, contract_pin)` -> one dep, red; keep the
+    stage -> three, red."""
+    text = (FIXTURES / "standalone_import.dvc").read_text(encoding="utf-8")
+    copy = tmp_path / "data" / "imports" / "copy" / "data_demo-map" / "outputs" / "core_rows.dvc"
+    default = tmp_path / "data" / "imports" / "data_demo-map" / "outputs" / "core_rows.dvc"
+    _write(copy, text)
+    _write(default, text)
+    _write(
+        tmp_path / "dvc.lock",
+        "schema: '2.0'\nstages:\n  ingest:\n    cmd: true\n    deps:\n      - path: core_rows\n        repo:\n"
+        "          url: https://github.com/example-org/demo-map\n"
+        "          rev_lock: 4f7c2a1abcd1234567890abcdef0123456789abc\n",
+    )
+
+    assert [d.source for d in scan_imports(tmp_path)] == [copy, default]
 
 
 @pytest.mark.parametrize(

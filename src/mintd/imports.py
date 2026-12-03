@@ -4,8 +4,8 @@ Unifies the two ways DVC records imports on the consumer side:
   - standalone `.dvc` files (from `dvc import`)
   - `dvc.lock` stage deps with a `repo:` block (from pipeline stages)
 
-`scan_imports()` walks both and returns a deduplicated list of typed
-`DataDependency` records. PR 7's `mintd check --upgrades` consumes this.
+`scan_imports()` walks both and returns a list of typed `DataDependency`
+records, one per `.dvc` file and one per lock stage no `.dvc` file records. PR 7's `mintd check --upgrades` consumes this.
 """
 
 from __future__ import annotations
@@ -104,10 +104,8 @@ def scan_imports(
     *,
     under: str = "data/imports",
 ) -> list[DataDependency]:
-    """Walk both dependency-recording shapes and return the deduplicated union.
-
-    Dedup key: `(producer_repo, local_path, contract_pin)`. `.dvc` file form
-    wins on collision (it's the more granular record).
+    """Walk both dependency-recording shapes: every `.dvc` file, then each
+    `dvc.lock` stage dep no `.dvc` file records (`_dedup`).
     """
     results: list[DataDependency] = []
 
@@ -132,27 +130,18 @@ def scan_imports(
 
 
 def _dedup(deps: list[DataDependency]) -> list[DataDependency]:
-    seen: dict[tuple[str, ...], DataDependency] = {}
+    """Every `.dvc` file, each its own import: two in different folders can
+    record one output at one pin, and merging them hid one from `check`, so
+    `--bump` found no finding for it. A `dvc.lock` stage recording the same
+    import as a `.dvc` file, or as an earlier stage, is dropped."""
+    files = [d for d in deps if d.kind == "dvc_file"]
+    on_file = {(d.producer_repo, d.local_path, d.contract_pin) for d in files}
+    stages: dict[tuple[str, ...], DataDependency] = {}
     for dep in deps:
-        key: tuple[str, ...] = (dep.producer_repo, dep.local_path, dep.contract_pin)
-        existing = seen.get(key)
-        if existing is None:
-            seen[key] = dep
-        elif existing.kind == "dvc_lock_stage" and dep.kind == "dvc_file":
-            seen[key] = dep
-        elif (
-            existing.kind == "dvc_file"
-            and dep.kind == "dvc_file"
-            and existing.output_path.rstrip("/") != dep.output_path.rstrip("/")
-        ):
-            # Two `.dvc` imports that share a local basename but record
-            # DIFFERENT producer paths are different imports, not duplicates.
-            # The mirrored layout makes this reachable for the first time
-            # (`data/final/` and `archive/final/` both land as `final`), and
-            # collapsing them here made one invisible to `check` and so
-            # unbumpable. Cross-kind collapse keeps the original key.
-            seen[key + (dep.output_path.rstrip("/"),)] = dep
-    return list(seen.values())
+        key = (dep.producer_repo, dep.local_path, dep.contract_pin)
+        if dep.kind != "dvc_file" and key not in on_file:
+            stages.setdefault(key, dep)
+    return files + list(stages.values())
 
 
 def _pin(repo: dict[str, Any]) -> str:
