@@ -328,6 +328,7 @@ class Reporter:
         # Drain complete \n-terminated lines first.
         while "\n" in self._stderr_buf:
             line, _, self._stderr_buf = self._stderr_buf.partition("\n")
+            line = line.removesuffix("\r")  # Windows' \r\n: the text after that \r is empty
             visible = line[line.rfind("\r") + 1:] if "\r" in line else line
             visible = strip_userinfo(visible.rstrip())
             if visible:

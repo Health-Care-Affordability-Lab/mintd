@@ -1,1 +1,1 @@
-+46: a failed dvc call's reason prints once and keeps dvc's line breaks as spaces, and a failed push's hint follows the cause dvc names
++47: a failed dvc call's reason prints once and keeps dvc's line breaks as spaces, a failed push's hint follows the cause dvc names, and a child's stderr line ending in \r\n (Windows) prints instead of vanishing

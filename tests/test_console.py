@@ -331,9 +331,9 @@ def test_every_message_line_prints_whole(capsys, monkeypatch):
 _DVC_STDERR = "Collecting\nERROR: failed to transfer 'ab12' - The specified \nbucket does not exist\n"
 
 
-def _dvc_failed(reporter: Reporter) -> None:
+def _dvc_failed(reporter: Reporter, eol: str = "\n") -> None:
     with reporter.dvc_error_held():
-        reporter.passthrough_stderr(_DVC_STDERR)
+        reporter.passthrough_stderr(_DVC_STDERR.replace("\n", eol))
 
 
 @pytest.mark.parametrize("quote", [
@@ -352,11 +352,14 @@ def test_dvc_s_error_shows_once_inside_the_mintd_error_that_quotes_it(capsys, qu
     assert err.startswith("Collecting\nerror: "), err
 
 
-def test_dvc_s_error_shows_before_a_mintd_error_in_its_own_words(capsys):
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf-as-windows-writes-it"])
+def test_dvc_s_error_shows_before_a_mintd_error_in_its_own_words(capsys, eol):
     """Where mintd words the failure its own way, dvc's words still show, where they streamed:
-    users search for them. Mutation: drop the block whatever the next line says -> red."""
+    users search for them. On Windows each line ends in \\r\\n, and the text after its last \\r was
+    empty, so every line dvc wrote vanished. Mutations: drop the block whatever the next line says
+    -> red; drop passthrough_stderr's removesuffix("\\r") -> red (crlf)."""
     reporter = Reporter(no_color=True)
-    _dvc_failed(reporter)
+    _dvc_failed(reporter, eol)
     reporter.error("can't reach the producer's repository", hint="check the URL")
     assert capsys.readouterr().err.splitlines() == [
         "Collecting",

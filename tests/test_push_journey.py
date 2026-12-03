@@ -126,6 +126,9 @@ def test_a_push_and_a_pull_dvc_fails_show_dvc_s_error_once(producer, s3_server, 
     assert err.count("An error occurred (NoSuchBucket)") == 1, err
     assert "error: dvc push failed (exit " in err
     assert "hint: S3 has no such bucket: check storage.bucket in metadata.json" in err and "credentials" not in err
+    for cached in (producer / ".dvc" / "cache").rglob("*"):
+        if cached.is_file():
+            os.chmod(cached, stat.S_IWRITE)  # dvc leaves its cache read-only, and Windows won't delete a read-only file
     shutil.rmtree(producer / ".dvc" / "cache")
     shutil.rmtree(producer / "data" / "raw")  # the data, not its pointers: both targets fail
     (producer / "data" / "final" / "a.csv").unlink()
