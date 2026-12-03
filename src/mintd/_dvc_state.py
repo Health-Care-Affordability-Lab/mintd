@@ -39,6 +39,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Literal
 
 import pathspec
+import platformdirs
 
 from .errors import MintdError
 
@@ -1684,21 +1685,30 @@ def dvc_cache_dir(root: Path) -> Path:
     config files that sets it, ``.dvc/config.local``, ``.dvc/config``, then the global and the
     system one, with ``~`` expanded and a relative path taken from that file's folder (so an
     empty ``dir =`` in the repo's is ``.dvc/`` itself, where dvc then writes), else ``.dvc/cache``.
-    The global and system folders are dvc's own (``dvc.dirs``: its environment overrides, then
-    the platform's), imported only when neither repo file sets the cache: mintd's one in-process
-    dvc import, which also sets up dvc's own loggers."""
+    The global and system folders are found as dvc finds them (:func:`_dvc_config_dirs`)."""
     for level in ("local", "repo"):
         cache = read_dvc_config(root, level).get("cache", {})
         if "dir" in cache:
             return _resolved(root / ".dvc", cache["dir"])
-    # dvc ships no type information, and the type-ignore count may only shrink, so it is imported untyped.
-    dirs = importlib.import_module("dvc.dirs")
-    for folder in (dirs.global_config_dir(), dirs.system_config_dir()):
+    for folder in _dvc_config_dirs():
         path = Path(folder) / "config"
         cache = _read_dvc_config_file(path).get("cache", {})
         if "dir" in cache:
             return _resolved(path.parent, cache["dir"])
     return root / ".dvc" / "cache"
+
+
+#: dvc's app name and author, as ``dvc.dirs`` gives them to platformdirs (the author names a folder on Windows only).
+_DVC_APP = ("dvc", "iterative")
+
+
+def _dvc_config_dirs() -> tuple[str, str]:
+    """dvc's global and system config folders, as ``dvc.dirs`` finds them: its environment
+    overrides, then platformdirs' user and site config folders for app "dvc" by "iterative".
+    Not ``dvc.dirs`` itself: importing dvc runs its logger setup, whose ``colorama.init()``
+    replaces mintd's ``sys.stdout`` and ``sys.stderr``."""
+    return (os.getenv("DVC_GLOBAL_CONFIG_DIR") or platformdirs.user_config_dir(*_DVC_APP),
+            os.getenv("DVC_SYSTEM_CONFIG_DIR") or platformdirs.site_config_dir(*_DVC_APP))
 
 
 def _resolved(folder: Path, cache_dir: object) -> Path:

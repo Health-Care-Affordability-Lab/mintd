@@ -1,1 +1,1 @@
-+12: mintd reads DVC's cache dir from every config level dvc reads, global and system included, fast-sync and import rescue use it, and a hashed folder output whose list isn't in that cache hasn't landed
++16: mintd reads DVC's cache dir from every config level dvc reads, finding dvc's global and system folders as dvc does, fast-sync and import rescue use it, and a hashed folder output whose list isn't in that cache hasn't landed

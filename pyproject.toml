@@ -19,6 +19,7 @@ dependencies = [
     # (botocore: boto3's floor), except s3fs's floor: mintd calls s3fs.core.calculate_chunksize, new in 2025.12.0.
     "botocore >= 1.34",
     "configobj >= 5.0.9",
+    "platformdirs >= 3.1.1, < 5",
     "ruamel.yaml >= 0.17.11",
     "s3fs >= 2025.12.0",
     "scmrepo >= 3.5.2, < 4",
