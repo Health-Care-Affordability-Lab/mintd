@@ -3150,3 +3150,79 @@ def test_a_producer_file_at_a_pin_is_read_as_dvc_reads_it(tmp_path: Path, produc
 
     assert [f.kind for f in _import_findings(tmp_path, producer_path, served)] == [kind]
 
+
+# ---------------------------------------------------------------------------
+# Names a Windows clone can't check out
+# ---------------------------------------------------------------------------
+
+class _HeadTree:
+    """HEAD's tree as given, for the Windows-name check: the one git method it asks."""
+
+    def __init__(self, *files: str) -> None:
+        self.files = list(files)
+
+    def head_files(self, work_dir: Path) -> list[str]:
+        return list(self.files)
+
+
+def _windows(project: Path, git_ops: object | None) -> list[tuple[str | None, str, str, str]]:
+    if not (project / "metadata.json").exists():
+        shutil.copy(MINIMAL, project / "metadata.json")
+    return [(f.kind, f.severity, f.location, f.message) for f in check_project(project, git_ops=git_ops)  # type: ignore[arg-type]
+            if f.kind in ("windows_name_refused", "windows_path_long")]
+
+
+def test_one_error_per_file_a_windows_clone_cant_check_out(tmp_path: Path) -> None:
+    """Every file HEAD's tree holds that Windows refuses, each its own error, which `release` and `register`
+    refuse as they refuse any. Mutations: stop at the first file; make it a warning -> red."""
+    assert _windows(tmp_path, _HeadTree("data/a:b.csv", "ok.csv", "con/x.csv")) == [
+        ("windows_name_refused", "error", str(tmp_path / "data/a:b.csv"),
+         "a Windows clone can't check this file out: 'a:b.csv' has ':'"),
+        ("windows_name_refused", "error", str(tmp_path / "con/x.csv"),
+         "a Windows clone can't check this file out: 'con' is a device name Windows reserves"),
+    ]
+
+
+def test_a_control_character_in_a_name_is_shown_escaped(tmp_path: Path) -> None:
+    """A finding names the file without the character itself, which would reach the terminal.
+    Mutation: name the file as git lists it -> red."""
+    [(_, _, location, message)] = _windows(tmp_path, _HeadTree("data/a\x1b[2Jb.csv"))
+    assert location == str(tmp_path / "data/a\\x1b[2Jb.csv")
+    assert "\x1b" not in location + message
+
+
+def test_a_path_over_240_characters_in_a_windows_clone_is_a_warning(tmp_path: Path) -> None:
+    """Inside `C:\\Users\\x\\data_test_project\\` (29 characters), 241 in all is warned about and 240 is not.
+    Mutations: measure without the clone's folder; warn only past 260 -> red."""
+    root = "C:\\Users\\x\\data_test_project\\"
+    at, over = "d/" + "a" * (240 - len(root) - 2), "d/" + "a" * (241 - len(root) - 2)
+    assert _windows(tmp_path, _HeadTree(at, over)) == [
+        ("windows_path_long", "warning", str(tmp_path / over),
+         f"241 characters in a Windows clone at {root}: Windows stops at 260 unless long paths are on"),
+    ]
+
+
+def test_nothing_is_said_when_git_cant_list_heads_tree(tmp_path: Path) -> None:
+    """No repository, or no commit yet: no tree to check. Mutation: let git's error out -> red."""
+
+    class _NoHead(_HeadTree):
+        def head_files(self, work_dir: Path) -> list[str]:
+            raise GitOpError(["git", "ls-tree"], "fatal: Not a valid object name HEAD")
+
+    assert _windows(tmp_path, _NoHead()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows can't create the file")
+def test_the_check_reads_the_committed_tree_through_git(tmp_path: Path) -> None:
+    """Real git: nothing before the first commit, and the file once committed, as a clone would get it.
+    Mutation: read the working tree, or let a repository with no commit fail the check -> red."""
+    from tests._harness.git import _git
+
+    shutil.copy(MINIMAL, tmp_path / "metadata.json")
+    (tmp_path / "in|out.csv").write_text("x", encoding="utf-8")
+    _git(["init", "-q"], cwd=tmp_path)
+    _git(["add", "-A"], cwd=tmp_path)
+    assert _windows(tmp_path, None) == []
+    _git(["commit", "-q", "-m", "x"], cwd=tmp_path)
+    assert [k for k, *_ in _windows(tmp_path, None)] == ["windows_name_refused"]
+

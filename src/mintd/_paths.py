@@ -94,6 +94,25 @@ def reads_as_a_drive(name: str) -> bool:
     return name[1:2] == ":"
 
 
+#: Device names Windows reserves, alone or before an extension (`nul.txt`, `aux.tar.gz`), in any case.
+_RESERVED_ON_WINDOWS = frozenset({"CON", "PRN", "AUX", "NUL", *(f"{d}{n}" for d in ("COM", "LPT") for n in range(1, 10))})
+
+
+def windows_refuses(path: str) -> str | None:
+    """Why Windows can't check out a file at ``path`` (``/``-separated, as git lists it), or None: a name in it has a
+    character Windows forbids (``<>:"|?*`` or a control character), ends in a dot or a space, or is a device name
+    Windows reserves (``CON``, ``nul.txt``)."""
+    for part in path.split("/"):
+        bad = sorted({c for c in part if c in '<>:"|?*' or ord(c) < 32})
+        if bad:
+            return f"{part!r} has {', '.join(repr(c) for c in bad)}"
+        if part.endswith((".", " ")):
+            return f"{part!r} ends in a {'dot' if part.endswith('.') else 'space'}"
+        if part.split(".", 1)[0].upper() in _RESERVED_ON_WINDOWS:
+            return f"{part!r} is a device name Windows reserves"
+    return None
+
+
 def _verdict(found: str, root_ok: bool) -> str | None:
     """A posix path relative to the root: itself (``.``) only with ``root_ok``, never above it."""
     if found == ".":

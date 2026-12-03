@@ -322,6 +322,9 @@ class _GitFails:
 
     ignored_files = listed_files
 
+    def head_files(self, work_dir: Path) -> list[str]:
+        raise GitOpError(["git", "ls-tree"], "fatal: unable to read index")
+
 
 def test_git_failing_is_named_not_silent(tmp_path: Path) -> None:
     """Mutation: swallow GitOpError -> red."""
@@ -416,6 +419,9 @@ class _GitSpellsNFC:
 
     def ignored_files(self, work_dir: Path, paths: list[str]) -> list[str]:
         return [unicodedata.normalize("NFC", f) for f in SubprocessRegistryGitOps().ignored_files(work_dir, paths)]
+
+    def head_files(self, work_dir: Path) -> list[str]:
+        return SubprocessRegistryGitOps().head_files(work_dir)
 
 
 def test_a_decomposed_file_name_is_matched_to_gits(tmp_path: Path) -> None:

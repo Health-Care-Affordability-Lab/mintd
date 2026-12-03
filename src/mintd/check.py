@@ -59,6 +59,7 @@ from ._dvc_state import (
     stage_wdir,
     wdir_map,
 )
+from ._paths import windows_refuses
 from ._registry_git_ops import GitOpError, RegistryGitOps, specific_hint
 from ._s3 import create_client as _create_s3_client  # the S3 boundary: tests stand a client in here
 from .catalog import CatalogClient, CatalogNotFound
@@ -162,6 +163,8 @@ class CheckFinding:
         "staged_unchecked",
         "dvc_folder_unlisted",
         "repository_github_url_missing",
+        "windows_name_refused",
+        "windows_path_long",
     ] | None = None
     hint: str | None = None  # NEW: actionable repair suggestion
 
@@ -353,6 +356,7 @@ def _producer_findings(project_path: Path, git_ops: RegistryGitOps | None = None
     if meta:
         findings.extend(_check_data_products_primary(meta, metadata_path))
         findings.extend(_check_repository_identity(meta, metadata_path))
+        findings.extend(_windows_unsafe_files(project_path, meta.project.full_name, git_ops))
         # No `.dvc/` means no DVC truth to compare the declaration against
         # (`mintd init` creates one for every type but enclave); a bare
         # metadata.json is not a product that promised anything DVC-delivered.
@@ -433,6 +437,39 @@ def _producer_findings(project_path: Path, git_ops: RegistryGitOps | None = None
                         )
                     )
 
+    return findings
+
+
+#: A Windows clone of the product, as the length rule measures one: a short user name, the product's own folder.
+_WINDOWS_CLONE = "C:\\Users\\x\\{}\\"
+
+
+def _windows_unsafe_files(project_path: Path, full_name: str, git_ops: RegistryGitOps | None) -> list[CheckFinding]:
+    """One finding per file in HEAD's tree, what a clone checks out, that a Windows clone can't: an error for a name
+    Windows refuses (`windows_refuses`), and a warning for a path over 240 characters in a clone at `_WINDOWS_CLONE`,
+    20 short of the 260 Windows stops at unless long paths are on, for a longer user name or folder. Nothing when
+    git can't list HEAD's tree: no repository, or no commit yet."""
+    from ._registry_git_ops import SubprocessRegistryGitOps
+    from ._share_ops import neutralize_control_chars
+
+    try:
+        files = (git_ops or SubprocessRegistryGitOps()).head_files(project_path)
+    except GitOpError:
+        return []
+    root = _WINDOWS_CLONE.format(full_name)
+    findings: list[CheckFinding] = []
+    for name in files:
+        why, shown = windows_refuses(name), project_path / neutralize_control_chars(name)
+        if why:
+            findings.append(CheckFinding(severity="error", section="producer", kind="windows_name_refused", source=shown,
+                                         message=f"a Windows clone can't check this file out: {why}",
+                                         hint="rename it with git mv, and commit"))
+        elif len(root) + len(name) > 240:
+            findings.append(CheckFinding(
+                severity="warning", section="producer", kind="windows_path_long", source=shown,
+                message=f"{len(root) + len(name)} characters in a Windows clone at {root}: Windows stops at 260 "
+                        "unless long paths are on",
+                hint="shorten its folders or its name with git mv, and commit"))
     return findings
 
 
