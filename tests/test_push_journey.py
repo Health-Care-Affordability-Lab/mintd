@@ -397,6 +397,38 @@ def _the_folder_grew(producer: Path, real_dvc) -> None:
     _git(["commit", "-q", "-am", "z"], cwd=producer)
 
 
+@pytest.mark.parametrize("pushed_before", [False, True])
+def test_a_folder_whose_tree_left_the_cache_is_pushed_after_adding_it_again(
+    producer, s3_server, real_dvc, capsys, pushed_before: bool,
+) -> None:
+    """A folder pointer records a tree (`<md5>.dir`) that a version-aware remote never stores, so with the tree
+    gone from the cache only adding the folder again remakes it. Pushed before: S3 holds the old files at their
+    paths, then one file changed, one is new, and the pointer was made again from scratch (removed and added, as
+    a fresh add records the tree); there a pull checking the folder out removes it from the workspace. The refusal names `mintd data add` alone, and following it as printed, the push goes through
+    with the new bytes. Mutation: offer `mintd data pull <folder>` for a folder again -> red."""
+    folder = producer / "data" / "raw"
+    if pushed_before:
+        assert cli.main(["data", "push"]) == 0, _out(capsys)
+        (folder / "x.csv").write_text("NEW WORK\n")
+        (folder / "w.csv").write_text("new file\n")
+        (producer / "data" / "raw.dvc").unlink()
+    real_dvc(["add", "-q", "data/raw"], cwd=producer, check=True)
+    tree = yaml.safe_load((producer / "data" / "raw.dvc").read_text())["outs"][0]["md5"]
+    assert tree.endswith(".dir")
+    (producer / ".dvc" / "cache" / "files" / "md5" / tree[:2] / tree[2:]).unlink()
+    capsys.readouterr()
+
+    assert cli.main(["data", "push"]) == 1
+    err = capsys.readouterr().err
+    assert "data/raw (its folder tree isn't in the local cache)" in " ".join(err.split())
+    assert "mintd data add data/raw" in err and "mintd data pull" not in err
+
+    assert cli.main(["data", "add", "data/raw"]) == 0, _out(capsys)
+    assert cli.main(["data", "push"]) == 0, _out(capsys)
+    assert (folder / "x.csv").read_text() == ("NEW WORK\n" if pushed_before else "x\n")
+    assert set(_ids(producer)) >= {"data/raw/x.csv", "data/raw/y.csv", *(["data/raw/w.csv"] if pushed_before else [])}
+
+
 @pytest.mark.parametrize("case", ["tree-never-saved", "sibling-folder", "uncommitted-add", "grew", "committed",
                                   "committed-targeted"])
 def test_a_folder_pointer_shorter_than_its_folder_stops_the_push_before_upload(

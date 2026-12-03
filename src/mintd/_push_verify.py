@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import shlex
 import sqlite3
 import tempfile
 from collections.abc import Iterator
@@ -317,7 +318,7 @@ def prepare(
         raise PushRefused(
             f"nothing was written or pushed: {len(stuck)} file(s) are not provably on S3 at their "
             f"current path and can't be re-uploaded: {abbreviate(stuck)}",
-            hint=_stuck_hint([e for e, _ in plan.unrecoverable], folders),
+            hint=_stuck_hint([*(e for e, _ in plan.unrecoverable), *folders]),
         )
     pointer_bytes: dict[str, bytes] = {}
     for rel in [*dvc_files, *_lockfiles(root)]:
@@ -348,15 +349,14 @@ def prepare(
     )
 
 
-def _stuck_hint(gone: list[Entry], folders: list[Out]) -> str:
-    """Push's hint for outs it can't prove or re-upload: what puts their bytes back in the cache. A pull can't for
-    ``gone``: no cache holds those bytes and S3 doesn't at their key. A folder whose tree isn't cached wasn't
-    looked up on S3, so a pull may still fetch it."""
-    outs: list[Entry | Out] = [*gone, *folders]
-    again = sorted({f"dvc repro {Path(o.pointer).with_name('dvc.yaml').as_posix()}:{o.stage}" if o.stage
-                    else f"mintd data add {o.out if isinstance(o, Entry) else o.path}" for o in outs})
-    first = "".join(f"mintd data pull {o.path} fetches its folder tree if S3 has it; or\n" for o in folders)
-    return first + "run the stage again, or add the file again with its bytes in place, then push:\n" + "\n".join(again)
+def _stuck_hint(outs: list[Entry | Out]) -> str:
+    """Push's hint for outs it can't prove or re-upload: what puts their bytes back in the cache, each command
+    quoted to paste as printed. A pull can't: no cache holds the bytes and S3 doesn't at their key, and a
+    version-aware remote never stores a folder's tree, so a folder whose tree isn't cached can't be pulled."""
+    again = sorted({f"dvc repro {shlex.quote(Path(o.pointer).with_name('dvc.yaml').as_posix() + ':' + o.stage)}"
+                    if o.stage else f"mintd data add {shlex.quote(o.out if isinstance(o, Entry) else o.path)}"
+                    for o in outs})
+    return "run the stage again, or add the file again with its bytes in place, then push:\n" + "\n".join(again)
 
 
 def in_subrepo(root: Path, rel: str) -> bool:
