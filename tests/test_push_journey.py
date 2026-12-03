@@ -126,10 +126,12 @@ def test_a_push_and_a_pull_dvc_fails_show_dvc_s_error_once(producer, s3_server, 
     assert "error: dvc push failed (exit " in err
     assert "hint: S3 has no such bucket: check storage.bucket in metadata.json" in err and "credentials" not in err
     shutil.rmtree(producer / ".dvc" / "cache")
-    shutil.rmtree(producer / "data")
+    shutil.rmtree(producer / "data" / "raw")  # the data, not its pointers: both targets fail
+    (producer / "data" / "final" / "a.csv").unlink()
     assert cli.main(["data", "pull"]) == 1
     err = _out(capsys)
     assert err.count("failed to pull data from the cloud") == err.count("error: cannot pull ") > 0, err
+    assert "for following targets:" in err and "for following targets: " in err, err  # dvc's lines kept apart
 
 
 def test_an_import_mintd_words_its_own_way_still_shows_dvc_s_error(producer, tmp_path, capsys):

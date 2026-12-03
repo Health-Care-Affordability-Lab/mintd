@@ -325,7 +325,7 @@ def test_every_message_line_prints_whole(capsys, monkeypatch):
     ]
 
 
-# dvc's stderr as it streams from a failed call: progress, then its error, wrapped as dvc wraps it.
+# dvc's stderr as it streams from a failed call: progress, then its error over two lines.
 _DVC_STDERR = "Collecting\nERROR: failed to transfer 'ab12' - The specified \nbucket does not exist\n"
 
 
@@ -337,7 +337,7 @@ def _dvc_failed(reporter: Reporter) -> None:
 @pytest.mark.parametrize("quote", [
     "dvc push failed (exit 1): ERROR: failed to transfer 'ab12' - The specified bucket does not exist",
     "cannot pull data/x: failed to transfer 'ab12' - The specifiedbucket does not exist",
-], ids=["push-quotes-all", "pull-drops-the-label-and-joins-lines"])
+], ids=["push-quotes-all", "pull-drops-the-label-spaced-otherwise"])
 def test_dvc_s_error_shows_once_inside_the_mintd_error_that_quotes_it(capsys, quote):
     """A plain run streamed dvc's error as it came, then mintd's error quoted it: the reason twice.
     Mutation: never hold dvc's error, or show it whatever the next line says -> red."""

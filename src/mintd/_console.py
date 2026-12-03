@@ -42,7 +42,8 @@ class _ProgressHandle:
 
 def _squeezed(text: str) -> str:
     """``text`` without whitespace or dvc's ``ERROR:`` labels, to ask whether a message quotes
-    dvc's error: messages re-join dvc's wrapped lines, and pull's drops the first label."""
+    dvc's error: a quote may space dvc's lines otherwise than they printed, and pull's drops the
+    first label."""
     return "".join(text.replace("ERROR:", "").split())
 
 

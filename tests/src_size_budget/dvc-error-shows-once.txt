@@ -1,1 +1,1 @@
-+44: a failed dvc call's reason prints once (dvc's error is held from the live stream until a line shows or quotes it), and a failed push's hint follows the cause dvc names
++46: a failed dvc call's reason prints once and keeps dvc's line breaks as spaces, and a failed push's hint follows the cause dvc names

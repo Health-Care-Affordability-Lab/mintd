@@ -1183,3 +1183,22 @@ def test_a_failed_push_is_hinted_by_the_cause_dvc_names(dvc_said, hint_names):
     else:
         assert hint is not None and hint_names in hint
         assert hint_names == "AWS credentials" or "credentials" not in hint
+
+
+def test_a_failed_pull_quotes_dvc_s_lines_apart(monkeypatch, tmp_path: Path) -> None:
+    """dvc's lines were joined with nothing, so pull quoted "targets:data/x.csvIs your cache up to
+    date?". These are the lines dvc 3.67 printed for a pull whose file is on no remote.
+    Mutation: join them with nothing again -> red."""
+    from mintd import _dvc_ops
+    from mintd._config import Timeouts
+
+    monkeypatch.setattr(_dvc_ops, "run_streaming", _stub_result_run_streaming({}, returncode=1, stderr_lines=[
+        "ERROR: failed to pull data from the cloud - Checkout failed for following targets:",
+        "data/x.csv",
+        "Is your cache up to date?",
+        "<https://error.dvc.org/missing-files>",
+    ]))
+    with pytest.raises(_dvc_ops.DvcPullError) as caught:
+        _dvc_ops.SubprocessDvcOps(timeouts=Timeouts()).pull(cwd=tmp_path, targets=["data/x.csv.dvc"])
+    assert str(caught.value).endswith(
+        "Checkout failed for following targets: data/x.csv Is your cache up to date? <https://error.dvc.org/missing-files>")
