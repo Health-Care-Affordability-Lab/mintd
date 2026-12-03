@@ -254,7 +254,7 @@ def s3_state(s3: S3Server, prefix: str) -> S3State:
     for path in s3.puts:
         if path.startswith(root):
             state.puts[path.removeprefix(root)] += 1
-    for path, size in s3.gets:
+    for path, size in s3.settled_gets():
         if path.startswith(root):
             state.gets[path.removeprefix(root)] += 1
             state.bytes_served[path.removeprefix(root)] += size

@@ -8,7 +8,11 @@ First case:
 - Then: the file uploads in parts, is verified, and imports byte for byte.
 - Pass: storage holds the pinned version, with the ETag of dvc's 50 MiB parts,
   when ✓ prints; the teammate's landed bytes hash to the pointer's md5; exit 0.
-- Catches: version-id or checksum bugs only a multipart object shows.
+  On the emulator, the import is served at most 1.05 × the file's size.
+- Catches: version-id or checksum bugs only a multipart object shows, and an
+  import that downloads a large file twice. dvc opens a whole-object GET to
+  learn a large file's size, closes it, then fetches the file in ranges: the
+  closed GET costs a few socket buffers, which the 5% covers.
 
 Second case, the same bytes sent in other parts:
 
@@ -59,7 +63,7 @@ import pytest
 import yaml
 
 from tests._harness import HarnessError
-from tests._harness.expect import assert_landed_match_pointers, md5
+from tests._harness.expect import assert_landed_match_pointers, md5, s3_state
 from tests._harness.git import _git
 from tests._harness.live import (
     BUCKET_VAR, TEST_PROFILE, lock_down, profile_endpoint, readonly_credentials, require_no_version_listing,
@@ -67,7 +71,7 @@ from tests._harness.live import (
 )
 from tests._harness.payload import publish_payload
 from tests._harness.producer import build_local_producer, register
-from tests._harness.s3 import BUCKET
+from tests._harness.s3 import BUCKET, S3Server
 
 NAME = "harness-multipart"  # a made-up product
 BIG = "data/final/big.bin"  # a per-file pointer under the default data/final/ primary: the ordinary lab shape
@@ -84,6 +88,7 @@ class Target:
     key: str
     client: Any
     remote: dict[str, str]  # the producer's dvc remote
+    s3: S3Server | None = None  # the emulator, which counts what it serves; the test bucket doesn't say
 
 
 def _etag(data: bytes, part: int) -> str:
@@ -120,9 +125,14 @@ def _pin(producer) -> dict:
 def _holds_and_imports(target: Target, pin: dict, payload: bytes, mintd, fresh_project) -> None:
     head = target.client.head_object(Bucket=target.bucket, Key=target.key, VersionId=pin["version_id"])
     assert (head["ETag"].strip('"'), head["ContentLength"]) == (_etag(payload, DVC_PART), SIZE)
+    prefix = target.key.removesuffix(f"/{BIG}")
+    before = s3_state(target.s3, prefix).bytes_served[BIG] if target.s3 else 0
     project = fresh_project()
     run = mintd("data", "import", NAME, cwd=project)
     assert run.returncode == 0, run.stderr
+    if target.s3:
+        served = s3_state(target.s3, prefix).bytes_served[BIG] - before
+        assert served <= 1.05 * SIZE, f"the import was served {served:,} bytes of a {SIZE:,}-byte file"
     landed = assert_landed_match_pointers(project)  # the folder import brings dvc's .gitignore too: not data
     assert {k: v for k, v in landed.items() if not k.endswith(".gitignore")} == {
         f"data/imports/data_{NAME}/{BIG}": md5(payload)}
@@ -142,7 +152,7 @@ def target(request, tmp_path, monkeypatch, mintd):
         s3 = request.getfixturevalue("s3_server")
         require_no_version_listing(s3.client, BUCKET, prefix)  # the emulator refuses it, as the test key must
         yield Target(BUCKET, f"{prefix}/{BIG}", s3.client,
-                     {"url": f"s3://{BUCKET}/{prefix}", "endpointurl": s3.endpoint, "version_aware": "true"})
+                     {"url": f"s3://{BUCKET}/{prefix}", "endpointurl": s3.endpoint, "version_aware": "true"}, s3)
         # Every object PUT the emulator saw (mintd's, dvc's and the story's, parts included) is in this test's
         # folder. Spelled out again, not via `prefix`, so a mutation of `prefix` cannot also move the check.
         stray = [p for p in s3.puts if not p.startswith(f"/{BUCKET}/runs/{RUN_ID}/{folder}/")]
