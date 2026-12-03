@@ -276,6 +276,7 @@ _RETIRED = {
     ("registry", "update"): "the registry's catalog job updates each product's entry from its default branch: push "
                             "the data, then the commits (mintd data push, then git push). The name, storage, "
                             "classification and schema stay as registered: a pull request to the registry changes them",
+    ("registry", "register"): "it is now mintd register [PATH]",
 }
 
 

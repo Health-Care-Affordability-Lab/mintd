@@ -1329,6 +1329,8 @@ def test_releases_version_argument_is_not_the_version_flag() -> None:
     (["-v", "publish", "1.2.3", "--yes"], "publish", "mintd release"),
     (["registry", "update", "."], "registry update", "a pull request to the registry"),
     (["--json", "registry", "update", "--dry-run"], "registry update", "a pull request to the registry"),
+    (["registry", "register", "."], "registry register", "it is now mintd register [PATH]"),
+    (["-q", "registry", "register"], "registry register", "it is now mintd register [PATH]"),
 ])
 def test_a_removed_verb_says_what_replaced_it_and_exits_64(
     argv: list[str], verb: str, names: str, capsys: pytest.CaptureFixture[str],
@@ -1348,7 +1350,7 @@ def test_retired_reads_only_the_leading_words() -> None:
     path named like a removed verb is not one, and neither is `update metadata`."""
     assert (cli._retired(["--no-color", "registry", "update"]) or "").startswith("mintd registry update was removed;")
     for argv in (["registry", "status", "publish"], ["data", "push", "publish"], ["update", "metadata"],
-                 ["release"], ["registry", "register"], []):
+                 ["release"], []):
         assert cli._retired(argv) is None, argv
 
 
@@ -1361,16 +1363,6 @@ def test_no_text_in_mintd_names_a_removed_verb() -> None:
              if path.is_file() and path.suffix in {".py", ".j2", ".md", ".txt"}
              for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if removed.search(line)]
     assert found == []
-
-
-def test_registry_register_is_gone_with_no_pointer(capsys: pytest.CaptureFixture[str]) -> None:
-    """`register` moved to the top level outright: the old spelling is argparse's
-    unknown choice, with no line pointing at the new one."""
-    with pytest.raises(SystemExit) as exc:
-        cli.main(["registry", "register", "."])
-    assert exc.value.code == 64
-    err = capsys.readouterr().err
-    assert "invalid choice" in err and "was removed" not in err
 
 
 def test_python_m_mintd_version_smoke(release_cache) -> None:
