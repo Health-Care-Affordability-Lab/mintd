@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -415,7 +416,9 @@ def test_a_folder_whose_tree_left_the_cache_is_pushed_after_adding_it_again(
     real_dvc(["add", "-q", "data/raw"], cwd=producer, check=True)
     tree = yaml.safe_load((producer / "data" / "raw.dvc").read_text())["outs"][0]["md5"]
     assert tree.endswith(".dir")
-    (producer / ".dvc" / "cache" / "files" / "md5" / tree[:2] / tree[2:]).unlink()
+    cached = producer / ".dvc" / "cache" / "files" / "md5" / tree[:2] / tree[2:]
+    os.chmod(cached, stat.S_IWRITE)  # dvc leaves its cache read-only, and Windows won't delete a read-only file
+    cached.unlink()
     capsys.readouterr()
 
     assert cli.main(["data", "push"]) == 1
