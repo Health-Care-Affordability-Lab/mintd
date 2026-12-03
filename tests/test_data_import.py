@@ -290,27 +290,33 @@ def test_an_interrupted_import_still_names_what_landed(
     )
 
 
-_ELSE = ["anything else the producer tracks: mintd import demo_map --all", "or with its code: mintd clone demo_map --all"]
-
-
-@pytest.mark.parametrize("outputs, said", [
-    (("data/final/", "data/extra.csv", "data/other/"),
-     ["not downloaded: 2 other declared outputs (data/extra.csv, data/other)",
-      "to get one: mintd import demo_map --path PATH", *_ELSE]),
-    (("data/final/",), _ELSE),
-], ids=["others-declared", "primary-only"])
-def test_a_plain_import_says_what_it_left_and_how_to_get_it(tmp_path: Path, outputs: tuple[str, ...], said: list[str]) -> None:
-    """The catalog's other declared outputs, then `--all` for anything else the producer tracks: no
-    checkout of the producer to list it. Mutations: drop the lines, or count the primary among those
-    left -> red."""
+@pytest.mark.parametrize("outputs, others", [
+    (("data/final/", "data/extra.csv", "data/other/"), ["data/extra.csv", "data/other"]),
+    (("data/final/",), []),
+    (("data/final/", "data/final/summary.csv"), []),
+], ids=["others-declared", "primary-only", "declared-inside-the-primary"])
+def test_a_plain_import_says_what_it_left_and_the_commands_that_get_it(
+    tmp_path: Path, outputs: tuple[str, ...], others: list[str],
+) -> None:
+    """The catalog's other declared outputs and the `--path` command for them, then `--all --force` (the
+    primary again) or `clone --all` for everything the producer tracks, each with the `--dest-root` given;
+    no checkout of the producer to list it. An output declared inside the primary came with it.
+    Mutations: drop the lines; count the primary, or an output inside it, as left; hint `--all` without
+    `--force`; drop `--dest-root` -> red. That each runs as printed: test_cli's
+    test_each_command_a_plain_import_hints_at_runs_in_that_project."""
     client = InMemoryCatalogClient()
     _register(client, mutate=lambda d: (_with_outputs(*outputs)(d), _with_primary("data/final/")(d)))
     reporter = _RecordingReporter()
 
     import_product(client, _FakeDvcOps(), "demo_map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter)
 
+    again = ["mintd", "import", "demo_map", "--dest-root", str(tmp_path)]
+    said = ["not downloaded: 2 other declared outputs (data/extra.csv, data/other)",
+            "to get them: " + shlex.join([*again, *(a for o in others for a in ("--path", o))])] if others else []
+    said += ["everything the producer tracks, importing data/final again: " + shlex.join([*again, "--all", "--force"]),
+             "or with its code, in a new folder: mintd clone demo_map --all"]
     assert reporter.infos[-len(said):] == said
-    assert sum("not downloaded" in m for m in reporter.infos) == (len(outputs) > 1)
+    assert sum("not downloaded" in m for m in reporter.infos) == bool(others)
 
 
 @pytest.mark.parametrize("flags", [{"path": "data/extra.csv"}, {"all_outputs": True}], ids=["path", "all"])
@@ -323,12 +329,14 @@ def test_an_import_given_path_or_all_says_nothing_about_what_it_left(tmp_path: P
     import_product(client, _FakeDvcOps(), "demo_map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter,
                    list_tracked=_lists("data/final", "data/extra.csv"), **flags)
 
-    assert not any("not downloaded" in m or "anything else" in m for m in reporter.infos)
+    assert not any("not downloaded" in m or "everything the producer tracks" in m for m in reporter.infos)
 
 
 def test_a_plain_import_at_a_rev_says_what_it_left(tmp_path: Path) -> None:
-    """`--rev` with no `--path` reads the rev's primary into `path`; it is still a plain import.
-    Mutation: test `path` in place of what the user asked -> no lines, red."""
+    """`--rev` with no `--path` reads the rev's primary into `path`; it is still a plain import, and its
+    commands keep the `--rev`. No `clone --all`: clone's `--rev` takes a branch or tag, not any commit.
+    Mutations: test `path` in place of what the user asked -> no lines; drop the `--rev` from the
+    commands, or hint clone with it -> red."""
     client = InMemoryCatalogClient()
     _register(client, mutate=lambda d: (_with_outputs("outputs/at_rev.parquet", "data/extra.csv")(d),
                                         _with_primary("outputs/at_rev.parquet")(d)))
@@ -341,7 +349,13 @@ def test_a_plain_import_at_a_rev_says_what_it_left(tmp_path: Path) -> None:
         producer_view_factory=lambda r, p: ProducerView.at(r, p, fetcher=fetcher, cache_dir=tmp_path / "cache"),
     )
 
-    assert "not downloaded: 1 other declared output (data/extra.csv)" in reporter.infos
+    again = ["mintd", "import", "demo_map", "--rev", "abc123", "--dest-root", str(tmp_path)]
+    assert reporter.infos[-3:] == [
+        "not downloaded: 1 other declared output (data/extra.csv)",
+        "to get it: " + shlex.join([*again, "--path", "data/extra.csv"]),
+        "everything the producer tracks, importing outputs/at_rev.parquet again: "
+        + shlex.join([*again, "--all", "--force"]),
+    ]
 
 
 class _RecordingReporter:

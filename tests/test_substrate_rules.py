@@ -106,6 +106,8 @@ BANNED_TARGETS: dict[str, int] = {
 # a site each: tests/test_github_access.py's two tests of GitHub access together
 # with a pointer hash dvc never writes pull against moto, and serve a producer's
 # files as `git archive` would, at the boundaries every other such test fakes.
+# `SubprocessDvcOps` 1 → 2: tests/test_cli.py pastes each command a plain import hints at, `clone --all`
+# included, and clone's handler builds its own dvc ops, so the fake stands in at that constructor.
 PERMITTED_TARGETS: dict[str, int] = {
     "mintd.cli._build_reporter": 1,
     "mintd.cli._resolve_cache_ops": 2,
@@ -127,7 +129,7 @@ PERMITTED_TARGETS: dict[str, int] = {
     "mintd.check._create_s3_client": 1,
     "mintd._templates._render.importlib.metadata.version": 1,
     "mintd.cli.GitCatalogClient": 3,
-    "mintd.cli.SubprocessDvcOps": 1,
+    "mintd.cli.SubprocessDvcOps": 2,
     "mintd.init.SubprocessInitOps": 1,
     "mintd.producer.os.replace": 1,
 }

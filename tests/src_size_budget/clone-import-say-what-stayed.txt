@@ -1,1 +1,1 @@
-+31: a plain clone or import says what it did not download, and how to get it
++42: a plain clone or import says what it did not download, and commands that get it
