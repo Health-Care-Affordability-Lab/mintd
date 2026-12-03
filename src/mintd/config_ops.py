@@ -197,22 +197,39 @@ def apply_from_file(
     if source is None:
         if sys.stdin.isatty():
             raise ConfigError("--from - requires piped input on stdin")
-        text = sys.stdin.read()
+        raw = sys.stdin.buffer.read()
     else:
         try:
-            text = Path(source).read_text(encoding="utf-8")
+            raw = Path(source).read_bytes()
         except FileNotFoundError as e:
             raise ConfigError(f"--from FILE not found: {source}") from e
-    try:
-        data = yaml.safe_load(text) or {}
-    except yaml.YAMLError as e:
-        raise ConfigError(f"malformed YAML from --from source: {e}") from e
-    if not isinstance(data, dict):
-        raise ConfigError("--from source is not a YAML mapping")
-    config = _validate_data(data)
+    config = _validate_data(_config_mapping(raw, "stdin" if source is None else source))
     if write:
         _atomic_write_yaml(target, render_config(config))
     return config
+
+
+def _config_mapping(raw: bytes, source: str) -> dict:
+    """The YAML mapping in ``raw``, read from ``source``.
+
+    Refuses bytes that aren't UTF-8 and input that holds no config, which would otherwise replace the whole config
+    with defaults. A UTF-8 BOM is fine: PyYAML skips it, and PowerShell's ``Out-File -Encoding utf8`` writes one.
+    """
+    not_utf8 = ConfigError(f"{source} isn't UTF-8; save it as UTF-8 (in PowerShell, Out-File -Encoding utf8)")
+    if b"\0" in raw:  # UTF-16, as Windows PowerShell 5.1's `>` writes; ASCII in UTF-16 is valid UTF-8, with NULs
+        raise not_utf8
+    try:
+        text = raw.decode("utf-8")
+        data = yaml.safe_load(text) if text.strip() else None  # YAML reads a tab alone as an error, not as nothing
+    except UnicodeDecodeError as e:
+        raise not_utf8 from e
+    except yaml.YAMLError as e:
+        raise ConfigError(f"malformed YAML from --from source: {e}") from e
+    if data is None:
+        raise ConfigError(f"no config read from {source}; nothing changed")
+    if not isinstance(data, dict):
+        raise ConfigError("--from source is not a YAML mapping")
+    return data
 
 
 # ---------------------------------------------------------------------------

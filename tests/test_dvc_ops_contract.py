@@ -7,15 +7,15 @@ case below is parametrized `["fake", "real"]`; the real arm is a genuine
 
 **THE BOUNDARY — read this before adding an assertion anywhere in the suite.**
 
-**148 assert-lines** across **eight** modules read `_FakeDvcOps`'s
+**143 assert-lines** across **seven** modules read `_FakeDvcOps`'s
 call-recording attributes — 108 in `test_data_ops.py` alone, then
-`test_data_clone.py` 19, `test_cli.py` 9, `test_publish.py` 5,
+`test_data_clone.py` 19, `test_cli.py` 9,
 `test_enclave_pull.py` 4, `test_dvc_ops_contract.py` 1,
 `test_harness_contract.py` 1, `test_import_rescue.py` 1.
 
 *Re-measured at unit A, which added `cwd` to every recorded call and six
 assertions that read it: 143 across seven modules before, 148 across eight
-after.*
+after. Retiring `mintd publish` took `test_publish.py`'s 5.*
 
 The number is only meaningful with the query that produced it, so here it is
 rather than a bare figure — re-run it instead of trusting this paragraph:
@@ -206,6 +206,22 @@ def test_pull_materializes_the_target(ops, workspace: Path, tmp_path: Path) -> N
     ops.pull(targets=["data/x.csv.dvc"], cwd=workspace)
 
     assert payload.is_file()
+
+
+def test_checkout_lands_no_file_for_a_folder_whose_list_was_never_fetched(ops, workspace: Path) -> None:
+    """In a clone that never fetched a folder's list, checkout can't land the
+    folder: real dvc 3.67.1 exits 255 and writes no file. A fake that stood a
+    file in would let the landed check pass a folder dvc never wrote.
+    Mutation: let the fake land its stand-in file there -> the fake arm, red."""
+    (workspace / "data.dvc").write_text(
+        f"outs:\n- md5: {'a' * 32}.dir\n  size: 4\n  nfiles: 2\n  hash: md5\n  path: data\n", encoding="utf-8")
+
+    try:
+        ops.checkout(targets=["data.dvc"], cwd=workspace)
+    except DvcOpError:  # dvc's exit 255
+        pass
+
+    assert [p for p in (workspace / "data").rglob("*") if p.is_file()] == []
 
 
 def test_module_docstring_states_the_calls_boundary() -> None:

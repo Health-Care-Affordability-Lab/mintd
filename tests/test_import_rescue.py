@@ -571,12 +571,12 @@ def test_mixed_pull_non_import_batched_and_import_rescued(producer_bucket, tmp_p
 
 def test_healthy_import_never_invokes_rescue(tmp_path):
     consumer = tmp_path / "consumer"
-    entries = [DvcFileEntry(md5="m1", relpath="big.dta", size=3)]
-    dir_md5 = _dir_md5(entries, tmp_path / "scratch")
+    entries = [DvcFileEntry(md5="1" * 32, relpath="big.dta", size=3)]
+    dir_md5 = ensure_dir_manifest(consumer / ".dvc" / "cache", entries)  # where dvc pull leaves it
     _consumer(consumer, "s3://irrelevant", "a" * 40, dir_md5, 3)
     # Simulate a dvc pull that already materialized the import: the workspace
-    # dir exists and is non-empty, so outs_materialized is True and the rescue
-    # is never consulted.
+    # holds the file its cached list names, so outs_materialized is True and
+    # the rescue is never consulted.
     ws = consumer / "data" / "imports" / "producer" / "final"
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "big.dta").write_text("materialized")

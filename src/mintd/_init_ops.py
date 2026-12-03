@@ -44,26 +44,32 @@ class InitOps(Protocol):
 
 
 class SubprocessInitOps:
-    def __init__(self, *, timeout: float = 30.0) -> None:
+    def __init__(self, *, timeout: float | None = 30.0) -> None:
         self._timeout = timeout
+
+    def _run_step(
+        self, cmd: list[str], target_dir: Path, *, env: dict[str, str], step: str,
+    ) -> subprocess.CompletedProcess[str]:
+        """``cmd`` in ``target_dir``, stopped at the timeout: running out of time is an InitOpError, not a traceback."""
+        try:
+            return subprocess.run(cmd, cwd=target_dir, env=env, capture_output=True, text=True,
+                                  timeout=self._timeout, check=False)
+        except subprocess.TimeoutExpired:
+            raise InitOpError(
+                f"{step} timed out after {self._timeout:g}s (timeouts.fast)",
+                hint="raise it (mintd config setup --set timeouts.fast=120), "
+                "then run the same mintd init again to finish",
+            ) from None
 
     def git_init(self, target_dir: Path) -> None:
         try:
-            result = subprocess.run(
-                # `-b main`, not a bare `git init`: `_render.py:235` writes
-                # `"default_branch": "main"` into the metadata.json produced by
-                # this same call, and without `-b` the branch is whatever the
-                # machine's `init.defaultBranch` says -- `master` on a fresh
-                # one. Needs git >= 2.28; an older git exits non-zero into the
-                # InitOpError mapping below, so no silent wrong-branch repo.
-                ["git", "init", "-b", "main"],
-                cwd=target_dir,
-                capture_output=True,
-                text=True,
-                timeout=self._timeout,
-                env=git_env(),
-                check=False,
-            )
+            # `-b main`, not a bare `git init`: `_render.py:235` writes
+            # `"default_branch": "main"` into the metadata.json produced by
+            # this same call, and without `-b` the branch is whatever the
+            # machine's `init.defaultBranch` says -- `master` on a fresh
+            # one. Needs git >= 2.28; an older git exits non-zero into the
+            # InitOpError mapping below, so no silent wrong-branch repo.
+            result = self._run_step(["git", "init", "-b", "main"], target_dir, env=git_env(), step="git init")
         except FileNotFoundError:
             raise GitNotInstalled("`git` binary not found on PATH.") from None
         if result.returncode != 0:
@@ -76,15 +82,7 @@ class SubprocessInitOps:
         so a teammate cloning the repo gets the config (with the remote)
         rather than a half-staged ``AM`` entry."""
         try:
-            result = subprocess.run(
-                ["git", "add", "--", *paths],
-                cwd=target_dir,
-                capture_output=True,
-                text=True,
-                timeout=self._timeout,
-                env=git_env(),
-                check=False,
-            )
+            result = self._run_step(["git", "add", "--", *paths], target_dir, env=git_env(), step="git add")
         except FileNotFoundError:
             raise GitNotInstalled("`git` binary not found on PATH.") from None
         if result.returncode != 0:
@@ -144,15 +142,7 @@ class SubprocessInitOps:
 
     def dvc_init(self, target_dir: Path) -> None:
         try:
-            result = subprocess.run(
-                [*dvc_cmd(), "init"],
-                cwd=target_dir,
-                env=dvc_env(),
-                capture_output=True,
-                text=True,
-                timeout=self._timeout,
-                check=False,
-            )
+            result = self._run_step([*dvc_cmd(), "init"], target_dir, env=dvc_env(), step="dvc init")
         except FileNotFoundError:
             raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.") from None
         if result.returncode != 0:
@@ -166,15 +156,8 @@ class SubprocessInitOps:
         # bytes from .dvc/cache into the working tree on every pull
         # (slow + 2x disk usage). Written to .dvc/config (per-project,
         # no --local/--global) so consumers cloning the repo inherit it.
-        result = subprocess.run(
-            [*dvc_cmd(), "config", "cache.type", "reflink,hardlink,symlink,copy"],
-            cwd=target_dir,
-            env=dvc_env(),
-            capture_output=True,
-            text=True,
-            timeout=self._timeout,
-            check=False,
-        )
+        result = self._run_step([*dvc_cmd(), "config", "cache.type", "reflink,hardlink,symlink,copy"], target_dir,
+                                env=dvc_env(), step="dvc config cache.type")
         if result.returncode != 0:
             raise InitOpError(
                 f"dvc config cache.type failed: {result.stderr.strip()}"
@@ -241,15 +224,7 @@ class SubprocessInitOps:
             cmd.extend([name, url])
         if cmd:
             try:
-                result = subprocess.run(
-                    cmd,
-                    cwd=target_dir,
-                    env=dvc_env(),
-                    capture_output=True,
-                    text=True,
-                    timeout=self._timeout,
-                    check=False,
-                )
+                result = self._run_step(cmd, target_dir, env=dvc_env(), step="dvc remote add")
             except FileNotFoundError:
                 raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.") from None
             if result.returncode != 0:
@@ -257,42 +232,21 @@ class SubprocessInitOps:
                     raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.") from None
                 raise InitOpError(f"dvc remote add failed: {result.stderr.strip()}")
         if endpoint:
-            result = subprocess.run(
-                [*dvc_cmd(), "remote", "modify", name, "endpointurl", endpoint],
-                cwd=target_dir,
-                env=dvc_env(),
-                capture_output=True,
-                text=True,
-                timeout=self._timeout,
-                check=False,
-            )
+            result = self._run_step([*dvc_cmd(), "remote", "modify", name, "endpointurl", endpoint], target_dir,
+                                    env=dvc_env(), step="dvc remote modify endpoint")
             if result.returncode != 0:
                 if "No module named 'dvc'" in result.stderr or "No module named dvc" in result.stderr:
                     raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.") from None
                 raise InitOpError(f"dvc remote modify endpoint failed: {result.stderr.strip()}")
         if profile:
-            result = subprocess.run(
-                [*dvc_cmd(), "remote", "modify", name, "profile", profile],
-                cwd=target_dir,
-                env=dvc_env(),
-                capture_output=True,
-                text=True,
-                timeout=self._timeout,
-                check=False,
-            )
+            result = self._run_step([*dvc_cmd(), "remote", "modify", name, "profile", profile], target_dir,
+                                    env=dvc_env(), step="dvc remote modify profile")
             if result.returncode != 0:
                 if "No module named 'dvc'" in result.stderr or "No module named dvc" in result.stderr:
                     raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.") from None
                 raise InitOpError(f"dvc remote modify profile failed: {result.stderr.strip()}")
-        result = subprocess.run(
-            [*dvc_cmd(), "remote", "modify", name, "version_aware", "true"],
-            cwd=target_dir,
-            env=dvc_env(),
-            capture_output=True,
-            text=True,
-            timeout=self._timeout,
-            check=False,
-        )
+        result = self._run_step([*dvc_cmd(), "remote", "modify", name, "version_aware", "true"], target_dir,
+                                env=dvc_env(), step="dvc remote modify version_aware")
         if result.returncode != 0:
             if "No module named 'dvc'" in result.stderr or "No module named dvc" in result.stderr:
                 raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.") from None

@@ -17,6 +17,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
+from tests._harness.access import GH_HELPER
 from tests._harness.git import _git
 
 # No test asks github.com for the newest release: `mintd --version`, bare
@@ -190,7 +191,7 @@ def _hermetic_gitconfig(tmp_path_factory: pytest.TempPathFactory) -> Path:
     # The helper as gh writes it on Windows: a quoted path with spaces and
     # backslashes, so every job reads that form, not only the bare `gh`.
     # Through `git config`, which escapes the backslashes in the file.
-    helper = "!'C:\\Program Files\\GitHub CLI\\gh.exe' auth git-credential"
+    helper = GH_HELPER
     for key, value in (
         ("credential.https://github.com.helper", helper),
         ("credential.https://gist.github.com.helper", helper),

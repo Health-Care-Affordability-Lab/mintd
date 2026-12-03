@@ -605,14 +605,16 @@ def test_every_function_that_spawns_dvc_passes_an_explicit_env() -> None:
     a few lines later — both halves live in one function body.
 
     Mutations that must redden this: delete `env=dvc_env()` from any
-    `subprocess.run` in `_init_ops.py` or `_fast_sync_ops.py`; delete
+    `subprocess.run` or `self._run_step` in `_init_ops.py` or `_fast_sync_ops.py`; delete
     `env=self._env()` from any `run_streaming` in `_dvc_ops.py`; or weaken any
     of them to `env=None`, which is an `env` keyword and still inherits.
     """
     import ast
 
     src = Path(__file__).resolve().parents[1] / "src" / "mintd"
-    spawners = {"run", "Popen", "run_streaming"}
+    # `_run_step` is init's runner (`_init_ops.SubprocessInitOps`): it spawns with the env its caller passes, so each
+    # call to it is checked here as a spawn.
+    spawners = {"run", "Popen", "run_streaming", "_run_step"}
     offenders: list[str] = []
     checked = 0
 

@@ -12,9 +12,9 @@ import pytest
 import yaml
 
 from mintd import _atomic
+from mintd._atomic import _atomic_write_text
 from mintd.config_ops import _atomic_write_yaml
 from mintd.enclave import EnclaveManifest
-from mintd.publish import _atomic_write_json
 
 
 def test_try_fsync_parent_dir_succeeds_on_normal_path(tmp_path: Path) -> None:
@@ -146,8 +146,8 @@ def test_try_fsync_file_closes_fd_on_fsync_failure(
 # ---------------------------------------------------------------------------
 # Temp-name safety for the three metadata writers
 #
-# ``_atomic_write_json``, ``_atomic_write_yaml`` and ``EnclaveManifest.save``
-# were three byte-identical copies of one body. Each derived its temp from
+# A JSON writer, ``_atomic_write_yaml`` and ``EnclaveManifest.save`` were
+# three byte-identical copies of one body. Each derived its temp from
 # ``path.with_suffix(path.suffix + ".tmp")``, so every write went through the
 # guessable sibling ``<name>.tmp`` and landed there with a bare
 # ``write_text``. That destroyed a user's own scratch file of that name and
@@ -166,7 +166,7 @@ def _write_manifest(path: Path, _content: str) -> None:
 
 
 _WRITERS: dict[str, tuple[Any, str, str]] = {
-    "json": (_atomic_write_json, "metadata.json", '{"a": 1}'),
+    "json": (_atomic_write_text, "metadata.json", '{"a": 1}'),
     "yaml": (_atomic_write_yaml, "config.yaml", "a: 1\n"),
     "manifest": (_write_manifest, "enclave_manifest.yaml", _MANIFEST_YAML),
 }
@@ -272,7 +272,7 @@ def test_the_default_temp_tail_is_one_a_scaffolded_repo_already_ignores() -> Non
 
     The failure arm above sweeps the temp on any exception, but a hard kill --
     Ctrl-C at the wrong instant, SIGKILL, power loss -- leaves it on disk with
-    nothing to sweep it. `publish` commits through `commit_all`, which is
+    nothing to sweep it. `register` commits through `commit_all`, which is
     `git add -A`, so whether that orphan reaches the registry is decided
     entirely by whether its name matches an ignore rule.
 

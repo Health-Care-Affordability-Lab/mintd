@@ -30,7 +30,7 @@ from ._templates import (
     validate_project_name,
 )
 from .model import DvcStorage, Metadata, Storage
-from .publish import atomic_write_json
+from ._atomic import _atomic_write_text
 
 _DVC_INIT_TYPES: frozenset[str] = frozenset({"data", "code", "project"})
 
@@ -68,6 +68,25 @@ def _resuming(sentinel: Path, metadata_path: Path, full_name: str) -> bool:
         return bool(raw["project"]["full_name"] == full_name)
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def _undo_dvc_init(project_path: Path, ops: InitOps) -> None:
+    """Remove and unstage the .dvc/ this init made; the unstage is best-effort and never raises over the first error."""
+    shutil.rmtree(project_path / ".dvc", ignore_errors=True)
+    ops.git_unstage(project_path, [".dvc"])
+
+
+def _dvc_init(project_path: Path, ops: InitOps) -> None:
+    """``dvc init``. One that fails or runs out of time can leave a .dvc/, and a resume skips dvc init when one
+    exists, so it is removed as the storage step's rollback removes it. Only when nothing was at .dvc before: a
+    user's own .dvc file or link is neither removed nor unstaged."""
+    made_here = not os.path.lexists(project_path / ".dvc")
+    try:
+        ops.dvc_init(project_path)
+    except Exception:
+        if made_here:
+            _undo_dvc_init(project_path, ops)
+        raise
 
 
 def _https_remote(raw: str) -> str:
@@ -150,6 +169,7 @@ def init_project(
     force: bool = False,
     ops: InitOps | None = None,
     reporter: Reporter | None = None,
+    timeout: float | None = 30.0,  # each git and dvc call's limit, when ops isn't given
 ) -> tuple[Path, list[Path]]:
     """Initialize a fresh mintd project with storage configuration."""
     # Preflight: validate, then refuse, then write. Nothing touches the disk until
@@ -214,7 +234,7 @@ def init_project(
             ),
         )
 
-    ops = ops or SubprocessInitOps()
+    ops = ops or SubprocessInitOps(timeout=timeout)
 
     # Storage's names, and its one refusal, are known before any write, so they
     # are settled here with the other refusals.
@@ -272,7 +292,7 @@ def init_project(
     # The rollback below deletes the .dvc/ it made, so a resume after it inits again.
     dvc_initialized_here = False
     if project_type in _DVC_INIT_TYPES and not (project_path / ".dvc").is_dir():
-        ops.dvc_init(project_path)
+        _dvc_init(project_path, ops)
         dvc_initialized_here = True
 
     if storage_bucket:
@@ -321,7 +341,7 @@ def init_project(
                 versioning=True,
                 dvc=DvcStorage(remote_name=remote_name),
             )
-            atomic_write_json(
+            _atomic_write_text(
                 metadata_path,
                 metadata.model_dump_json(by_alias=True, exclude_none=False, indent=2)
                 + "\n",
@@ -332,8 +352,7 @@ def init_project(
             # and the sentinel stay, so the same command resumes. A .dvc/ that was
             # already there may hold credentials and unpushed cache: not ours.
             if dvc_initialized_here:
-                shutil.rmtree(project_path / ".dvc", ignore_errors=True)
-                ops.git_unstage(project_path, [".dvc"])
+                _undo_dvc_init(project_path, ops)
             elif reporter is not None:
                 # Nothing to undo safely, but `dvc remote add -d` has already
                 # repointed core.remote in a config we do not own. Say so.
@@ -357,7 +376,7 @@ def init_project(
                     "could not restage .dvc/config; run: git add .dvc/config"
                 )
 
-    # `mintd check` errors on an empty repository.github_url, and publish refuses
+    # `mintd check` errors on an empty repository.github_url, and register and release refuse
     # an error, so warn now. Read from the file, as `check` reads it, so the two
     # agree; best-effort, since an unreadable file is `check`'s to report.
     if reporter is not None:
@@ -382,7 +401,7 @@ def init_project(
             )
             reporter.warn(
                 f"{metadata_path}: repository.github_url is empty, so "
-                "`mintd check` reports an error here and publish refuses. "
+                "`mintd check` reports an error here, and register and release refuse. "
                 "Run `mintd config setup` to set registry_org (future "
                 "scaffolds derive it from that), and fill this one in."
                 + suggestion

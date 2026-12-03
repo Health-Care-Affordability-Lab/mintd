@@ -23,7 +23,7 @@ from mintd._producer_git_ops import GitArchiveFetcher
 from mintd._templates.scaffolds import dispatch
 from mintd.init import init_project
 from mintd.model import Metadata
-from mintd.publish import _resolve_version
+from mintd.release import _resolve_version
 from mintd.schema_ops import parse_published_schema
 
 from tests._fakes.init_ops import _FakeInitOps
@@ -1136,9 +1136,9 @@ def test_scaffold_stamps_a_publishable_mint_version(
 ) -> None:
     """`mint.version` must be plain semver whatever the install reports.
 
-    setuptools-scm suffixes any untagged or dirty build, and `publish` validates
+    setuptools-scm suffixes any untagged or dirty build, and `release` validates
     this field *before* it looks at the requested version — so a suffixed string
-    made every scaffolded repo unpublishable, with or without a flag.
+    would make every scaffolded repo unreleasable, whatever version is asked for.
     """
     monkeypatch.setattr(
         "mintd._templates._render.importlib.metadata.version", lambda _dist: installed
