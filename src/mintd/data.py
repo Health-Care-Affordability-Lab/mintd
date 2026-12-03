@@ -881,7 +881,8 @@ def _say_what_import_left(reporter: "Reporter | None", entry: dict[str, Any], *,
                           rev: str | None, asked: str | list[str] | None, all_outputs: bool, got: list[str]) -> None:
     """After a plain import (no --path, no --all): the catalog's other declared outputs, then commands that get
     them and everything the producer tracks, each of which runs as printed in this project (`again`, with the
-    user's `--rev` and `--dest-root`). `--all` here needs `--force`: it stops on the primary just imported.
+    user's `--rev` and `--dest-root`). `--all` here needs `--force`: it stops on the primary just imported, and
+    `--force` replaces the user's copy of it, an edit included.
     The catalog only: listing the rest would take a checkout of the producer, which a plain import doesn't make."""
     if reporter is None or asked is not None or all_outputs:
         return
@@ -892,7 +893,7 @@ def _say_what_import_left(reporter: "Reporter | None", entry: dict[str, Any], *,
                       f"({abbreviate(others, 3)})")
         reporter.info(f"to get {'them' if len(others) > 1 else 'it'}: "
                       + shlex.join([*again, *(a for o in others for a in ("--path", o))]))
-    reporter.info(f"everything the producer tracks, importing {abbreviate(have)} again: "
+    reporter.info(f"everything the producer tracks, replacing your copy of {abbreviate(have)}: "
                   + shlex.join([*again, "--all", "--force"]))
     if rev is None:  # clone's --rev is a branch or tag, where import's is any commit
         reporter.info(f"or with its code, in a new folder: {shlex.join(['mintd', 'clone', name, '--all'])}")

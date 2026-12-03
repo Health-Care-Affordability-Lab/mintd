@@ -313,10 +313,29 @@ def test_a_plain_import_says_what_it_left_and_the_commands_that_get_it(
     again = ["mintd", "import", "demo_map", "--dest-root", str(tmp_path)]
     said = ["not downloaded: 2 other declared outputs (data/extra.csv, data/other)",
             "to get them: " + shlex.join([*again, *(a for o in others for a in ("--path", o))])] if others else []
-    said += ["everything the producer tracks, importing data/final again: " + shlex.join([*again, "--all", "--force"]),
+    said += ["everything the producer tracks, replacing your copy of data/final: " + shlex.join([*again, "--all", "--force"]),
              "or with its code, in a new folder: mintd clone demo_map --all"]
     assert reporter.infos[-len(said):] == said
     assert sum("not downloaded" in m for m in reporter.infos) == bool(others)
+
+
+def test_the_commands_a_plain_import_prints_quote_a_name_and_a_path_with_a_space(tmp_path: Path) -> None:
+    """A product name and a declared path with a space in them are quoted, so each pastes as one word.
+    Mutation: join a command's words with spaces, not `shlex.join` -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, name="demo map",
+              mutate=lambda d: (_with_outputs("data/final/", "Data Odd/sp ace.csv")(d), _with_primary("data/final/")(d)))
+    reporter = _RecordingReporter()
+
+    import_product(client, _FakeDvcOps(), "demo map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter)
+
+    root = shlex.quote(str(tmp_path))
+    assert reporter.infos[-3:] == [
+        f"to get it: mintd import 'demo map' --dest-root {root} --path 'Data Odd/sp ace.csv'",
+        f"everything the producer tracks, replacing your copy of data/final: mintd import 'demo map' --dest-root {root} "
+        "--all --force",
+        "or with its code, in a new folder: mintd clone 'demo map' --all",
+    ]
 
 
 @pytest.mark.parametrize("flags", [{"path": "data/extra.csv"}, {"all_outputs": True}], ids=["path", "all"])
@@ -353,7 +372,7 @@ def test_a_plain_import_at_a_rev_says_what_it_left(tmp_path: Path) -> None:
     assert reporter.infos[-3:] == [
         "not downloaded: 1 other declared output (data/extra.csv)",
         "to get it: " + shlex.join([*again, "--path", "data/extra.csv"]),
-        "everything the producer tracks, importing outputs/at_rev.parquet again: "
+        "everything the producer tracks, replacing your copy of outputs/at_rev.parquet: "
         + shlex.join([*again, "--all", "--force"]),
     ]
 
