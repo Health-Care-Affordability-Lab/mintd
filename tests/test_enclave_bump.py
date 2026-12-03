@@ -451,9 +451,14 @@ def test_bump_is_not_decided_by_finding_order(tmp_path, kinds):
     assert [ap.pin for ap in EnclaveManifest.load(p).approved_products] == [HEAD_SHA, HEAD_SHA]
 
 
-def test_bump_blocked_row_blocks_the_whole_repo(tmp_path):
+@pytest.mark.parametrize("sibling", ["drift", "schema_too_old"])
+def test_bump_blocked_row_blocks_the_whole_repo(tmp_path, sibling):
     """Precedence: any blocked row blocks the repo. D1 means one pin, so a
-    partial bump is not a thing — drift on a sibling must not override it."""
+    partial bump is not a thing — a sibling row that would move the pin, by
+    drift or by a schema too old with a HEAD that reads, must not override it.
+    Rows that disagree need a hand-edited manifest, since a repo's rows share
+    one pin. Mutation: let a too-old row be handled before the blocked one is
+    looked for -> schema_too_old, red."""
     p = _two_row_manifest(tmp_path, [
         ApprovedProduct(repo="demo-map", registry_entry="cat", pin=PIN_SHA,
                         source_path="data/final/a"),
@@ -461,16 +466,17 @@ def test_bump_blocked_row_blocks_the_whole_repo(tmp_path):
                         source_path="data/final/b"),
     ])
     findings = [
-        CheckFinding(severity="warning", section="consumer", message="drift", source=p,
-                     field_path=FIELD_PATH, kind="drift"),
+        CheckFinding(severity="warning", section="consumer", message=sibling, source=p,
+                     field_path=FIELD_PATH, kind=sibling),
         CheckFinding(severity="error", section="consumer", message="pin missing", source=p,
                      field_path=FIELD_PATH, kind="pin_missing"),
     ]
 
-    with pytest.raises(BumpBlocked):
+    with pytest.raises(BumpBlocked) as ei:
         enclave_bump(_client(), manifest_path=p, name="demo-map",
                      producer_view_factory=_head_factory(), check_findings=findings)
 
+    assert ei.value.finding.kind == "pin_missing"
     assert [ap.pin for ap in EnclaveManifest.load(p).approved_products] == [PIN_SHA, PIN_SHA]
 
 
