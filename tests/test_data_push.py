@@ -1530,9 +1530,51 @@ def test_check_a_stale_id_with_no_object_and_no_cache_stops_before_anything(
     assert cli.main(["data", "push"]) == 1
     err = _err(capsys)
     assert "nothing was written or pushed" in err and "data/x.csv" in err and "data/y.csv" not in err
-    assert "mintd data pull" in err
+    # No cache holds the bytes and S3 doesn't at the key, so a pull can't fetch them; adding the file again can.
+    assert "mintd data add data/x.csv" in err and "mintd data pull" not in err
     assert dvc.push_calls == []
     assert {p: (proj / "data" / p).read_bytes() for p in before} == before
+
+
+def test_check_a_stage_out_in_no_cache_and_not_on_s3_names_the_stage_to_run_again(
+    moto_push, tmp_path, monkeypatch, capsys,
+) -> None:
+    """Stage a's bytes are in no cache and not at their S3 key: a pull would fail the same way, so the hint
+    names the stage to run again. Mutation: suggest `mintd data pull` for it again -> red."""
+    dvc, s3, bucket = moto_push
+    proj = _moto_pipeline(tmp_path, s3, bucket)
+    cache_path_for(proj / ".dvc" / "cache", _bytes_md5(b"a\n")).unlink()
+    monkeypatch.chdir(proj)
+    assert cli.main(["data", "push"]) == 1
+    err = _err(capsys)
+    assert "nothing was written or pushed" in err and "data/a.csv" in err
+    assert "dvc repro dvc.yaml:a" in err and "mintd data pull" not in err
+    assert dvc.push_calls == []
+
+
+def test_the_stuck_hint_names_what_puts_each_out_back() -> None:
+    """One line per out, not per file: a stage out's stage (in its own pipeline), a `.dvc` out's path, a folder
+    whose tree isn't cached the same as any other (no pull: a version-aware remote never stores the tree). Each
+    line pastes as printed: a space in a path or a pipeline's folder is quoted. Mutations: name the file inside
+    the folder -> red; leave the path, or the repro target, unquoted -> red."""
+    import shlex
+
+    from mintd._pin_proof import Entry, Out
+    from mintd._push_verify import _stuck_hint
+
+    outs: list[Entry | Out] = [
+        Entry("sub/dvc.lock", "fan@a", "sub/out", "f1.csv", "0" * 32, 1, "k1"),
+        Entry("sub/dvc.lock", "fan@a", "sub/out", "f2.csv", "1" * 32, 1, "k2"),
+        Entry("data/x.csv.dvc", None, "data/x.csv", None, "2" * 32, 1, "k3"),
+        Entry("data/d.dvc", None, "data/d", "inner.csv", "3" * 32, 1, "k4"),
+        Out("data/raw.dvc", None, 0, "data/raw")]
+    assert _stuck_hint(outs) == (
+        "run the stage again, or add the file again with its bytes in place, then push:\n"
+        "dvc repro sub/dvc.yaml:fan@a\nmintd data add data/d\nmintd data add data/raw\nmintd data add data/x.csv")
+    spaced = _stuck_hint([Entry("data/my file.csv.dvc", None, "data/my file.csv", None, "4" * 32, 1, "k5"),
+                          Entry("my pipe/dvc.lock", "deep", "my pipe/out.csv", None, "5" * 32, 1, "k6")])
+    assert [shlex.split(line) for line in spaced.splitlines()[1:]] == [
+        ["dvc", "repro", "my pipe/dvc.yaml:deep"], ["mintd", "data", "add", "data/my file.csv"]]
 
 
 def test_check_dvc_commit_f_is_reattached_with_no_upload(moto_push, tmp_path, monkeypatch, capsys) -> None:

@@ -25,16 +25,17 @@ from ._archive_ops import ArchiveOps, TarGzArchiveOps
 from ._atomic import _atomic_write_text
 from .catalog import CatalogClient
 from .data import (
-    BumpBlocked,
     ImportNotFound,
     PrimaryRemovedAtHead,
     _find_consumer_findings_for_target,
+    head_to_bump_to,
 )
 from .check import CheckFinding, _resolve_approved_product_url, consumer_walk_failure
 from .producer import MissingPrimaryDataProduct, ProducerView
-from ._dvc_ops import DvcImportPathNotFound, DvcImportRepoUnreachable, DvcImportRevRefused, DvcNotInRepoError, DvcOpError, DvcOps
+from ._dvc_ops import DvcImportCloneFailedHere, DvcImportPathNotFound, DvcImportRepoUnreachable, DvcImportRevRefused, DvcNotInRepoError, DvcOpError, DvcOps
 from ._paths import inside, reads_as_a_drive
 from .errors import MintdError
+from ._dvc_ops import DvcNotInstalled
 
 if TYPE_CHECKING:
     from ._console import Reporter
@@ -80,7 +81,9 @@ class EnclavePullError(DvcOpError):
         super().__init__(f"failed to pull {repo!r}: {cause}")
         self.repo = repo
         self.cause = cause
-        if isinstance(cause, DvcNotInRepoError):
+        if isinstance(cause, DvcNotInstalled):  # as from any verb: install dvc, exit 2; a retry fails the same way
+            self.hint, self.exit_code = cause.hint, cause.exit_code
+        elif isinstance(cause, DvcNotInRepoError):
             self.hint = (
                 "enclave is not DVC-initialized; re-run `mintd enclave pull` "
                 "(it initializes DVC automatically) or run `dvc init` once"
@@ -90,9 +93,9 @@ class EnclavePullError(DvcOpError):
         elif isinstance(cause, DvcImportRevRefused):
             self.hint = (f"set the pin for this row: mintd enclave add {repo} --pin=<commit>\n"
                          "or edit approved_products[].pin in the manifest")
-        elif isinstance(cause, DvcImportRepoUnreachable):
-            # Its own hint says what to fix first (GitHub access through gh, or the
-            # network); a bare retry would only be refused again.
+        elif isinstance(cause, (DvcImportRepoUnreachable, DvcImportCloneFailedHere)):
+            # Its own hint says what to fix first (GitHub access through gh, the
+            # network, or this computer's disk); a bare retry would fail again.
             self.hint = cause.hint
         else:
             self.hint = f"retry: mintd enclave pull {repo}"
@@ -435,18 +438,15 @@ def enclave_bump(
             or f"no consumer finding for {name!r} (manifest={manifest_path})"
         )
     # `check` gives one finding per row under one repo-keyed field_path, and rows
-    # can disagree. Any blocked row blocks the repo (one pin per repo, so no
-    # partial bump), else drift wins, else it is up to date; never by row order.
-    # A `kind` of None counts as blocked.
-    blocked = next(
-        (f for f in repo_findings if f.kind not in ("drift", "up_to_date")), None
+    # can disagree: the shared bump step reads them all, never by row order.
+    new_pin = head_to_bump_to(
+        name, repo_findings, read_head=lambda: _validated_head_sha(client, rows, name, producer_view_factory),
+        source=manifest_path, pin=rows[0].pin, retry=["mintd", "enclave", "bump", name],
+        field_path=f"approved_products[{name}]",
     )
-    if blocked is not None:
-        raise BumpBlocked(name, blocked)
-    if not any(f.kind == "drift" for f in repo_findings):
+    if new_pin is None:
         return None
-    head_sha = _validated_head_sha(client, rows, name, producer_view_factory)
-    new_manifest = manifest.apply_pin_bump(repo=name, new_pin=head_sha)
+    new_manifest = manifest.apply_pin_bump(repo=name, new_pin=new_pin)
     new_manifest.save(manifest_path)
     return manifest_path
 

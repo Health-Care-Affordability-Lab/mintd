@@ -1,0 +1,1 @@
+-2: every enclave verb but add stops outside an enclave project through one check, in place of three per-verb wrappers

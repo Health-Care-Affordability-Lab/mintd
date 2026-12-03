@@ -26,6 +26,9 @@ INTERMEDIATE_DIR = Path("../data/intermediate")
 FINAL_DIR = Path("../data/final")
 ANALYSIS_DIR = Path("../data/analysis")
 LOGS_DIR = Path("../logs")
+# A value a number would change: a leading zero before a digit, or 16 or more
+# digits before any point (past 2**53 a double rounds). Its column is text.
+TEXT_SHAPED = r"^\s*[+-]?(0[0-9]|[0-9]{16})"
 
 
 def get_data_paths() -> Dict[str, Path]:
@@ -274,7 +277,10 @@ def generate_data_schema(
     try:
         # Read data based on file extension
         if data_path.suffix.lower() == ".csv":
-            df = pd.read_csv(data_path)
+            df, text = pd.read_csv(data_path), pd.read_csv(data_path, dtype=str)
+            for col in df.columns:  # the file holds 09001: its schema says string
+                if text[col].str.match(TEXT_SHAPED, na=False).any():
+                    df[col] = text[col]
         elif data_path.suffix.lower() == ".json":
             df = pd.read_json(data_path)
         elif data_path.suffix.lower() in [".xlsx", ".xls"]:

@@ -1748,6 +1748,42 @@ def test_s3_server_records_each_object_get_and_the_bytes_it_served(s3_server) ->
     assert state.bytes_served == {"a.csv": 12}
 
 
+def test_s3_server_charges_a_get_its_client_closed_only_what_it_sent(s3_server) -> None:
+    """A client that reads the start of an object and closes is charged the bytes written to its socket, at most
+    a few socket buffers past what it read, not the whole object: dvc's download opens a whole-object GET to
+    learn the size of a file over 50 MiB, closes it, then fetches the file in ranges. Mutation: record the
+    body's full length, as the server once did -> red."""
+    from tests._harness.expect import s3_state
+    from tests._harness.s3 import BUCKET
+
+    s3, size = s3_server.client, 32 * 2**20
+    for key in ("lab/p/part.bin", "lab/p/whole.bin"):
+        s3.put_object(Bucket=BUCKET, Key=key, Body=bytes(size))
+    started = s3.get_object(Bucket=BUCKET, Key="lab/p/part.bin")["Body"]
+    assert len(started.read(2**16)) == 2**16
+    started.close()
+    assert len(s3.get_object(Bucket=BUCKET, Key="lab/p/whole.bin")["Body"].read()) == size
+
+    served = s3_state(s3_server, "lab/p").bytes_served
+    assert served["whole.bin"] == size
+    assert 2**16 <= served["part.bin"] < size // 4, served
+
+
+def test_s3_server_records_a_get_once_it_has_sent_it(s3_server) -> None:
+    """A GET is recorded after its last write, which can come after the command that asked has exited, so the
+    records are read once no GET is still sending. Mutation: read them without waiting -> red."""
+    from tests._harness.expect import s3_state
+    from tests._harness.s3 import BUCKET
+
+    s3, size = s3_server.client, 32 * 2**20
+    s3.put_object(Bucket=BUCKET, Key="lab/p/big.bin", Body=bytes(size))
+    stalled = s3.get_object(Bucket=BUCKET, Key="lab/p/big.bin")["Body"]  # read nothing: the server can't finish
+    with pytest.raises(AssertionError, match="still sending"):
+        s3_server.settled_gets(timeout=0.5)
+    stalled.close()
+    assert s3_state(s3_server, "lab/p").gets == {"big.bin": 1}
+
+
 def test_s3_server_fails_a_named_get_with_a_checksummed_500(s3_server, tmp_path: Path) -> None:
     """A path in `fail_gets` answers its GET with the 5xx real S3 sent,
     checksum header included, until it is removed or for a count; HEAD still

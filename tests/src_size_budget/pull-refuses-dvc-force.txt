@@ -1,0 +1,1 @@
++14: mintd data pull --dvc-arg passes only -v, -j and -r to dvc pull, so dvc's --force (which deletes changed files no cache holds) can't get through, in any spelling

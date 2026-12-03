@@ -115,7 +115,7 @@ def test_subprocess_pull_appends_extra_args_after_typed_flags(
     )
 
     assert captured == [
-        [*dvc_cmd(), "pull", "--remote=X", "--jobs", "4", "--verbose", "data/foo"],
+        [*dvc_cmd(), "pull", "--remote=X", "--jobs", "4", "--verbose", "--", "data/foo"],
     ]
 
 
@@ -134,8 +134,27 @@ def test_subprocess_pull_extra_args_none_keeps_legacy_argv(
     ops.pull(cwd=tmp_path, targets=["data/foo"], remote="X", jobs=4)
 
     assert captured == [
-        [*dvc_cmd(), "pull", "--remote=X", "--jobs", "4", "data/foo"],
+        [*dvc_cmd(), "pull", "--remote=X", "--jobs", "4", "--", "data/foo"],
     ]
+
+
+@pytest.mark.parametrize("verb", ["pull", "push", "status", "checkout", "remove"])
+def test_a_target_named_like_a_flag_reaches_dvc_as_a_target(monkeypatch, tmp_path: Path, verb: str) -> None:
+    """A target `-f` comes after `--`, where dvc reads it as a path; before it,
+    pull's and checkout's `-f` is --force, which deletes changed files no cache
+    holds. dvc 3.67.1 takes `--` on each of these verbs (measured).
+    Mutation: drop the `--` from any verb -> its case red."""
+    from mintd import _dvc_ops
+    from mintd._config import Timeouts
+
+    captured: list[list[str]] = []
+    monkeypatch.setattr(_dvc_ops, "run_streaming", _stub_run_streaming(captured))
+    ops = _dvc_ops.SubprocessDvcOps(timeouts=Timeouts())
+    if verb == "remove":
+        ops.remove("-f", cwd=tmp_path)
+    else:
+        getattr(ops, verb)(targets=["-f"], cwd=tmp_path)
+    assert captured[0][-2:] == ["--", "-f"]
 
 
 def test_subprocess_import_appends_extra_args_after_typed_flags(
