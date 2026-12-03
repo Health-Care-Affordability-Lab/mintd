@@ -25,10 +25,10 @@ from ._archive_ops import ArchiveOps, TarGzArchiveOps
 from ._atomic import _atomic_write_text
 from .catalog import CatalogClient
 from .data import (
-    BumpBlocked,
     ImportNotFound,
     PrimaryRemovedAtHead,
     _find_consumer_findings_for_target,
+    head_to_bump_to,
 )
 from .check import CheckFinding, _resolve_approved_product_url, consumer_walk_failure
 from .producer import MissingPrimaryDataProduct, ProducerView
@@ -435,18 +435,15 @@ def enclave_bump(
             or f"no consumer finding for {name!r} (manifest={manifest_path})"
         )
     # `check` gives one finding per row under one repo-keyed field_path, and rows
-    # can disagree. Any blocked row blocks the repo (one pin per repo, so no
-    # partial bump), else drift wins, else it is up to date; never by row order.
-    # A `kind` of None counts as blocked.
-    blocked = next(
-        (f for f in repo_findings if f.kind not in ("drift", "up_to_date")), None
+    # can disagree: the shared bump step reads them all, never by row order.
+    new_pin = head_to_bump_to(
+        name, repo_findings, read_head=lambda: _validated_head_sha(client, rows, name, producer_view_factory),
+        source=manifest_path, pin=rows[0].pin, retry=["mintd", "enclave", "bump", name],
+        field_path=f"approved_products[{name}]",
     )
-    if blocked is not None:
-        raise BumpBlocked(name, blocked)
-    if not any(f.kind == "drift" for f in repo_findings):
+    if new_pin is None:
         return None
-    head_sha = _validated_head_sha(client, rows, name, producer_view_factory)
-    new_manifest = manifest.apply_pin_bump(repo=name, new_pin=head_sha)
+    new_manifest = manifest.apply_pin_bump(repo=name, new_pin=new_pin)
     new_manifest.save(manifest_path)
     return manifest_path
 

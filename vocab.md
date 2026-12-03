@@ -207,7 +207,7 @@ Why: producer metadata has no per-output content identity (`last_published` was 
 
 ### `mintd import --bump` (`bump_import`)
 
-Re-pins one existing import to the producer's current `HEAD` SHA, selecting it by the same `(name, --path)` pair a plain import uses. It reads the import's consumer finding from `check_project(upgrades=True)`: `up_to_date` changes nothing, `drift` rewrites the same `.dvc` via `dvc import --rev <head_sha> --force` on the path the import recorded (or `HEAD`'s primary if it recorded none). `schema_too_old` re-pins the same way when `HEAD` reads (check judges the schema at the pin only); when `HEAD` is too old as well it raises `BumpBlocked` with that finding, and when `HEAD` cannot be read, with a `drift_unknown` one. Any other kind raises `BumpBlocked` with the finding attached.
+Re-pins one existing import to the producer's current `HEAD` SHA, selecting it by the same `(name, --path)` pair a plain import uses. It reads the import's consumer finding from `check_project(upgrades=True)`: `up_to_date` changes nothing, `drift` rewrites the same `.dvc` via `dvc import --rev <head_sha> --force` on the path the import recorded (or `HEAD`'s primary if it recorded none). `schema_too_old` re-pins the same way when `HEAD` reads (check judges the schema at the pin only); when `HEAD` is too old as well it raises `BumpBlocked` with that finding, and when `HEAD` cannot be read, with a `drift_unknown` one. Any other kind raises `BumpBlocked` with the finding attached. That decision is `head_to_bump_to`, the one bump step `enclave bump` takes too.
 
 **Payload backup** (`<dest>.mintd-bump-backup`): `--bump`, and `data import --force` when a `.dvc` already sits beside the destination, rename the existing payload aside before `dvc import`. It is restored if the transfer raises (including Ctrl-C) and deleted on success. If a backup is already there, the last transfer was interrupted: the command refuses with `StaleBackupExists` and names two ways back, `dvc checkout --force <pointer>` or restoring the backup.
 
@@ -349,7 +349,7 @@ Why one pin per repo: `check` keys consumer findings on the repo alone and `encl
 
 ### `enclave_bump` (`mintd enclave bump <repo> [--force]`)
 
-Re-pins every row of one repo to the producer's `HEAD` SHA (via `ProducerView.at_head`, validating the primary when a row needs it), using `EnclaveManifest.apply_pin_bump` and saving through the append-only seam. Without `--force` it reads the repo's findings from `check_project(upgrades=True)` and decides on `kind`, like `--bump`. `--force` skips that gate. Only pins change; `downloaded[]` rows at the old pin are pruned by the next `enclave pull`.
+Re-pins every row of one repo to the producer's `HEAD` SHA (via `ProducerView.at_head`, validating the primary when a row needs it), using `EnclaveManifest.apply_pin_bump` and saving through the append-only seam. Without `--force` it reads the repo's findings from `check_project(upgrades=True)` and decides on `kind` through the same bump step as `--bump` (`head_to_bump_to`), so an old-schema pin moves to a `HEAD` that reads here too, and an unreadable `HEAD`'s hint names `mintd enclave bump <repo>`. `--force` skips that gate. Only pins change; `downloaded[]` rows at the old pin are pruned by the next `enclave pull`.
 
 Why a blocked row blocks the whole repo: a repo holds one pin, so a partial bump is not possible.
 
