@@ -1,0 +1,1 @@
++1: import refuses --all with --path before anything runs, as clone does

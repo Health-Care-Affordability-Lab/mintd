@@ -42,6 +42,7 @@ install `uv` 0.13.9 if it is missing, then mintd on its own Python, with
 again to update (`uv tool upgrade mintd` doesn't apply). For one particular
 release, put `releases/download/vX.Y.Z/` in place of `releases/latest/download/`.
 `mintd --version` shows it worked, and says when a newer release is out.
+The install also adds `mx`, short for `mintd`: `mx data pull` is `mintd data pull`.
 [`RELEASING.md`](RELEASING.md) says what the install line checks.
 
 ## First-time setup
@@ -83,8 +84,12 @@ every setting, and what `config validate` can't check.
 mintd init data my-cleaned-survey
 cd data_my-cleaned-survey
 
+# A Python environment for the pipeline (uv comes with mintd's installer):
+uv venv
+uv pip install --python .venv -r requirements.txt
+
 # Fill in metadata.json (below), put the source files in data/raw/, and build data/final/:
-dvc repro
+uv run --python .venv dvc repro
 
 # Commit what dvc repro and the default Python scaffold wrote, by path (--lang r
 # or stata writes other files in place of requirements.txt). `git add -A` would
@@ -178,7 +183,7 @@ mintd import my-cleaned-survey --bump    # move the pin when you're ready
 
 ```
 mintd init     {data|code|project|enclave} NAME   Scaffold a new project
-mintd import   NAME [--path P…] [--all] [--rev R] Bring a product's primary output into this project, pinned
+mintd import   NAME [--all | --path P…] [--rev R] Bring a product's primary output into this project, pinned
 mintd clone    NAME [--all | --path P…] [--rev R] Get a product's whole project in its own folder
 mintd check    [path] [--upgrades] [--remote [--all] | --staged]
                                                   Validate metadata, output delivery + (optionally) pins;
@@ -212,8 +217,10 @@ key, and arrays are always present, possibly empty, never null.
 
 - `data list` — array of entries sorted by `project_type`, then `name`;
   each has `name`, `project_type`, `description` (str or null).
-- `data list --imported` — array of entries; each has `local_path`,
-  `producer_repo`, `contract_pin`, `output_path`.
+- `data list --imported` — array of entries; each has `name` (its folder
+  under `data/imports/` less the `data_` or `prj_` prefix, else its producer
+  repository's name less the same prefix), `landed` (where it landed),
+  `local_path`, `producer_repo`, `contract_pin`, `output_path`.
 - `clone` / `data clone` — object: `dest` (absolute), `primary` (str or null),
   `elapsed_s` (two decimals), `files`, `bytes`, `rev` (str or null),
   `remote_bucket` (str or null).

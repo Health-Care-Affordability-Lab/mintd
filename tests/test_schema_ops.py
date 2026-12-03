@@ -88,6 +88,37 @@ def test_generate_schema_file_supports_format(tmp_path: Path, writer, ext: str) 
     assert file_entry["columns"] == 2
 
 
+# One column per value; the second row repeats the first, but for `zip`, where one value of two decides.
+# 17 digits: pandas reads int64 (20 would be uint64, already outside the integer mapping); a double rounds it.
+_TEXT = {"fips": "09001", "padded": "  09001", "tabbed": "\t05", "signed": "-07", "long_id": "12345678901234567"}
+_NOT_TEXT = {"zero": "0", "half": "0.5", "ten": "10", "neg": "-3", "digits15": "123456789012345",
+             "tail": "0.30000000000000004", "exp": "12E3", "empty": ""}
+
+
+def test_a_csv_column_holding_a_value_a_number_would_change_is_typed_string(tmp_path: Path) -> None:
+    """Through the path `mintd data schema generate` takes. Text: a leading zero before a digit (after spaces, a
+    tab or a sign), or 16 or more digits before any point. Anything else keeps the type pandas guesses: `0`,
+    `0.5`, `10`, `-3`, 15 digits, a float's long tail after the point, `12E3`, an empty column.
+
+    Mutations: drop the rule -> red; drop its 16-digit branch -> red; match 16 digits anywhere -> red; drop
+    the `[0-9]` after the `0` -> red.
+    """
+    cells = {**_TEXT, **_NOT_TEXT}
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    csv = data_dir / "t.csv"
+    rows = [",".join([*cells, "zip"]), ",".join([*cells.values(), "10001"]), ",".join([*cells.values(), "07001"])]
+    csv.write_bytes(("\n".join(rows) + "\n").encode())
+    out = tmp_path / "schema.json"
+
+    generate_schema_file(data_dir, out)
+
+    typed = {f["name"]: f["type"] for f in json.loads(out.read_text())["files"][0]["schema"]["fields"]}
+    guessed = {f["name"]: f["type"] for f in infer_table_schema(csv, _dataframe=pd.read_csv(csv))["fields"]}
+    assert typed == {**guessed, **dict.fromkeys([*_TEXT, "zip"], "string")}
+    assert {guessed[k] for k in _TEXT} == {"integer"} and guessed["half"] == "number"  # what the rule overrides
+
+
 def test_generate_schema_file_lists_files_in_the_same_order_on_every_os(tmp_path: Path) -> None:
     """The output is committed, so its file order must not depend on the OS:
     files sort by their relative path's characters (`B` before `a`), not by

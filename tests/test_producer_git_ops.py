@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 from typing import Any, Callable, TypeVar
@@ -14,6 +15,7 @@ from typing import Any, Callable, TypeVar
 import pytest
 
 from tests._harness.access import REAL_RUN, answer_access_check, is_access_check
+from tests._harness.failed_here import GIT_DISK_FULL, GITHUB_NO_ARCHIVE, producer_holding
 
 from mintd._producer_git_ops import FetchError, GitArchiveFetcher
 
@@ -490,6 +492,49 @@ def test_timeout_in_fallback_clone_maps_to_unreachable(
     assert d.count("show") == 0
 
 
+def test_a_path_missing_at_the_pin_names_the_pin(tmp_path: Path) -> None:
+    """The clone reads FETCH_HEAD, but the message names the pin the user gave, as before. Mutation: keep git's
+    stderr as it is -> "does not exist in 'FETCH_HEAD'", red."""
+    from tests._harness.git import _git
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q"], cwd=repo)
+    (repo / "a.txt").write_text("old")
+    _git(["add", "a.txt"], cwd=repo)
+    _git(["commit", "-q", "-m", "old"], cwd=repo)
+    _git(["tag", "v1.0.0"], cwd=repo)
+    (repo / "b.txt").write_text("new")
+    _git(["add", "b.txt"], cwd=repo)
+    _git(["commit", "-q", "-m", "new"], cwd=repo)
+
+    with pytest.raises(FetchError) as raised:
+        GitArchiveFetcher()._fallback_clone(repo.as_uri(), "v1.0.0", "b.txt")
+
+    assert raised.value.reason == FetchError.Reason.PATH_MISSING
+    assert "does not exist in 'v1.0.0'" in raised.value.detail and "FETCH_HEAD" not in raised.value.detail
+
+
+@pytest.mark.parametrize("tag", [[], ["-a", "-m", "v1.0.0"]], ids=["lightweight", "annotated"])
+def test_the_fallback_clone_reads_a_tag_behind_head(tmp_path: Path, tag: list[str]) -> None:
+    """GitHub refuses `git archive --remote`, so an import reads through this clone. Its one commit is HEAD, and the
+    tag fetched after it gets no ref, so an older release read as unreachable ("invalid object name 'v1.0.0'").
+    Over file://, so --depth=1 holds as it does for GitHub. Mutation: show `<pin>:<path>` -> unreachable, red."""
+    from tests._harness.git import _git
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(["init", "-q"], cwd=repo)
+    (repo / "a.txt").write_text("old")
+    _git(["add", "a.txt"], cwd=repo)
+    _git(["commit", "-q", "-m", "old"], cwd=repo)
+    _git(["tag", *tag, "v1.0.0"], cwd=repo)
+    (repo / "a.txt").write_text("new")
+    _git(["commit", "-q", "-am", "new"], cwd=repo)
+
+    assert GitArchiveFetcher()._fallback_clone(repo.as_uri(), "v1.0.0", "a.txt") == b"old"
+
+
 def test_timeout_in_fallback_fetch_maps_to_unreachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -673,8 +718,9 @@ def test_fetch_path_at_falls_back_to_clone_for_subpath(
     result = GitArchiveFetcher().fetch_path_at(REPO, PIN, SCHEMA_PATH)
 
     assert result == show_bytes
+    fetch_call = next(c for c in d.calls if d._subcmd_for(c) == "fetch")
     show_call = next(c for c in d.calls if d._subcmd_for(c) == "show")
-    assert show_call[-1] == f"{PIN}:{SCHEMA_PATH}"
+    assert fetch_call[-1] == PIN and show_call[-1] == f"FETCH_HEAD:{SCHEMA_PATH}"  # the pin's commit, by the fetch
 
 
 def test_fetch_path_at_clone_show_missing_path_maps_to_path_missing(
@@ -822,3 +868,54 @@ def test_a_plain_rev_still_reads(tmp_path: Path, pin: str) -> None:
 
     assert GitArchiveFetcher().fetch_path_at(str(repo), rev, "a.txt") == b"a"
 
+
+
+@pytest.mark.parametrize(("name", "leaf", "refused", "why"), [
+    pytest.param("git~1", "x", "git~1/x", "isn't valid on", id="invalid-path"),
+    pytest.param("n" * 300, "x", "n" * 300, "is too long for", id="name-too-long",
+                 marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows' answer turns on core.longpaths")),
+    pytest.param("git~1", "caf\udce9.csv", "git~1/caf\ufffd.csv", "isn't valid on", id="not-utf-8"),
+])
+def test_a_checkout_git_refuses_here_is_this_computers_failure_not_an_unreachable_producer(
+    tmp_path: Path, name: str, leaf: str, refused: str, why: str
+) -> None:
+    """Real git: the tree at the pin holds a name git won't check out here
+    (`git~1`; on Windows, a colon in a file name too), or one too long for
+    the file system, which `git checkout` reports with no "checkout failed"
+    line. `checkout_at`, which an import that landed nothing runs to read the
+    producer's DVC state, called that an unreachable producer, whose hint
+    sends the user to the network and another gh account; a byte in the name
+    that isn't UTF-8 was a traceback. Mutations: drop the `failed_here_hint`
+    check in `_run_clone`, or the "too long" pattern -> FetchError
+    (unreachable), red; decode git's output strictly -> UnicodeDecodeError, red."""
+    from mintd.errors import CloneFailedHere
+
+    repo, sha = producer_holding(tmp_path, name, leaf)
+    with pytest.raises(CloneFailedHere) as raised:
+        GitArchiveFetcher().checkout_at(str(repo), sha, tmp_path / "tree")
+    assert f"'{refused}'" in str(raised.value)  # git's own words
+    assert raised.value.hint == (f"git won't write '{refused}' from the producer's repo:\n"
+                                 f"its name {why} this computer\nask the producer to rename it")
+
+
+def test_a_full_disk_in_the_fallback_clone_is_this_computers_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub turns `git archive` away, so the metadata read clones into a
+    temporary folder, and the disk is full: that was an unreachable producer.
+    `ProducerView.at` is how `check` and `data clone`/`import --rev` read a
+    producer, so neither says "unreachable" now. Mutation: drop the
+    `failed_here_hint` check in `_run_clone` -> ProducerError, red."""
+    import tempfile
+
+    from mintd.errors import CloneFailedHere
+    from mintd.producer import ProducerView
+
+    _install(monkeypatch, _Dispatcher({
+        "archive": {"returncode": 128, "stderr": GITHUB_NO_ARCHIVE},
+        "clone": {"returncode": 128, "stderr": GIT_DISK_FULL},
+    }))
+    with pytest.raises(CloneFailedHere) as raised:
+        ProducerView.at(REPO, PIN, fetcher=GitArchiveFetcher(), cache_dir=tmp_path / "cache")
+    assert raised.value.hint == (f"the disk holding {tempfile.gettempdir()} is full\n"
+                                 "free space there, or set TMPDIR to a folder on a disk with room")

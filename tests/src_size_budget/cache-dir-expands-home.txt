@@ -1,0 +1,1 @@
++8: a cache_dir that isn't absolute or ~ is refused; variables expand; show keeps what was typed

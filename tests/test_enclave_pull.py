@@ -364,6 +364,38 @@ def test_an_unreachable_producer_keeps_its_own_hint(tmp_path):
     assert ei.value.hint == cause.hint and cause.hint
     assert "retry: mintd enclave pull" not in ei.value.hint
 
+def test_a_missing_dvc_keeps_its_install_hint_and_exit_2(tmp_path):
+    """dvc missing in an enclave that already has `.dvc/`: the import is the first dvc call. The error names the
+    producer but keeps dvc's install hint and exit 2, as from any verb, not "retry", which fails the same way.
+    Mutation: drop the DvcNotInstalled branch -> "retry: …" at exit 1, red."""
+    from mintd._dvc_ops import DvcNotInstalled
+    from mintd.enclave import EnclavePullError
+
+    cause = DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.")
+
+    class _NoDvcOps:
+        def init(self, *, cwd=None):
+            raise AssertionError("the enclave has .dvc/ already")
+
+        def import_(self, repo_url, path, dest, cwd, rev, force, extra_args=None):
+            raise cause
+
+    (tmp_path / ".dvc").mkdir()
+    m_path = tmp_path / "enclave_manifest.yaml"
+    EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="repo-b", registry_entry="e", pin="1"),
+    ]).save(m_path)
+
+    def factory(url, pin):
+        class View:
+            def primary_or_raise(self): return "out"
+        return View()
+
+    with pytest.raises(EnclavePullError) as ei:
+        enclave_pull(_Client(), _NoDvcOps(), manifest_path=m_path, producer_view_factory=factory)
+    assert (ei.value.exit_code, ei.value.hint) == (2, cause.hint)
+    assert "mintd's bundled dvc is missing" in str(ei.value)
+
 # Slice 47 — lazy `dvc init` so a fresh enclave (no `.dvc/`) pulls without a
 # manual `dvc init`.
 
@@ -1210,3 +1242,30 @@ def test_a_source_path_rows_pin_dvc_would_read_as_a_flag_never_reaches_dvc(tmp_p
     assert raised.value.hint == ("set the pin for this row: mintd enclave add repo-b --pin=<commit>\n"
                                  "or edit approved_products[].pin in the manifest")
     assert [argv for argv in ran if "import" in argv] == []
+
+
+def test_a_row_whose_clone_failed_on_this_computer_says_what_to_fix_not_retry(tmp_path, monkeypatch):
+    """dvc's clone for a row ran out of disk. The row's hint was a bare
+    "retry", which fails the same way: it is the clone failure's own (the
+    folder, and TMPDIR). Mutation: drop `DvcImportCloneFailedHere` from
+    `EnclavePullError`'s hint branch -> "retry: ...", red."""
+    from types import SimpleNamespace
+
+    from mintd import _dvc_ops
+    from mintd._config import Timeouts
+    from mintd.enclave import EnclavePullError
+    from tests._harness.failed_here import DVC_DISK_FULL, dvc_clone_failed
+
+    line = dvc_clone_failed("https://github.com/example-lab/repo-b", DVC_DISK_FULL)
+    monkeypatch.setattr(_dvc_ops, "run_streaming", lambda argv, **_: SimpleNamespace(  # `dvc init` passes
+        returncode=int("import" in argv), stdout_lines=[], stderr_lines=[line] if "import" in argv else []))
+    m_path = tmp_path / "enclave_manifest.yaml"
+    EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="repo-b", registry_entry="e", pin="a" * 40, source_path="out"),
+    ]).save(m_path)
+
+    with pytest.raises(EnclavePullError) as raised:
+        enclave_pull(_Client(), _dvc_ops.SubprocessDvcOps(timeouts=Timeouts()), manifest_path=m_path)
+
+    assert isinstance(raised.value.cause, _dvc_ops.DvcImportCloneFailedHere)
+    assert raised.value.hint == "the disk holding /tmp is full\nfree space there, or set TMPDIR to a folder on a disk with room"

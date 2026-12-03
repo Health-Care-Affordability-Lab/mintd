@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from ._cache_ops import dvc_tracked_paths
 from ._paths import inside, physical
@@ -35,7 +35,7 @@ from ._templates import project_full_name
 from .catalog import CatalogClient, CatalogNotFound
 from .check import CheckFinding, _head_unreadable_finding, check_project, consumer_walk_failure
 from .data_ops import _dvc_stage_names, data_pull
-from .errors import MintdError, unreachable_repo_hint
+from .errors import CloneFailedHere, MintdError, failed_here_hint, unreachable_repo_hint
 from .imports import DataDependency, NotAnImportError
 from ._producer_git_ops import _classify_stderr
 from .producer import (
@@ -788,13 +788,20 @@ def _resolve_clone_dest(
     return Path.cwd() / project_full_name(project_type, base)
 
 
-def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Path) -> ProducerError:
+def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Path) -> MintdError:
     """A failed `git clone`, sorted the way every other producer read is: a
     branch, tag or SHA the reachable repo lacks is a missing pin; anything
-    else is an unreachable producer."""
+    else is an unreachable producer. First, a clone that failed on this
+    computer (a full disk, a name git won't check out here) says so, and one
+    whose checkout failed for another reason says only that: a smudge filter
+    (git-lfs's download) fails there too, and that is not this computer's."""
     if isinstance(exc, GitHubAccessMissing):  # refused before git ran: nothing was cloned
         return ProducerError.unreachable(repo_url, rev or "HEAD", str(exc))
     detail = f"clone to {dest} failed; partial clone left in place: {exc}"
+    if (here := failed_here_hint(exc.stderr, str(dest.parent), tmp=False)) is not None:
+        return CloneFailedHere(f"clone to {dest} failed on this computer; partial clone left in place: {exc}", hint=here)
+    if "Clone succeeded, but checkout failed" in exc.stderr:
+        return MintdError(detail, hint="git downloaded the repo, and its checkout failed\ngit's message above says why")
     if _classify_stderr(exc.stderr) is FetchError.Reason.PIN_MISSING:
         return ProducerError.pin_missing(repo_url, rev or "HEAD", detail)
     return ProducerError.unreachable(repo_url, rev or "HEAD", detail)
@@ -1392,39 +1399,14 @@ def bump_import(
             or f"no consumer finding for {name!r} (source={dvc_source})"
         )
 
-    if finding.kind is None:
-        # Contract: consumer-section findings post-slice-9 always carry a kind.
-        # A None here is a regression — never silently dispatch.
-        raise BumpBlocked(name, finding)
-    if finding.kind == "up_to_date":
-        return BumpResult(changed=False, old_pin=dep.contract_pin, new_pin=None, dvc_path=None)
     factory = producer_view_factory or ProducerView.at_head
-    if finding.kind == "schema_too_old":
-        # `check` judges the schema at the pin and never reads HEAD, so HEAD
-        # is first read here. Moving off the old pin is the fix when HEAD reads.
-        try:
-            head_view, head_sha = factory(dep.producer_repo)
-        except ProducerError as err:
-            # Check stops at an old-schema pin and never reads HEAD, so only
-            # re-running this bump can tell when HEAD is readable again. Built
-            # as argv and joined by shlex, so a --path with a space stays one.
-            retry = shlex.join(["mintd", "data", "import", name, "--bump", *(["--path", path] if path else [])])
-            blocked = (
-                finding
-                if err.reason == ProducerError.Reason.SCHEMA_TOO_OLD
-                else replace(
-                    _head_unreadable_finding(source=dvc_source, pin=dep.contract_pin, err=err),
-                    hint=f"your pin {dep.contract_pin[:7]} is intact; once the producer's HEAD "
-                    f"is readable, re-run: {retry}",
-                )
-            )
-            raise BumpBlocked(name, blocked) from err
-    elif finding.kind == "drift":
-        head_view, head_sha = factory(dep.producer_repo)
-    else:
-        # unreachable / pin_missing / metadata_missing / metadata_invalid /
-        # invalid_manifest / catalog_unresolved — all non-actionable.
-        raise BumpBlocked(name, finding)
+    head = head_to_bump_to(
+        name, [finding], read_head=lambda: factory(dep.producer_repo), source=dvc_source, pin=dep.contract_pin,
+        retry=["mintd", "data", "import", name, "--bump", *(["--path", path] if path else [])],
+    )
+    if head is None:
+        return BumpResult(changed=False, old_pin=dep.contract_pin, new_pin=None, dvc_path=None)
+    head_view, head_sha = head
     # D-C2: bump the path this import RECORDS, not the producer's primary.
     # Re-importing the primary over a non-primary row put `final/` on disk
     # with the old `.dvc` orphaned beside a new one. The primary fallback
@@ -1459,6 +1441,49 @@ def bump_import(
     return BumpResult(
         changed=True, old_pin=dep.contract_pin, new_pin=head_sha, dvc_path=dvc_path,
     )
+
+
+_Head = TypeVar("_Head")
+
+
+def head_to_bump_to(
+    name: str,
+    findings: list[CheckFinding],
+    *,
+    read_head: Callable[[], _Head],
+    source: Path,
+    pin: str,
+    retry: list[str],
+    field_path: str | None = None,
+) -> _Head | None:
+    """The one bump step `import --bump` and `enclave bump` take, from check's
+    findings for one pinned target: None when it is up to date, else what
+    ``read_head`` returns for the producer's HEAD, to move the pin to.
+
+    One pin per target, so a finding that blocks blocks the bump, whatever the
+    others say: every kind but `drift`, `up_to_date` and `schema_too_old`, a
+    None kind included. Else drift moves the pin, and so does
+    `schema_too_old`: `check` judges the schema at the pin and never reads
+    HEAD, so HEAD is first read here, and moving off the old pin is the fix
+    when it reads. When HEAD is too old as well this raises with the pin's
+    finding; when it can't be read, with a `drift_unknown` one whose hint says
+    the pin is intact and gives ``retry`` (argv, joined by shlex so a word with
+    a space stays one), since only re-running the bump can tell.
+    """
+    blocked = next((f for f in findings if f.kind not in ("drift", "up_to_date", "schema_too_old")), None)
+    if blocked is not None:
+        raise BumpBlocked(name, blocked)
+    too_old = next((f for f in findings if f.kind == "schema_too_old"), None)
+    if too_old is None:
+        return read_head() if any(f.kind == "drift" for f in findings) else None
+    try:
+        return read_head()
+    except ProducerError as err:
+        if err.reason == ProducerError.Reason.SCHEMA_TOO_OLD:
+            raise BumpBlocked(name, too_old) from err
+        unreadable = _head_unreadable_finding(source=source, pin=pin, err=err, field_path=field_path)
+        raise BumpBlocked(name, replace(unreadable, hint=f"your pin {pin[:7]} is intact; once the producer's HEAD "
+                                                         f"is readable, re-run: {shlex.join(retry)}")) from err
 
 
 def _import_namespace(entry: dict[str, Any], name: str) -> str:

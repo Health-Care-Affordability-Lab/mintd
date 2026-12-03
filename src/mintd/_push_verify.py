@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import shlex
 import sqlite3
 import tempfile
 from collections.abc import Iterator
@@ -303,8 +304,8 @@ def prepare(
     scope = publishable_scope(root, remote=name, prefix=prefix, cache_dir=cache.cache_dir,
                               dvc_files=dvc_files)
     repair = tuple(e for e in scope.entries if _in_selection(e, selection))
-    stuck = [f"{o.path} (its folder tree isn't in the local cache)" for o in scope.unrecoverable
-             if _in_selection(o, selection)]
+    folders = [o for o in scope.unrecoverable if _in_selection(o, selection)]
+    stuck = [f"{o.path} (its folder tree isn't in the local cache)" for o in folders]
     memo = None
     if memo_path:
         try:
@@ -317,7 +318,7 @@ def prepare(
         raise PushRefused(
             f"nothing was written or pushed: {len(stuck)} file(s) are not provably on S3 at their "
             f"current path and can't be re-uploaded: {abbreviate(stuck)}",
-            hint="get the files (mintd data pull, or copy them in), then push",
+            hint=_stuck_hint([*(e for e, _ in plan.unrecoverable), *folders]),
         )
     pointer_bytes: dict[str, bytes] = {}
     for rel in [*dvc_files, *_lockfiles(root)]:
@@ -346,6 +347,16 @@ def prepare(
         before={_identity(e): (e.version_id, e.etag) for e in scope.entries},
         env={"DVC_SITE_CACHE_DIR": tmp.name}, _tmp=tmp, memo=memo,
     )
+
+
+def _stuck_hint(outs: list[Entry | Out]) -> str:
+    """Push's hint for outs it can't prove or re-upload: what puts their bytes back in the cache, each command
+    quoted to paste as printed. A pull can't: no cache holds the bytes and S3 doesn't at their key, and a
+    version-aware remote never stores a folder's tree, so a folder whose tree isn't cached can't be pulled."""
+    again = sorted({f"dvc repro {shlex.quote(Path(o.pointer).with_name('dvc.yaml').as_posix() + ':' + o.stage)}"
+                    if o.stage else f"mintd data add {shlex.quote(o.out if isinstance(o, Entry) else o.path)}"
+                    for o in outs})
+    return "run the stage again, or add the file again with its bytes in place, then push:\n" + "\n".join(again)
 
 
 def in_subrepo(root: Path, rel: str) -> bool:
