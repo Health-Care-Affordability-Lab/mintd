@@ -1,5 +1,5 @@
 registry_url: https://example.com/registry.git
-cache_dir: /tmp/mintd-test-cache
+cache_dir: ~/mintd-test-cache
 timeouts:
   fast: 60.0
   transfer: null

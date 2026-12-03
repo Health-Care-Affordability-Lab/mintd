@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .errors import MintdError
 
@@ -31,7 +31,7 @@ class Config(BaseModel):
 
     # CLI-runtime settings.
     registry_url: str | None = Field(default=None, description="The git URL of the lab's catalog repo. Required for data list, import and publish.")
-    cache_dir: Path | None = Field(default=None, description="Where mintd keeps its own cache. Optional; unset means ~/.cache/mintd. A ~ is expanded; a relative path is read from the config file's folder.")
+    cache_dir: Path | None = Field(default=None, description="Where mintd keeps its own cache: an absolute path or one starting with ~ ($HOME and other variables are expanded). Optional; unset means ~/.cache/mintd.")
     timeouts: Timeouts = Field(default_factory=Timeouts)
 
     # User identity — surfaces in generated scaffolds (READMEs, R DESCRIPTION,
@@ -57,6 +57,14 @@ class Config(BaseModel):
     # with stata-mp also benefit.
     stata_executable: str | None = Field(default=None, description="The Stata command to run. Optional; unset means stata.")
 
+    @model_validator(mode="after")
+    def _cache_dir_is_absolute(self) -> "Config":
+        # Relative, it would be read from whatever folder mintd runs in, so a typo like `mintd-cache` makes a cache
+        # there unnoticed. So would "" and, on Windows, `C:mc` and `\mc`. Kept as typed: resolved_cache_dir expands it.
+        if self.cache_dir is not None and not _expanded(str(self.cache_dir)).is_absolute():
+            raise ValueError("cache_dir must be an absolute path or start with ~")
+        return self
+
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
         if path is None:
@@ -71,23 +79,16 @@ class Config(BaseModel):
         except UnicodeDecodeError as e:  # e.g. saved as Latin-1, or UTF-16 by PowerShell 5.1
             raise ConfigError(f"{path} is not UTF-8 text: {e}") from e
         try:
-            config = cls.model_validate(data)
+            return cls.model_validate(data)
         except ValidationError as e:
             raise ConfigError(
                 f"invalid config in {path} (note the timeouts: block added in v2): {_plain_errors(e)}",
                 hint="fix it with `mintd config setup` (return clears a value that isn't valid), "
                      "or clear one field with `mintd config setup --set <field>=`",
             ) from e
-        if config.cache_dir is None:
-            return config
-        # As typed, `~/mc` or `mc` would be read from whatever folder mintd runs in. The file keeps what was typed.
-        cache = Path(os.path.expanduser(config.cache_dir))
-        if not cache.anchor:
-            cache = Path(os.path.abspath(path.parent / cache))
-        return config.model_copy(update={"cache_dir": cache})
 
     def resolved_cache_dir(self) -> Path:
-        return self.cache_dir if self.cache_dir is not None else Path.home() / ".cache" / "mintd"
+        return _expanded(str(self.cache_dir)) if self.cache_dir is not None else Path.home() / ".cache" / "mintd"
 
     @property
     def aws_profile_name(self) -> str | None:
@@ -122,16 +123,22 @@ class Config(BaseModel):
 
 
 def _plain_errors(e: ValidationError) -> str:
-    """One ``<field>: <message>`` per error, without pydantic's dump and links."""
+    """One ``<field>: <message>`` per error, without pydantic's dump, links or "Value error, " prefix."""
     parts = []
     for err in e.errors():
         field = ".".join(str(part) for part in err["loc"])
-        parts.append(f"{field}: {err['msg']}" if field else err["msg"])
+        msg = err["msg"].removeprefix("Value error, ")
+        parts.append(f"{field}: {msg}" if field else msg)
     return "; ".join(parts)
+
+
+def _expanded(typed: str) -> Path:
+    """``typed`` with its variables (``$HOME``; ``%USERPROFILE%`` on Windows), then a leading ``~``, expanded."""
+    return Path(os.path.expanduser(os.path.expandvars(typed)))
 
 
 def _default_config_path() -> Path:
     base = os.environ.get("MINTD_CONFIG_DIR")
     if base:
-        return Path(base) / "config.yaml"
+        return _expanded(base) / "config.yaml"
     return Path.home() / ".config" / "mintd" / "config.yaml"

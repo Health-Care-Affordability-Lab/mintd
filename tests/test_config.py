@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,7 +24,7 @@ def test_load_missing_file_returns_defaults(tmp_path: Path) -> None:
 def test_load_valid_yaml() -> None:
     cfg = Config.load(FIXTURE)
     assert cfg.registry_url == "https://example.com/registry.git"
-    assert cfg.cache_dir == Path("/tmp/mintd-test-cache")
+    assert cfg.cache_dir == Path("~/mintd-test-cache")  # as typed: resolved_cache_dir expands it
     assert cfg.timeouts.fast == 60.0
 
 
@@ -56,28 +57,50 @@ def test_resolved_cache_dir_defaults_when_none() -> None:
     assert cfg.resolved_cache_dir() == Path.home() / ".cache" / "mintd"
 
 
-def test_a_tilde_in_cache_dir_is_the_home_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Taken as typed, `cache_dir: ~/mc` put the registry clone in ./~/mc under whatever folder mintd ran in.
-    expanduser reads $HOME (posix) / $USERPROFILE (windows), so redirect both. Mutation: drop the expansion -> red."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home folder under tmp_path. expanduser reads $HOME (posix) / $USERPROFILE (windows), so redirect both."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
+_WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="%VAR% is Windows' form")
+
+
+@pytest.mark.parametrize("typed", ["~/mc", "$HOME/mc", pytest.param("%USERPROFILE%/mc", marks=_WINDOWS_ONLY)],
+                         ids=["tilde", "dollar", "percent"])
+def test_cache_dir_expands_home_and_variables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: str) -> None:
+    """Taken as typed, `cache_dir: ~/mc` put the registry clone in ./~/mc under whatever folder mintd ran in, and
+    `$HOME/mc` in ./$HOME/mc. Mutations: drop expanduser -> "tilde" red; drop expandvars -> "dollar" red."""
+    home = _home(tmp_path, monkeypatch)
     cfg = tmp_path / "config.yaml"
-    cfg.write_text("cache_dir: ~/mc\n", encoding="utf-8")
-    assert Config.load(cfg).resolved_cache_dir() == tmp_path / "home" / "mc"
+    cfg.write_text(f"cache_dir: '{typed}'\n", encoding="utf-8")
+    assert Config.load(cfg).resolved_cache_dir() == home / "mc"
 
 
-@pytest.mark.parametrize("typed, want", [("mc", ("cfg", "mc")), ("../shared", ("shared",))], ids=["below", "beside"])
-def test_a_relative_cache_dir_is_read_from_the_config_files_folder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: str, want: tuple[str, ...],
+@pytest.mark.parametrize("typed", ["mintd-cache", "", "C:mc", "\\mc"], ids=["relative", "empty", "drive-only", "root-only"])
+def test_a_cache_dir_that_isnt_absolute_is_refused(tmp_path: Path, typed: str) -> None:
+    """Relative, it would be read from whatever folder mintd runs in, so a typo like `mintd-cache` made a cache there
+    unnoticed. An empty value is that folder itself. Windows reads `C:mc` from the current folder on C: and `\\mc`
+    from the current drive (elsewhere both are relative). Each gets the same line. Mutations: drop the check -> each
+    case loads, red; take an empty value as unset -> "empty" red."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(f"cache_dir: '{typed}'\n", encoding="utf-8")
+    with pytest.raises(ConfigError) as raised:
+        Config.load(cfg)
+    assert str(raised.value).endswith(": cache_dir must be an absolute path or start with ~")
+
+
+@pytest.mark.parametrize("typed", ["~/cfg", "$HOME/cfg"], ids=["tilde", "dollar"])
+def test_mintd_config_dir_expands_home_and_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: str,
 ) -> None:
-    """Not from the folder mintd runs in, which changes from one run to the next. Mutations: keep it as typed, or
-    read it from the working folder -> red."""
-    (tmp_path / "cfg").mkdir()
-    (tmp_path / "work").mkdir()
-    monkeypatch.chdir(tmp_path / "work")
-    cfg = tmp_path / "cfg" / "config.yaml"
-    cfg.write_text(f"cache_dir: {typed}\n", encoding="utf-8")
-    assert Config.load(cfg).resolved_cache_dir() == tmp_path.joinpath(*want)
+    """A `~` the shell didn't expand (it was quoted) named a folder `~` under the working folder, and the missing
+    file there read as all defaults. Mutation: read MINTD_CONFIG_DIR as typed -> red."""
+    home = _home(tmp_path, monkeypatch)
+    monkeypatch.setenv("MINTD_CONFIG_DIR", typed)
+    assert _default_config_path() == home / "cfg" / "config.yaml"
 
 
 def test_env_var_overrides_default_path(
