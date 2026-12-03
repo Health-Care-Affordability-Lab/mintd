@@ -691,7 +691,7 @@ class SubprocessDvcOps:
         if jobs:
             cmd.extend(["--jobs", str(jobs)])
         if targets:
-            cmd.extend(targets)
+            cmd.extend(["--", *targets])  # a target named like a flag stays a target
         # json_mode suppresses dvc's stdout summary token ("1 file pushed" /
         # "Everything is up to date.") from leaking to the terminal/stdout —
         # we render our own summary instead, and JSON consumers must not see
@@ -726,7 +726,7 @@ class SubprocessDvcOps:
         if extra_args:
             cmd.extend(extra_args)
         if targets:
-            cmd.extend(targets)
+            cmd.extend(["--", *targets])  # a target named `-f` stays a target, not dvc's --force
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd)
         if r.returncode != 0:
             stderr = "".join(r.stderr_lines)
@@ -759,7 +759,7 @@ class SubprocessDvcOps:
         _require_github_access(_import_urls(cwd, targets), "dvc status")
         cmd = [*dvc_cmd(), "status", "--json"]
         if targets:
-            cmd.extend(targets)
+            cmd.extend(["--", *targets])  # a target named like a flag stays a target
         # transfer tier, NOT fast: dvc status hashes every workspace file it
         # has not hashed yet (all of them on a fresh clone).
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd, json_mode=True)
@@ -796,7 +796,7 @@ class SubprocessDvcOps:
         return [line.strip() for line in r.stdout_lines if line.strip()]
 
     def remove(self, name: str, *, cwd: Path) -> None:
-        cmd = [*dvc_cmd(), "remove", name]
+        cmd = [*dvc_cmd(), "remove", "--", name]  # a name like a flag stays a name
         # transfer tier, NOT fast: without --outs, dvc remove unprotects every
         # out, which copies hardlinked or symlinked files out of the cache.
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd)
@@ -809,7 +809,7 @@ class SubprocessDvcOps:
     def checkout(self, *, cwd: Path, targets: list[str] | None = None) -> None:
         cmd = [*dvc_cmd(), "checkout"]
         if targets:
-            cmd.extend(targets)
+            cmd.extend(["--", *targets])  # a target named `-f` stays a target, not dvc's --force
         # transfer tier, NOT fast: checkout
         # materializes cache blobs into the workspace — tens of GB across
         # ~80 targets on a fresh clone. 0.6s on APFS reflink, but minutes

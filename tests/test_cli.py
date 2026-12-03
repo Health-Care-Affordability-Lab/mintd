@@ -261,6 +261,50 @@ def test_cli_data_pull_threads_dvc_args(
     assert call.extra_args == ["--verbose", "--jobs", "16"]
 
 
+@pytest.mark.parametrize(("dvc_args", "named"), [
+    (["--force"], "--force"), (["-f"], "-f"), (["--fo"], "--fo"), (["-vf"], "-vf"),
+    (["--verbose", "-Rf"], "-Rf"), (["-r", "-f"], "-f"), (["--allow-missing"], "--allow-missing"),
+    (["data/raw.csv"], "data/raw.csv"),
+])
+def test_cli_data_pull_refuses_a_dvc_arg_it_doesnt_list(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    patched_clients,
+    dvc_args: list[str],
+    named: str,
+) -> None:
+    """dvc pull refuses to delete a changed file no cache holds, unless it has
+    --force, which dvc also takes as --fo or inside -vf. So --dvc-arg passes only
+    what pull lists, and the refusal names the first arg it doesn't.
+    Mutations: drop the refusal -> every case red; take any arg after -r as its
+    value -> `-r -f` red."""
+    _, dvc_ops = patched_clients
+    (tmp_path / ".dvc").mkdir()
+    _with_default_remote(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["data", "pull", "--path", str(tmp_path), *(f"--dvc-arg={a}" for a in dvc_args)])
+    assert exc.value.code == 64
+    assert f"--dvc-arg={named} isn't passed to dvc pull" in capsys.readouterr().err
+    assert dvc_ops.pull_calls == []
+
+
+@pytest.mark.parametrize("dvc_args", [
+    ["-v"], ["--verbose", "--jobs", "16"], ["-j", "4"], ["--jobs=4"], ["-r", "f"], ["--remote=f"],
+])
+def test_cli_data_pull_passes_the_dvc_args_it_lists(
+    tmp_path: Path,
+    patched_clients,
+    dvc_args: list[str],
+) -> None:
+    """Mutation: drop the `--jobs=`/`--remote=` form -> those two cases red."""
+    _, dvc_ops = patched_clients
+    (tmp_path / ".dvc").mkdir()
+    _with_default_remote(tmp_path)
+    rc = cli.main(["data", "pull", "data/raw.csv", "--path", str(tmp_path), *(f"--dvc-arg={a}" for a in dvc_args)])
+    assert rc == 0
+    assert [c.extra_args for c in dvc_ops.pull_calls] == [dvc_args]
+
+
 def test_cli_data_push_calls_data_push(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
