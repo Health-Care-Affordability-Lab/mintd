@@ -264,6 +264,7 @@ def test_cli_data_pull_threads_dvc_args(
 @pytest.mark.parametrize(("dvc_args", "named"), [
     (["--force"], "--force"), (["-f"], "-f"), (["--fo"], "--fo"), (["-vf"], "-vf"),
     (["--verbose", "-Rf"], "-Rf"), (["-r", "-f"], "-f"), (["--allow-missing"], "--allow-missing"),
+    (["--force=1"], "--force=1"),
     (["data/raw.csv"], "data/raw.csv"),
 ])
 def test_cli_data_pull_refuses_a_dvc_arg_it_doesnt_list(
@@ -277,7 +278,7 @@ def test_cli_data_pull_refuses_a_dvc_arg_it_doesnt_list(
     --force, which dvc also takes as --fo or inside -vf. So --dvc-arg passes only
     what pull lists, and the refusal names the first arg it doesn't.
     Mutations: drop the refusal -> every case red; take any arg after -r as its
-    value -> `-r -f` red."""
+    value -> `-r -f` red; let the `=` form through for any name -> `--force=1` red."""
     _, dvc_ops = patched_clients
     (tmp_path / ".dvc").mkdir()
     _with_default_remote(tmp_path)
