@@ -1,0 +1,1 @@
++9: --timeout refuses, as it is read, a value the config refuses for timeouts.transfer (below 0, infinity, not a number); 0 still lifts the limit

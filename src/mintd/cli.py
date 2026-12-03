@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -532,7 +533,7 @@ def _add_import_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     )
     p_import.add_argument("--jobs", type=int, help="DVC parallelism")
     p_import.add_argument(
-        "--timeout", type=float, default=None,
+        "--timeout", type=_timeout_seconds, default=None,
         help="Seconds each slow git or dvc call (dvc import) may run, not the whole import; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)",
     )
     p_import.add_argument(
@@ -576,7 +577,7 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
              "primary.",
     )
     p_clone.add_argument("--jobs", type=int, help="DVC parallelism")
-    p_clone.add_argument("--timeout", type=float, default=None,
+    p_clone.add_argument("--timeout", type=_timeout_seconds, default=None,
                          help="Seconds each slow git or dvc call (git clone, dvc pull or checkout) may run, not the whole clone; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)")
     p_clone.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
@@ -944,6 +945,19 @@ def _resolve_catalog_client(config: Config) -> CatalogClient:
         registry_repo_url=config.registry_url,
         work_dir=config.resolved_cache_dir() / "registry",
     )
+
+
+def _timeout_seconds(text: str) -> float:
+    """`--timeout`'s value: seconds above 0, or 0 for no limit. What `timeouts.transfer`
+    refuses in the config (below 0, infinity, not a number) the flag refuses too, while it is
+    read, naming itself; it overrides that setting without the config's own check."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a number of seconds: give one above 0, or 0 for no limit")
+    return value
 
 
 def _timeouts_for(config: Config, timeout: float | None):

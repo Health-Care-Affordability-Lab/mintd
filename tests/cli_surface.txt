@@ -21,7 +21,7 @@ mintd import  --path  append default=[]
 mintd import  --force  storetrue nargs=0 default=False
 mintd import  --dest-root  store type=Path default=Path('data/imports')
 mintd import  --jobs  store type=int
-mintd import  --timeout  store type=float
+mintd import  --timeout  store type=_timeout_seconds
 mintd import  --dvc-arg  append default=[]
 mintd clone
 mintd clone  one of: --all | --path
@@ -31,7 +31,7 @@ mintd clone  --rev  store
 mintd clone  --all  storetrue nargs=0 default=False
 mintd clone  --path  append
 mintd clone  --jobs  store type=int
-mintd clone  --timeout  store type=float
+mintd clone  --timeout  store type=_timeout_seconds
 mintd clone  --dvc-arg  append default=[]
 mintd check
 mintd check  one of: --remote | --staged
@@ -52,7 +52,7 @@ mintd data import  --path  append default=[]
 mintd data import  --force  storetrue nargs=0 default=False
 mintd data import  --dest-root  store type=Path default=Path('data/imports')
 mintd data import  --jobs  store type=int
-mintd data import  --timeout  store type=float
+mintd data import  --timeout  store type=_timeout_seconds
 mintd data import  --dvc-arg  append default=[]
 mintd data pull
 mintd data pull  <targets>  store nargs=*
@@ -68,7 +68,7 @@ mintd data clone  --rev  store
 mintd data clone  --all  storetrue nargs=0 default=False
 mintd data clone  --path  append
 mintd data clone  --jobs  store type=int
-mintd data clone  --timeout  store type=float
+mintd data clone  --timeout  store type=_timeout_seconds
 mintd data clone  --dvc-arg  append default=[]
 mintd data push
 mintd data push  <targets>  store nargs=*
