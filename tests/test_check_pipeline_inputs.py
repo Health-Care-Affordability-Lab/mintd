@@ -423,6 +423,9 @@ class _GitSpellsNFC:
     def head_files(self, work_dir: Path) -> list[str]:
         return SubprocessRegistryGitOps().head_files(work_dir)
 
+    def repo_toplevel(self, work_dir: Path) -> Path:
+        return SubprocessRegistryGitOps().repo_toplevel(work_dir)
+
 
 def test_a_decomposed_file_name_is_matched_to_gits(tmp_path: Path) -> None:
     """Mutation: compare without NFC -> the file is unmatched: red."""

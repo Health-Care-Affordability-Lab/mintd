@@ -236,6 +236,7 @@ def test_a_relative_root_reads_from_the_working_folder(root: Path, monkeypatch: 
     ("data/a\x1bb.csv", "'a\\x1bb.csv' has '\\x1b'"),
     ("data/tab\there.csv", "'tab\\there.csv' has '\\t'"),
     ("in|out/plain.csv", "'in|out' has '|'"),
+    ("data/a\\b.csv", "'a\\\\b.csv' has '\\\\'"),  # a backslash: legal on macOS and Linux, a separator on Windows
     # Rule 2: a part ending in a dot or a space.
     ("notes./a.csv", "'notes.' ends in a dot"),
     ("data/final ", "'final ' ends in a space"),
@@ -246,17 +247,26 @@ def test_a_relative_root_reads_from_the_working_folder(root: Path, monkeypatch: 
     ("data/COM1.txt", "'COM1.txt' is a device name Windows reserves"),
     ("data/lpt9", "'lpt9' is a device name Windows reserves"),
     ("PRN.csv", "'PRN.csv' is a device name Windows reserves"),
+    # Microsoft lists the superscript digits too: "`echo test > COM¹` fails to create a file".
+    *((f"data/{d}{n}.txt", f"'{d}{n}.txt' is a device name Windows reserves") for d in ("COM", "lpt") for n in "¹²³"),
+    # The console's devices, which git for Windows refuses beside Microsoft's list.
+    ("CONIN$", "'CONIN$' is a device name Windows reserves"),
+    ("data/conout$.log", "'conout$.log' is a device name Windows reserves"),
+    # A device name, spaces, then an extension: git for Windows skips the spaces.
+    ("data/aux .txt", "'aux .txt' is a device name Windows reserves"),
 ])
 def test_windows_refuses_a_name_it_cant_check_out(path: str, why: str) -> None:
-    """Each rule, in a file's name or a folder's. Mutations: drop a character from the set, the control
-    characters, the dot or the space ending, or a device name; read the device name before the last dot
-    (`Nul.tar.gz`) -> red."""
+    """Each rule, in a file's name or a folder's. Mutations: drop a character from the set (the backslash among
+    them), the control characters, the dot or the space ending, a device name, the superscript digits or the
+    console's names; read the device name before the last dot (`Nul.tar.gz`); keep the spaces before an
+    extension (`aux .txt`) -> red."""
     assert windows_refuses(path) == why
 
 
 @pytest.mark.parametrize("path", [
     "data/final/a.csv", ".gitignore", "data/a.b.c", "COM0", "LPT10.txt", "console.log", "data/connect.csv",
     "nul_counts.csv", "data/café.csv", "a b/c d.csv", "data/.dvc", "x/.keep",
+    "LPT0.txt", "COM⁴", "conin.txt", "conout",  # Microsoft lists neither COM0 nor LPT0, nor a superscript past ³
 ])
 def test_windows_refuses_nothing_it_checks_out(path: str) -> None:
     """Names Windows takes: a dot or space inside a name, a device name with more letters after it, accents.

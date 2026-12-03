@@ -447,27 +447,31 @@ _WINDOWS_CLONE = "C:\\Users\\x\\{}\\"
 def _windows_unsafe_files(project_path: Path, full_name: str, git_ops: RegistryGitOps | None) -> list[CheckFinding]:
     """One finding per file in HEAD's tree, what a clone checks out, that a Windows clone can't: an error for a name
     Windows refuses (`windows_refuses`), and a warning for a path over 240 characters in a clone at `_WINDOWS_CLONE`,
-    20 short of the 260 Windows stops at unless long paths are on, for a longer user name or folder. Nothing when
-    git can't list HEAD's tree: no repository, or no commit yet."""
+    20 short of the 260 Windows stops at unless long paths are on, for a longer user name or folder. Each path is
+    read from the repository's root, as a clone lays it out, so the folders above a project count and are checked.
+    Nothing when git can't list HEAD's tree: no repository, or no commit yet."""
     from ._registry_git_ops import SubprocessRegistryGitOps
     from ._share_ops import neutralize_control_chars
 
+    git = git_ops or SubprocessRegistryGitOps()
     try:
-        files = (git_ops or SubprocessRegistryGitOps()).head_files(project_path)
-    except GitOpError:
+        files = git.head_files(project_path)
+        below = project_path.resolve().relative_to(git.repo_toplevel(project_path).resolve()).as_posix()
+    except (GitOpError, ValueError):
         return []
     root = _WINDOWS_CLONE.format(full_name)
     findings: list[CheckFinding] = []
     for name in files:
-        why, shown = windows_refuses(name), project_path / neutralize_control_chars(name)
+        path = name if below == "." else f"{below}/{name}"
+        why, shown = windows_refuses(path), project_path / neutralize_control_chars(name)
         if why:
             findings.append(CheckFinding(severity="error", section="producer", kind="windows_name_refused", source=shown,
                                          message=f"a Windows clone can't check this file out: {why}",
                                          hint="rename it with git mv, and commit"))
-        elif len(root) + len(name) > 240:
+        elif len(root) + len(path) > 240:
             findings.append(CheckFinding(
                 severity="warning", section="producer", kind="windows_path_long", source=shown,
-                message=f"{len(root) + len(name)} characters in a Windows clone at {root}: Windows stops at 260 "
+                message=f"{len(root) + len(path)} characters in a Windows clone at {root}: Windows stops at 260 "
                         "unless long paths are on",
                 hint="shorten its folders or its name with git mv, and commit"))
     return findings
