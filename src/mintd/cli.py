@@ -2,14 +2,14 @@
 
 Subcommand tree wires the library API to argparse. Handlers delegate the
 work to the library layer (``mintd.check``, ``mintd.data``, ``mintd.enclave``,
-``mintd.publish``, ...) and keep to:
+``mintd.release``, ...) and keep to:
 
 - argument parsing
 - ``Config`` loading and client construction (the ``_resolve_*`` factories)
 - rendering results and errors (``CheckFinding``s, ``BumpBlocked``, ...) for
   humans and ``--json``
 - exit-code dispatch
-- a few guards no library function owns, such as ``registry register``
+- a few guards no library function owns, such as ``register``
   refusing an uncommitted project and ``enclave pull`` refusing to run
   outside the enclave
 """
@@ -57,7 +57,6 @@ from .catalog import (
     CatalogAlreadyExists,
     CatalogClient,
     CatalogFilter,
-    CatalogNotFound,
     GitCatalogClient,
 )
 from ._dvc_state import abbreviate, gitignored_pointers
@@ -121,11 +120,7 @@ from .init import init_project
 from .model import Metadata
 from .pending_registrations import PendingRegistrations
 from .producer import MissingPrimaryDataProduct, ProducerError
-from .publish import (
-    PublishBlocked,
-    PublishNonInteractive,
-    PublishPreview,
-)
+from .release import ReleaseBlocked, release_project
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +178,7 @@ class MetadataSchemaTooOld(MintdError):
 
 
 def _load_metadata_with_schema_hint(path: Path) -> Metadata:
-    """Read metadata.json for `registry register` and `registry update`.
+    """Read metadata.json for `register` and `release`.
     Every failure is a ``MintdError``: a missing file, the v1 schema
     (``MetadataSchemaTooOld``, hinting at `mintd update metadata`), or a v2
     file pydantic rejects."""
@@ -274,8 +269,31 @@ class _Removed(argparse.Action):
         parser.exit(64, f"{option_string} was removed; {self.instead.format(value=shown)}\n")
 
 
+#: Verbs a release removed, by their words, and where their job went: one line in `_Removed`'s shape, exit 64.
+_RETIRED = {
+    ("publish",): "the registry's catalog job updates each product's entry from its default branch: push the data, "
+                  "then the commits (mintd data push, then git push), and tag a version with mintd release",
+    ("registry", "update"): "the registry's catalog job updates each product's entry from its default branch: push "
+                            "the data, then the commits (mintd data push, then git push). The name, storage, "
+                            "classification and schema stay as registered: a pull request to the registry changes them",
+}
+
+
+def _retired(argv: Sequence[str]) -> str | None:
+    """The line for a removed verb, found by the first one or two words that aren't flags (no global flag takes a
+    value), so every old spelling gets it whatever follows; None for anything else."""
+    words = tuple(a for a in argv if not a.startswith("-"))
+    for verb, instead in _RETIRED.items():
+        if words[:len(verb)] == verb:
+            return f"mintd {' '.join(verb)} was removed; {instead}"
+    return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
+    retired = _retired(sys.argv[1:] if argv is None else argv)
+    if retired is not None:
+        parser.exit(64, f"{retired}\n")  # as `_Removed` does, before argparse reads a word
     args = parser.parse_args(argv)
     args._reporter = _build_reporter(args)
     if args.show_version:
@@ -569,7 +587,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="mintd: Lightweight data product framework for research labs",
     )
     _add_global_output_flags(parser)
-    # Not dest="version": publish's positional `version` shares the namespace.
+    # Not dest="version": release's positional `version` shares the namespace.
     parser.add_argument("--version", dest="show_version", action="store_true",
                         help="show mintd's version, and say on stderr when a newer release is out")
     subs = parser.add_subparsers(dest="command")
@@ -827,15 +845,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p_registry = subs.add_parser("registry", help="Catalog commands")
     p_registry_sub = p_registry.add_subparsers(dest="registry_command")
 
-    p_reg_reg = p_registry_sub.add_parser("register", help="Register a project")
-    p_reg_reg.add_argument("path", nargs="?", type=Path, default=Path("."))
-    p_reg_reg.set_defaults(_handler=_handle_registry_register)
-
-    p_reg_upd = p_registry_sub.add_parser("update", help="Update a registered project")
-    p_reg_upd.add_argument("path", nargs="?", type=Path, default=Path("."))
-    p_reg_upd.add_argument("--dry-run", action="store_true", dest="dry_run")
-    p_reg_upd.set_defaults(_handler=_handle_registry_update)
-
     p_reg_status = p_registry_sub.add_parser(
         "status", help="Show registration status (or list pending)"
     )
@@ -846,13 +855,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_reg_sync.set_defaults(_handler=_handle_registry_sync)
     _add_registry_rebuild_parser(p_registry_sub)
 
-    p_publish = subs.add_parser("publish", help="Publish a new version of this project")
-    p_publish.add_argument("version", nargs="?")
-    p_publish.add_argument("--dry-run", action="store_true", dest="dry_run")
-    p_publish.add_argument("--yes", "-y", action="store_true", dest="assume_yes", help="Skip the interactive preview confirmation. Required when stdin is not a TTY.")
-    p_publish.add_argument("--message", "-m")
-    p_publish.add_argument("--path", type=Path, default=Path("."))
-    p_publish.set_defaults(_handler=_handle_publish)
+    p_register = subs.add_parser("register", help="Add this project to the catalog (opens a pull request)")
+    p_register.add_argument("path", nargs="?", type=Path, default=Path("."))
+    p_register.set_defaults(_handler=_handle_register)
+
+    p_release = subs.add_parser(
+        "release", help="Tag a version: raise mint.version, commit it, tag vX.Y.Z and push the commit with the tag",
+    )
+    p_release.add_argument("version", nargs="?",
+                           help="patch (the default), minor, major, or a version MAJOR.MINOR.PATCH")
+    p_release.add_argument("--dry-run", action="store_true", dest="dry_run",
+                           help="Run every check and say what would happen; write nothing")
+    p_release.add_argument("--path", type=Path, default=Path("."), help="Project root (default: current directory)")
+    p_release.set_defaults(_handler=_handle_release)
 
     p_config = subs.add_parser("config", help="Inspect, edit, and validate mintd config")
     p_config_sub = p_config.add_subparsers(dest="config_command")
@@ -1042,9 +1057,9 @@ def _handle_check(args: argparse.Namespace) -> int:
     config = Config.load()
     client: CatalogClient | None = None
     # Resolved for every check, not just --upgrades: an enclave consumer's
-    # approved products need the catalog to validate, and publish/register
+    # approved products need the catalog to validate, and release and register
     # already validate them. Leaving plain check weaker would mean "check is
-    # green" and "publish will not be blocked" stop meaning the same thing.
+    # green" and "release will not be blocked" stop meaning the same thing.
     try:
         client = _resolve_catalog_client(config)
     except ConfigError:
@@ -1097,6 +1112,7 @@ def _handle_init(args: argparse.Namespace) -> int:
         endpoint=endpoint,
         profile=profile,
         reporter=reporter,
+        timeout=config.timeouts.fast,
     )
     # Render paths relative to cwd when possible so the user sees the subdir.
     from ._paths import inside
@@ -1759,7 +1775,8 @@ def _handle_data_ls(args: argparse.Namespace) -> int:
     if not bucket or not endpoint:
         reporter.error(
             f"catalog entry {args.name!r} has no usable storage block",
-            hint="ask the producer to publish; see 'mintd check' on their repo",
+            hint="an entry's storage is set when the product registers: ask the registry's maintainers to add it "
+                 "(a registry pull request)",
         )
         return 1
 
@@ -2638,7 +2655,7 @@ def _handle_enclave_verify(args: argparse.Namespace) -> int:
     return 0
 
 
-def _handle_registry_register(args: argparse.Namespace) -> int:
+def _handle_register(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
     client = _resolve_catalog_client(config)
@@ -2648,11 +2665,11 @@ def _handle_registry_register(args: argparse.Namespace) -> int:
     if error_findings:
         return _render_findings(error_findings, json_out=False)
     # After check, so a finding whose fix is another push is fixed before the
-    # one commit. Here and not in `check_project`: `publish` re-checks between
-    # its own push and its commit, while the pointers are dirty by design.
+    # one commit. Here and not in `check_project`, which judges a project
+    # whatever its git state.
     # No exception for a directory outside git: importers read a git history,
     # so a project without one cannot be imported by anyone.
-    # The whole tree, as `publish` requires: importers read the commit, and a
+    # The whole tree, as `release` requires: importers read the commit, and a
     # list of the files they need (pointers, dvc.yaml, the vars files it
     # loads, metadata.json, ...) is never complete. `mintd init` makes no
     # commit, so a first registration would otherwise pass uncommitted.
@@ -2663,7 +2680,7 @@ def _handle_registry_register(args: argparse.Namespace) -> int:
             f"could not check the project against HEAD: {exc.stderr.strip() or exc}",
             hint=(
                 "importers read this project's git history, so register needs a working git "
-                "repository: fix git (or 'git init' and commit), then rerun 'mintd registry register'"
+                "repository: fix git (or 'git init' and commit), then rerun 'mintd register'"
             ),
         ) from exc
     if unseen:
@@ -2673,17 +2690,38 @@ def _handle_registry_register(args: argparse.Namespace) -> int:
             hint=(
                 "importers read the commit on your git remote, not your disk: commit and push what "
                 "belongs to the project, put data in DVC ('mintd data add') or .gitignore, then "
-                "rerun 'mintd registry register'"
+                "rerun 'mintd register'"
             ),
         )
         return 1
+    name = metadata.project.name
     with reporter.status("Registering project with the catalog…"):
         try:
             result = client.register(metadata, reporter=reporter)
         except CatalogAlreadyExists as exc:
             raise MintdError(
                 f"catalog entry {str(exc)!r} already exists",
-                hint="use 'mintd registry update' to push changes to an existing entry",
+                hint="the catalog job keeps an existing entry up to date from the product's default branch: "
+                     "push your changes (mintd data push, then git push)",
+            ) from exc
+        # Specific clause first: RegistryBranchExists is a GitOpError.
+        except (RegistryBranchExists, PRConflictError) as exc:
+            raise MintdError(
+                f"the registry refused branch {exc.branch} for {name!r}",
+                hint=(
+                    "an earlier registration PR is probably still open on it: check "
+                    f"`gh pr list --head {exc.branch}` on the registry. If none is, delete the branch "
+                    f"(git push {config.registry_url} --delete {exc.branch}). Then rerun `mintd register` "
+                    "(safe to retry; nothing in this project changed)"
+                ),
+            ) from exc
+        except (GitOpError, GhAuthError, GhNotInstalled) as exc:
+            raise MintdError(
+                f"could not open the registration PR for {name!r}: {exc}",
+                hint=specific_hint(exc) or (
+                    "check `gh auth status` and network access to the registry, then rerun "
+                    "`mintd register` (nothing in this project changed)"
+                ),
             ) from exc
     if result.dry_run:
         reporter.info(f"Would register {result.name!r} (dry-run; no PR opened).")
@@ -2695,61 +2733,6 @@ def _handle_registry_register(args: argparse.Namespace) -> int:
     else:
         reporter.success(f"Registered {result.name!r}.")
     reporter.info("The PR will be reviewed and merged by registry administrators.")
-    return 0
-
-
-def _handle_registry_update(args: argparse.Namespace) -> int:
-    reporter = getattr(args, "_reporter", None) or Reporter()
-    config = Config.load()
-    client = _resolve_catalog_client(config)
-    metadata = _load_metadata_with_schema_hint(args.path / "metadata.json")
-    with reporter.status("Updating project registry entry…"):
-
-        try:
-            result = client.update(metadata, dry_run=args.dry_run, reporter=reporter)
-        except CatalogNotFound as exc:
-            raise MintdError(
-                f"catalog entry {str(exc)!r} not found",
-                hint="run 'mintd registry register' first to register this project",
-            ) from exc
-        # Specific clause first — RegistryBranchExists is a GitOpError.
-        except (RegistryBranchExists, PRConflictError) as exc:
-            raise MintdError(
-                f"the registry rejected branch {exc.branch} for {metadata.project.name!r}",
-                hint=(
-                    "an earlier catalog PR is probably still open on it — check "
-                    f"`gh pr list --head {exc.branch}` on the registry, then rerun "
-                    "`mintd registry update` (safe to retry; nothing in this project changed)"
-                ),
-            ) from exc
-        except (GitOpError, GhAuthError, GhNotInstalled) as exc:
-            raise MintdError(
-                f"could not update the registry entry for {metadata.project.name!r}: {exc}",
-                hint=specific_hint(exc) or (
-                    "check `gh auth status` and network access to the registry, then rerun "
-                    "`mintd registry update` — nothing in this project changed"
-                ),
-            ) from exc
-    if not result.changes:
-        reporter.info("No changes to publish." + (" (dry-run)" if result.dry_run else ""))
-        return 0
-    for change in result.changes:
-        reporter.info(f"{change.field_path}: {change.before!r} → {change.after!r}")
-    if result.dry_run:
-        reporter.info("Dry-run: no PR opened.")
-        return 0
-    field_names = [c.field_path for c in result.changes]
-    n = len(field_names)
-    shown = ", ".join(field_names[:3]) + (f", +{n - 3} more" if n > 3 else "")
-    name = metadata.project.name
-    pr_label = "updated PR" if result.pr_reused else "PR"
-    if result.pr_url:
-        pr_clause = f" → {pr_label} {result.pr_url}"
-    elif result.pr_number is not None:
-        pr_clause = f" → {pr_label} #{result.pr_number}"
-    else:
-        pr_clause = ""
-    reporter.success(f"✓ updated {name} — {n} field(s): {shown}{pr_clause}")
     return 0
 
 
@@ -2815,23 +2798,21 @@ def _handle_registry_rebuild(args: argparse.Namespace) -> int:
     return 1 if unread or (args.check and any(r.verdict in ("updated", "held") for r in results)) else 0
 
 
-def _handle_publish(args: argparse.Namespace) -> int:
-    from .publish import prepare_publish, _apply_publish
+def _handle_release(args: argparse.Namespace) -> int:
+    """Release the project: every check first, then the version commit, its tag and one push (`release.py`)."""
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
-    client = _resolve_catalog_client(config)
-    dvc_ops = _resolve_dvc_ops(config, reporter)
-    git_ops = _resolve_git_ops(config)
+    metadata = _load_metadata_with_schema_hint(args.path / "metadata.json")
     try:
-        preview = prepare_publish(
-            project_path=args.path,
-            version=args.version,
-            dry_run=args.dry_run,
-            client=client,
-            git_ops=git_ops,
-        )
-    except PublishBlocked as exc:
-        reporter.error(str(exc))
+        client = _resolve_catalog_client(config)  # an enclave's approved products resolve through it
+    except ConfigError:
+        client = None
+    try:
+        with reporter.status("Checking the release…"):
+            done = release_project(args.path, args.version, metadata=metadata, git_ops=_resolve_git_ops(config),
+                                   client=client, aws_profile=config.aws_profile_name, dry_run=args.dry_run)
+    except ReleaseBlocked as exc:
+        reporter.error(str(exc), hint=exc.hint)
         for f in exc.findings[:5]:
             reporter.info(f"  [{f.severity}] {f.location}: {f.message}")
             if f.hint:
@@ -2839,91 +2820,31 @@ def _handle_publish(args: argparse.Namespace) -> int:
         if len(exc.findings) > 5:
             reporter.info(f"  ... and {len(exc.findings) - 5} more")
         return 1
-
-    _render_publish_preview(reporter, preview)
-
-    if args.dry_run:
-        reporter.info("(dry-run: no side effects)")
-        return 0
-    if not args.assume_yes:
-        ok = _prompt_publish_confirm(reporter)
-        if not ok:
-            reporter.info("publish cancelled.")
-            return 0
-
-    with reporter.status(f"Publishing v{preview.new_version}…"):
-        result = _apply_publish(
-            preview,
-            project_path=args.path,
-            client=client,
-            dvc_ops=dvc_ops,
-            git_ops=git_ops,
-            message=args.message,
-            reporter=reporter,
-            aws_profile=config.aws_profile_name,
-            memo_path=config.resolved_cache_dir() / "proven-versions.sqlite",
-        )
-    tag = f"v{result.version}"
-    storage = getattr(preview.new_metadata, "storage", None)
-    prefix_clause = ""
-    if storage is not None and getattr(storage, "bucket", None):
-        prefix = (getattr(storage, "prefix", None) or "").strip("/")
-        prefix_clause = f", s3://{storage.bucket}/{prefix}/" if prefix else f", s3://{storage.bucket}/"
-    pr_label = "updated PR" if result.pr_reused else "PR"
-    pr_clause = f", {pr_label} {result.pr_url}" if result.pr_url else ", PR (local)"
+    if done.multipart:
+        reporter.warn("multipart files' checksums couldn't be compared without them in the cache; "
+                      "their S3 version IDs fix the exact objects")
+    if done.state == "already" and done.version != done.previous:
+        # A tag made by hand: the catalog reads mint.version, so it would never show this one.
+        reporter.warn(f"metadata.json's mint.version is {done.previous}, not {done.version}, so the catalog keeps "
+                      f"showing {done.previous}: set it to {done.version}, commit, then git push")
+    tag, short = f"v{done.version}", done.commit[:7]
     if reporter.json_mode:
-        reporter.result(
-            {
-                "project": preview.project_name,
-                "version": result.version,
-                "tag": tag,
-                "pr_url": result.pr_url,
-            }
-        )
+        reporter.result({"project": done.name, "version": done.version, "tag": tag, "state": done.state,
+                         "branch": done.branch, "commit": done.commit, "dry_run": done.dry_run})
+        return 0
+    data = "the data at HEAD is on S3 (mintd check --remote --all)" if done.tracks_data else "it tracks no data"
+    if done.state == "already":
+        reporter.info(f"already released: {tag} is on origin at HEAD")
+    elif done.dry_run and done.state == "tag_only":
+        reporter.info(f"release {done.name} {tag} at {short} on {done.branch}: tag only, no version commit; {data}")
+        reporter.info("(dry run: nothing written)")
+    elif done.dry_run:
+        reporter.info(f"release {done.name} {done.previous} -> {done.version} from {done.branch} at {short}: {data}")
+        reporter.info("(dry run: nothing written)")
     else:
-        reporter.success(
-            f"✓ published {preview.project_name} v{result.version} — tag {tag}{pr_clause}{prefix_clause}"
-        )
+        reporter.success(f"✓ released {done.name} {tag}: the commit and tag {tag} are on origin/{done.branch}; "
+                         f"the catalog shows {done.version} after its next run")
     return 0
-
-
-def _render_publish_preview(reporter: Reporter, preview: PublishPreview) -> None:
-    reporter.info(f"About to publish {preview.project_name} @ v{preview.current_version} → v{preview.new_version}")
-    reporter.info("")
-    reporter.info(f"Working tree:    {preview.working_tree_commit} ({'clean' if preview.working_tree_clean else 'DIRTY'})")
-    reporter.info(f"Primary output:  {preview.primary_path}")
-    reporter.info("Outputs:")
-    for out in preview.outputs:
-        prefix = "[primary]" if out.path == preview.primary_path else " - "
-        reporter.info(f"  {prefix} {out.path} {' - ' + out.description if out.description else ''}")
-    
-    catalog_diff_msg = (
-        f"{len(preview.catalog_diff)} field(s) changed" if not preview.first_publish 
-        else "first publish — no prior catalog entry"
-    )
-    reporter.info(f"Catalog diff:    {catalog_diff_msg}")
-    for change in preview.catalog_diff:
-        reporter.info(f"  - {change.field_path}: {change.before!r} → {change.after!r}")
-    if preview.unpinned:
-        reporter.info("Not yet pinned (this publish's dvc push must record the S3 version IDs, or the release stops after it):")
-        for message in preview.unpinned:
-            reporter.info(f"  - {message}")
-    reporter.info("")
-
-
-def _prompt_publish_confirm(
-    reporter: Reporter, 
-    prompt_fn: Callable[[str], str] = input, 
-    isatty_fn: Callable[[], bool] = lambda: sys.stdin is not None and sys.stdin.isatty()  # None: stdin closed
-) -> bool:
-    if not isatty_fn():
-        raise PublishNonInteractive("publish is interactive without --yes")
-    
-    try:
-        resp = prompt_fn("Continue? [y/N]: ").strip().lower()
-        return resp in ("y", "yes")
-    except EOFError:
-        return False
 
 
 def _handle_config_show(args: argparse.Namespace) -> int:

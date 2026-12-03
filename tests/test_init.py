@@ -541,6 +541,40 @@ def test_init_resumes_storage_after_rollback(tmp_path: Path) -> None:
     assert not sentinel.exists()
 
 
+def test_init_rolls_back_a_dvc_init_cut_short_and_the_rerun_runs_it_again(tmp_path: Path) -> None:
+    """A dvc init that runs out of time can leave a .dvc/, and a resume skips dvc init when one exists."""
+    class _CutShort(_FakeInitOps):
+        def dvc_init(self, target_dir: Path) -> None:
+            (target_dir / ".dvc").mkdir()
+            (target_dir / ".dvc" / "config").write_text("", encoding="utf-8")
+            raise InitOpError("dvc init timed out after 30s (timeouts.fast)")
+
+    project_path = tmp_path / "data_foo"
+    cut = _CutShort()
+    with pytest.raises(InitOpError):
+        init_project(project_type="data", name="foo", target_dir=tmp_path, ops=cut)
+    assert not (project_path / ".dvc").exists()
+    assert cut.git_unstage_calls == [(project_path, [".dvc"])]
+    assert (project_path / ".mintd-init-incomplete").exists()
+
+    rerun = _FakeInitOps()
+    init_project(project_type="data", name="foo", target_dir=tmp_path, ops=rerun)
+    assert rerun.dvc_calls == [project_path]
+    assert not (project_path / ".mintd-init-incomplete").exists()
+
+def test_init_leaves_a_users_dvc_file_alone_when_dvc_init_fails(tmp_path: Path) -> None:
+    """A committed file named .dvc makes dvc init fail; the rollback is only for a .dvc/ this init made."""
+    class _Refuses(_FakeInitOps):
+        def dvc_init(self, target_dir: Path) -> None:
+            raise InitOpError("dvc init failed: '.dvc' exists")
+
+    (tmp_path / ".dvc").write_text("the user's own file\n", encoding="utf-8")
+    refuses = _Refuses()
+    with pytest.raises(InitOpError):
+        init_project(project_type="data", name="foo", target_dir=tmp_path, use_current_repo=True, ops=refuses)
+    assert (tmp_path / ".dvc").read_text(encoding="utf-8") == "the user's own file\n"
+    assert refuses.git_unstage_calls == []
+
 def _complete_tree(tmp_path: Path, *, full_name: str = "data_foo") -> Path:
     """Render a full scaffold so the resume predicate is actually reachable.
 
@@ -1847,3 +1881,41 @@ def test_dvc_remote_add_version_aware_failure_raises_init_op_error(
             profile=None,
         )
 
+
+_REMOTE = dict(name="data_z", url="s3://b/k/", default=True, endpoint="https://s3.example", profile="mintd")
+_STEPS = [  # (the call, a word only its timed-out command has, the step it names)
+    (lambda ops, d: ops.git_init(d), "init", "git init"),
+    (lambda ops, d: ops.git_add(d, [".dvc/config"]), "add", "git add"),
+    (lambda ops, d: ops.dvc_init(d), "init", "dvc init"),
+    (lambda ops, d: ops.dvc_init(d), "cache.type", "dvc config cache.type"),
+    (lambda ops, d: ops.dvc_remote_add(d, **_REMOTE), "add", "dvc remote add"),
+    (lambda ops, d: ops.dvc_remote_add(d, **_REMOTE), "endpointurl", "dvc remote modify endpoint"),
+    (lambda ops, d: ops.dvc_remote_add(d, **_REMOTE), "profile", "dvc remote modify profile"),
+    (lambda ops, d: ops.dvc_remote_add(d, **_REMOTE), "version_aware", "dvc remote modify version_aware"),
+]
+
+
+@pytest.mark.parametrize("call, word, step", _STEPS, ids=[step for *_, step in _STEPS])
+def test_subprocess_init_ops_turns_a_timeout_into_one_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call, word: str, step: str,
+) -> None:
+    """Each git and dvc call init makes runs at the given limit, and running out of it is an InitOpError."""
+    import subprocess
+    from mintd._dvc_invoke import dvc_env
+    from mintd._git_invoke import git_env
+    from mintd._init_ops import SubprocessInitOps
+
+    limits: list[float] = []
+
+    def fake_run(argv, **kwargs):
+        limits.append(kwargs["timeout"])
+        assert kwargs["env"] == (git_env() if argv[0] == "git" else dvc_env())  # the runner passes its caller's env on
+        if word in argv:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(InitOpError, match=rf"^{step} timed out after 7s \(timeouts\.fast\)$") as exc:
+        call(SubprocessInitOps(timeout=7), tmp_path)
+    assert set(limits) == {7}
+    assert "--set timeouts.fast=" in exc.value.hint and "mintd init again" in exc.value.hint

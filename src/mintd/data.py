@@ -760,7 +760,7 @@ def _resolve_targets_in_clone(
                     "the outs listed are what DVC tracks, not catalog outputs\n"
                     "pass --all to clone everything DVC tracks\n"
                     "or ask the producer to run 'mintd check'\n"
-                    "then 'mintd registry update'"
+                    "then push the fix: the catalog job updates the entry"
                 ),
             )
         declared_rel = normalize_target(declared)
@@ -1004,7 +1004,7 @@ def clone_and_pull_product(
                 f"out does not contain it at this rev; nothing was pulled for it",
                 hint=(
                     "the declaration is stale: have the producer re-run "
-                    "'mintd check' and 'mintd registry update'; "
+                    "'mintd check' and push the fix (the catalog job updates the entry); "
                     f"the clone is kept — run 'mintd data pull' inside "
                     f"{resolved_dest.name}/ to land the whole directory out instead"
                 ),

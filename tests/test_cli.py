@@ -12,6 +12,7 @@ import ast
 import builtins
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -122,7 +123,7 @@ def recording_reporter(monkeypatch: pytest.MonkeyPatch):
 
 
 def _git_repo(path: Path) -> None:
-    """Commit everything in ``path``: `registry register` refuses a project
+    """Commit everything in ``path``: `register` refuses a project
     outside git, or one with anything uncommitted."""
     from tests._harness.git import _git
 
@@ -961,7 +962,7 @@ def test_registry_register_prints_result(
 ) -> None:
     shutil.copy(MINIMAL, tmp_path / "metadata.json")
     _git_repo(tmp_path)  # register needs the project committed
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     captured = capsys.readouterr()
     out_combined = captured.out + captured.err  # Reporter writes to stderr
     assert rc == 0
@@ -969,49 +970,24 @@ def test_registry_register_prints_result(
     assert "Registration PR" in out_combined or "Registered" in out_combined
 
 
-def test_registry_update_prints_diff(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    patched_clients,
-) -> None:
-    client, _ = patched_clients
-    _register_demo_map(client, primary="outputs/old.parquet")
-    # Build a slightly different metadata.json to update with
-    data = json.loads(MINIMAL.read_text(encoding="utf-8"))
-    data["project"]["name"] = "demo-map"
-    data["project"]["full_name"] = "data_demo-map"
-    data["repository"]["github_url"] = "https://github.com/example-org/demo-map"
-    data["data_products"]["primary"] = "outputs/new.parquet"
-    (tmp_path / "metadata.json").write_text(json.dumps(data))
-    rc = cli.main(["registry", "update", str(tmp_path)])
-    captured = capsys.readouterr()
-    out_combined = captured.out + captured.err  # Reporter writes to stderr
-    assert rc == 0
-    assert "→" in out_combined
-
-
 @pytest.mark.parametrize("refused_before_git", [True, False])
-def test_a_gh_failed_registry_update_keeps_its_own_hint(
+def test_a_gh_failed_register_keeps_its_own_hint(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], patched_clients, monkeypatch: pytest.MonkeyPatch,
     refused_before_git: bool,
 ) -> None:
     from mintd._registry_git_ops import GitHubAccessMissing
 
     client, _ = patched_clients
-    _register_demo_map(client, primary="outputs/old.parquet")
-    data = json.loads(MINIMAL.read_text(encoding="utf-8"))
-    data["project"]["name"] = "demo-map"
-    data["project"]["full_name"] = "data_demo-map"
-    data["data_products"]["primary"] = "outputs/new.parquet"
-    (tmp_path / "metadata.json").write_text(json.dumps(data))
+    shutil.copy(MINIMAL, tmp_path / "metadata.json")
+    _git_repo(tmp_path)
 
     def refused(*args: Any, **kwargs: Any) -> None:
         if refused_before_git:
             raise GitHubAccessMissing("git@github.com:example-lab/registry", hint="THE GH FIX")
         raise GitOpError(["git", "push"], "remote: Repository not found.", hint="THE GH FIX")
 
-    monkeypatch.setattr(client, "update", refused)
-    assert cli.main(["registry", "update", str(tmp_path)]) == 1
+    monkeypatch.setattr(client, "register", refused)
+    assert cli.main(["register", str(tmp_path)]) == 1
     err = " ".join(capsys.readouterr().err.split())
     assert "THE GH FIX" in err and "network access to the registry" not in err
 
@@ -1039,49 +1015,16 @@ def _write_v1_metadata(tmp_path: Path) -> None:
     )
 
 
-def test_cli_registry_update_v1_schema_emits_migrate_hint(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    patched_clients,
-) -> None:
-    """v1 metadata.json → exit 1, hint contains `mintd update metadata`, no Traceback."""
-    _write_v1_metadata(tmp_path)
-    rc = cli.main(["registry", "update", str(tmp_path)])
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "mintd update metadata" in err
-    assert "Traceback" not in err
-
-
 def test_cli_registry_register_v1_schema_emits_migrate_hint(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     patched_clients,
 ) -> None:
     _write_v1_metadata(tmp_path)
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     err = capsys.readouterr().err
     assert rc == 1
     assert "mintd update metadata" in err
-    assert "Traceback" not in err
-
-
-def test_cli_registry_update_v2_validation_error_renders_clean(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    patched_clients,
-) -> None:
-    """A v2-shaped file with a missing required field → exit 1 with
-    'N field error(s)' and the mintd check hint; no Traceback."""
-    (tmp_path / "metadata.json").write_text(
-        json.dumps({"schema_version": "2.0", "project": {"name": "x"}}),
-        encoding="utf-8",
-    )
-    rc = cli.main(["registry", "update", str(tmp_path)])
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "field error" in err
-    assert "mintd check" in err
     assert "Traceback" not in err
 
 
@@ -1094,7 +1037,7 @@ def test_cli_registry_register_v2_validation_error_renders_clean(
         json.dumps({"schema_version": "2.0", "project": {"name": "x"}}),
         encoding="utf-8",
     )
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     err = capsys.readouterr().err
     assert rc == 1
     assert "field error" in err
@@ -1102,34 +1045,13 @@ def test_cli_registry_register_v2_validation_error_renders_clean(
     assert "Traceback" not in err
 
 
-def test_cli_registry_update_catalog_not_found_includes_register_hint(
+def test_cli_register_catalog_already_exists_says_the_catalog_job_keeps_it_current(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     patched_clients,
 ) -> None:
-    """`registry update` on an unregistered project → exit 1 + register hint."""
-    shutil.copy(MINIMAL, tmp_path / "metadata.json")
-    client, _ = patched_clients
-
-    def _raise(*a: Any, **kw: Any) -> None:
-        raise CatalogNotFound("never-registered")
-
-    monkeypatch.setattr(client, "update", _raise)
-
-    rc = cli.main(["registry", "update", str(tmp_path)])
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "mintd registry register" in err
-
-
-def test_cli_registry_register_catalog_already_exists_includes_update_hint(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    patched_clients,
-) -> None:
-    """`registry register` on already-registered project → exit 1 + update hint."""
+    """`register` on an already-registered project: exit 1, and the hint says the catalog job keeps the entry current."""
     shutil.copy(MINIMAL, tmp_path / "metadata.json")
     _git_repo(tmp_path)  # register needs the project committed
     client, _ = patched_clients
@@ -1140,10 +1062,10 @@ def test_cli_registry_register_catalog_already_exists_includes_update_hint(
     monkeypatch.setattr(client, "register", _raise)
     monkeypatch.setattr("mintd.cli.check_project", lambda *a, **kw: [])
 
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     err = capsys.readouterr().err
     assert rc == 1
-    assert "mintd registry update" in err
+    assert "the catalog job keeps an existing entry up to date" in err and "registry update" not in err
 
 
 def test_cli_registry_register_blocks_on_check_project_errors(
@@ -1173,7 +1095,7 @@ def test_cli_registry_register_blocks_on_check_project_errors(
 
     monkeypatch.setattr(client, "register", must_not_call)
 
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     captured = capsys.readouterr()
     assert rc == 1
     assert "storage.bucket is empty" in captured.out + captured.err
@@ -1187,7 +1109,7 @@ def test_cli_registry_register_passes_through_when_check_clean(
     shutil.copy(MINIMAL, tmp_path / "metadata.json")
     _git_repo(tmp_path)  # register needs the project committed
     monkeypatch.setattr("mintd.cli.check_project", lambda *a, **kw: [])
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     assert rc == 0
 
 
@@ -1395,11 +1317,60 @@ def test_the_verbose_and_quiet_help_say_what_each_shows() -> None:
     assert helps["quiet"] == "Hide info lines and progress; warnings, errors and results still show"
 
 
-def test_publishs_version_argument_is_not_the_version_flag() -> None:
-    """`--version` stores into `show_version`: publish's positional `version`
-    shares the namespace, and `mintd publish 1.2.3` must still publish."""
-    args = cli._build_parser().parse_args(["publish", "1.2.3"])
-    assert (args.version, args.show_version, args._handler) == ("1.2.3", False, cli._handle_publish)
+def test_releases_version_argument_is_not_the_version_flag() -> None:
+    """`--version` stores into `show_version`: release's positional `version`
+    shares the namespace, and `mintd release 1.2.3` must still release."""
+    args = cli._build_parser().parse_args(["release", "1.2.3"])
+    assert (args.version, args.show_version, args._handler) == ("1.2.3", False, cli._handle_release)
+
+
+@pytest.mark.parametrize(("argv", "verb", "names"), [
+    (["publish"], "publish", "mintd release"),
+    (["-v", "publish", "1.2.3", "--yes"], "publish", "mintd release"),
+    (["registry", "update", "."], "registry update", "a pull request to the registry"),
+    (["--json", "registry", "update", "--dry-run"], "registry update", "a pull request to the registry"),
+])
+def test_a_removed_verb_says_what_replaced_it_and_exits_64(
+    argv: list[str], verb: str, names: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Every old spelling, flags and all, gets one line naming the replacement,
+    not argparse's "invalid choice". Mutation: drop the intercept in `main` -> red."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    assert exc.value.code == 64
+    err = capsys.readouterr().err
+    assert err.startswith(f"mintd {verb} was removed;")
+    assert names in err and "invalid choice" not in err
+
+
+def test_retired_reads_only_the_leading_words() -> None:
+    """The verb is the first one or two words that aren't flags: a product or a
+    path named like a removed verb is not one, and neither is `update metadata`."""
+    assert (cli._retired(["--no-color", "registry", "update"]) or "").startswith("mintd registry update was removed;")
+    for argv in (["registry", "status", "publish"], ["data", "push", "publish"], ["update", "metadata"],
+                 ["release"], ["registry", "register"], []):
+        assert cli._retired(argv) is None, argv
+
+
+def test_no_text_in_mintd_names_a_removed_verb() -> None:
+    """A hint or message naming a removed verb sends the user to an error. The
+    intercept builds its lines from `_RETIRED`'s words, so nothing spells them.
+    Mutation: put `'mintd registry update'` back in clone's stale-declaration hint -> red."""
+    removed = re.compile(r"registry (update|register)\b|mintd publish\b")
+    found = [f"{path.name}:{n}" for path in sorted(Path("src/mintd").rglob("*"))
+             if path.is_file() and path.suffix in {".py", ".j2", ".md", ".txt"}
+             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if removed.search(line)]
+    assert found == []
+
+
+def test_registry_register_is_gone_with_no_pointer(capsys: pytest.CaptureFixture[str]) -> None:
+    """`register` moved to the top level outright: the old spelling is argparse's
+    unknown choice, with no line pointing at the new one."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["registry", "register", "."])
+    assert exc.value.code == 64
+    err = capsys.readouterr().err
+    assert "invalid choice" in err and "was removed" not in err
 
 
 def test_python_m_mintd_version_smoke(release_cache) -> None:
@@ -2369,6 +2340,27 @@ def test_init_enclave_skips_dvc_in_output(
     assert patched_init_ops.dvc_calls == []
 
 
+def test_cli_init_honours_timeouts_fast_and_a_timeout_is_an_error_and_a_hint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `timeouts: {fast: 7}`, init's git init runs at 7 s, and running out of time exits 1 without a traceback."""
+    import subprocess
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "config.yaml").write_text("timeouts:\n  fast: 7\n", encoding="utf-8")
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(cfg))
+    limits: list[float] = []
+
+    def fake_run(argv, **kwargs):
+        limits.append(kwargs["timeout"])
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert cli.main(["init", "enclave", "ws", "--path", str(tmp_path)]) == 1
+    assert limits == [7]
+    error, hint = capsys.readouterr().err.splitlines()
+    assert error.startswith("error: ") and hint.startswith("  hint: ")
+
 def test_init_existing_metadata_exits_one(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -2445,100 +2437,6 @@ def test_init_rejects_invalid_lang(
     assert "ocaml" in err or "invalid choice" in err
 
 
-# ---------------------------------------------------------------------------
-# Slice 15 — mintd publish
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def patched_git_ops(monkeypatch: pytest.MonkeyPatch):
-    from tests._fakes.registry_git_ops import _FakeRegistryGitOps
-    fake = _FakeRegistryGitOps()
-    monkeypatch.setattr("mintd.cli._resolve_git_ops", lambda cfg, **_: fake)
-    return fake
-
-
-def _init_git_in(path: Path) -> None:
-    """Initialize a git repo in `path` so the slice-15 working-tree check passes.
-
-    With a bare origin alongside it: `publish` pushes the bump commit and the
-    release tag there before writing the catalog entry, so a project with
-    nowhere to push cannot publish.
-    """
-    subprocess.run(["git", "init", "-q"], cwd=path, check=True)
-    subprocess.run(
-        ["git", "-c", "user.email=test@mintd", "-c", "user.name=test",
-         "commit", "--allow-empty", "-q", "-m", "init"],
-        cwd=path, check=True,
-    )
-    origin = path.parent / f"{path.name}-origin.git"
-    subprocess.run(["git", "init", "--bare", "-q", str(origin)], check=True)
-    subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=path, check=True)
-    subprocess.run(["git", "push", "-q", "-u", "origin", "HEAD"], cwd=path, check=True)
-
-
-def test_cli_publish_dry_run_renders_diff(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    patched_clients,
-    patched_git_ops,
-) -> None:
-    client, _ = patched_clients
-    metadata = _register_demo_map(client)
-    metadata.data_products.primary = "data/final/"
-    (tmp_path / "metadata.json").write_text(metadata.model_dump_json(indent=2))
-    _init_git_in(tmp_path)
-
-    rc = cli.main(["publish", "--dry-run", "--path", str(tmp_path)])
-
-    # --dry-run writes preview to stderr
-    err = capsys.readouterr().err
-    assert rc == 0
-    assert "About to publish" in err
-    assert "Primary output:" in err
-
-def test_cli_publish_dry_run_names_the_outputs_its_push_must_pin(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    patched_clients,
-    patched_git_ops,
-) -> None:
-    """`check` errors on an unpinned output; publish lets it through because
-    its own push is what pins it. The preview says so instead of a silent
-    exit 0 that disagrees with `check`.
-
-    Mutation: drop the `preview.unpinned` block in `_render_publish_preview`
-    -> reddens.
-    """
-    shutil.copy(MINIMAL, tmp_path / "metadata.json")
-    stage_undeliverable_primary(tmp_path)
-    _init_git_in(tmp_path)
-
-    rc = cli.main(["publish", "--dry-run", "--path", str(tmp_path)])
-
-    err = capsys.readouterr().err
-    assert rc == 0
-    assert "Not yet pinned" in err
-    assert "'data/final/' cannot be delivered by 'mintd data import'" in err
-
-
-def test_cli_publish_blocked_by_check_errors_exits_one(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    patched_clients,
-    patched_git_ops,
-) -> None:
-    # No metadata.json → check_project emits an error finding → publish blocked.
-    _init_git_in(tmp_path)
-
-    rc = cli.main(["publish", "--dry-run", "--path", str(tmp_path)])
-
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "error:" in err
-
-
-
 def _outputs_missing_their_fields(project: Path) -> None:
     """metadata.json whose one output gives only its path, as a producer
     writing it by hand might: description and primary missing."""
@@ -2562,73 +2460,6 @@ def test_check_text_names_the_field_of_a_finding_with_no_file(
     for field in ("description", "primary"):
         assert f"data_products.outputs[0].{field}: Field required" in out, out
     assert "<project>: Field required" not in out
-
-
-def test_cli_publish_blocked_names_the_field_of_a_finding_with_no_file(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched_clients, patched_git_ops
-) -> None:
-    """publish's blocked list printed `<project>: Field required` too.
-    Mutation that turns it red: its line back to `f.source or "<project>"`."""
-    _outputs_missing_their_fields(tmp_path)
-    _init_git_in(tmp_path)
-
-    rc = cli.main(["publish", "--dry-run", "--path", str(tmp_path)])
-
-    captured = capsys.readouterr()
-    assert rc == 1
-    assert "data_products.outputs[0].description: Field required" in captured.out + captured.err, captured
-
-def test_cli_publish_blocked_list_prints_a_multi_line_hint_aligned(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched_clients, patched_git_ops
-) -> None:
-    """publish's blocked list prints a finding's hint of several lines with
-    each line under the first, after the 💡, as check does: here the hint for
-    a file placed in a tracked folder (an empty `.dir`) and not recorded.
-
-    Mutation: publish's renderer back to one f-string -> red."""
-    stage_dvc_project(tmp_path)
-    (tmp_path / "data" / "final").mkdir(parents=True)
-    (tmp_path / "data" / "final.dvc").write_text(
-        "outs:\n- md5: d751713988987e9331980363e24189ce.dir\n  size: 0\n  nfiles: 0\n  hash: md5\n  path: final\n")
-    (tmp_path / "data" / "final" / "placed.csv").write_text("p\n")
-    _init_git_in(tmp_path)
-
-    rc = cli.main(["publish", "--dry-run", "--path", str(tmp_path)])
-
-    lines = capsys.readouterr().err.splitlines()
-    assert rc == 1
-    i = lines.index("    💡 to record the folder again: mintd data add data/final")
-    assert lines[i + 1:i + 3] == ["       to leave a file out instead, list it in .dvcignore",
-                                  "       then check again: mintd check"]
-
-
-def test_cli_publish_full_flow_calls_each_op(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    patched_clients,
-    patched_git_ops,
-) -> None:
-    client, dvc_ops = patched_clients
-    metadata = _register_demo_map(client)
-    # Ensure it's publish-valid
-    metadata.data_products.primary = "data/final/"
-    (tmp_path / "metadata.json").write_text(metadata.model_dump_json(indent=2))
-    _init_git_in(tmp_path)
-    # Stage the metadata so the working tree is clean.
-    subprocess.run(["git", "add", "metadata.json"], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["git", "-c", "user.email=test@mintd", "-c", "user.name=test",
-         "commit", "-q", "-m", "add metadata"],
-        cwd=tmp_path, check=True,
-    )
-
-    rc = cli.main(["publish", "--path", str(tmp_path), "--yes"])
-
-    assert rc == 0
-    # dvc push called
-    assert len(dvc_ops.push_calls) >= 1
-    # git tag called
-    assert len(patched_git_ops.tag_calls) >= 1
 
 
 # ---------------------------------------------------------------------------
@@ -3215,68 +3046,29 @@ def test_cli_config_setup_from_stdin(
     """--from - reads stdin (sentinel translated to None in apply_from_file)."""
     import io as _io
     target = tmp_path / "cfg.yaml"
-    monkeypatch.setattr("sys.stdin", _io.StringIO("registry_url: piped\n"))
+    monkeypatch.setattr("sys.stdin", _io.TextIOWrapper(_io.BytesIO(b"registry_url: piped\n")))
     monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
     rc = cli.main(["config", "setup", "--path", str(target), "--from", "-"])
     assert rc == 0
     assert "registry_url: piped" in target.read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
-# Slice 32 — publish preview gate + --yes
-# ---------------------------------------------------------------------------
-
-def test_cli_publish_yes_flag_skips_prompt(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    patched_clients,
-    patched_git_ops,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("stdin, source", [(b"", "-"), ("registry_url: new\n".encode("utf-16"), "-"), (b"", "new.yaml")],
+                         ids=["empty stdin", "utf-16 stdin", "utf-16 file"])
+def test_cli_config_setup_from_unreadable_input_exits_1_and_keeps_the_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, stdin: bytes, source: str,
 ) -> None:
-    """Slice 32: --yes bypasses the interactive preview prompt."""
-    client, _ = patched_clients
-    metadata = _register_demo_map(client)
-    metadata.data_products.primary = "data/final/"
-    (tmp_path / "metadata.json").write_text(metadata.model_dump_json(indent=2))
-    _init_git_in(tmp_path)
-    subprocess.run(["git", "add", "metadata.json"], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["git", "-c", "user.email=test@mintd", "-c", "user.name=test",
-         "commit", "-q", "-m", "add metadata"],
-        cwd=tmp_path, check=True,
-    )
-    # input() should NOT be called.
-    def _explode(_prompt):
-        raise AssertionError("input() called despite --yes")
-    monkeypatch.setattr("builtins.input", _explode)
-    rc = cli.main(["publish", "--path", str(tmp_path), "--yes"])
-    assert rc == 0
-
-
-def test_cli_publish_non_tty_without_yes_errors(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    patched_clients,
-    patched_git_ops,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Slice 32: non-TTY without --yes exits 1 with an actionable hint."""
-    client, _ = patched_clients
-    metadata = _register_demo_map(client)
-    metadata.data_products.primary = "data/final/"
-    (tmp_path / "metadata.json").write_text(metadata.model_dump_json(indent=2))
-    _init_git_in(tmp_path)
-    subprocess.run(["git", "add", "metadata.json"], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["git", "-c", "user.email=test@mintd", "-c", "user.name=test",
-         "commit", "-q", "-m", "add metadata"],
-        cwd=tmp_path, check=True,
-    )
+    """`gh api … | mintd config setup --from -` when gh prints nothing, or a file PowerShell 5.1's `>` wrote."""
+    import io as _io
+    monkeypatch.chdir(tmp_path)
+    Path("cfg.yaml").write_text("registry_url: kept\n", encoding="utf-8")
+    Path("new.yaml").write_bytes("registry_url: new\n".encode("utf-16"))
+    monkeypatch.setattr("sys.stdin", _io.TextIOWrapper(_io.BytesIO(stdin), encoding="utf-8"))
     monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
-    rc = cli.main(["publish", "--path", str(tmp_path)])
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "--yes" in err or "interactive" in err.lower()
+    assert cli.main(["config", "setup", "--path", "cfg.yaml", "--from", source]) == 1
+    [line] = capsys.readouterr().err.splitlines()
+    assert ("stdin" if source == "-" else source) in line
+    assert Path("cfg.yaml").read_text(encoding="utf-8") == "registry_url: kept\n"
 
 
 # ---------------------------------------------------------------------------
@@ -3852,25 +3644,6 @@ def test_cli_data_import_json_mode_no_checkmark_on_stdout(
     assert payload["total_bytes"] == 4096
 
 
-def test_cli_registry_update_success_names_changed_fields(
-    tmp_path: Path, patched_clients, recording_reporter
-) -> None:
-    client, _ = patched_clients
-    _register_demo_map(client, primary="outputs/old.parquet")
-    data = json.loads(MINIMAL.read_text(encoding="utf-8"))
-    data["project"]["name"] = "demo-map"
-    data["project"]["full_name"] = "data_demo-map"
-    data["repository"]["github_url"] = "https://github.com/example-org/demo-map"
-    data["data_products"]["primary"] = "outputs/new.parquet"
-    (tmp_path / "metadata.json").write_text(json.dumps(data))
-    rc = cli.main(["registry", "update", str(tmp_path)])
-    assert rc == 0
-    msg = recording_reporter.events_of("success")[-1][1]
-    assert "updated demo-map" in msg
-    assert "field(s)" in msg
-    assert "primary" in msg
-
-
 def test_cli_config_validate_success_shows_target_and_latency(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recording_reporter
 ) -> None:
@@ -3924,32 +3697,6 @@ def test_cli_check_clean_footer_says_no_issues(
     assert rc == 0
     assert "no issues found" in out
 
-
-def test_cli_publish_success_echoes_tag_and_pr(
-    tmp_path: Path,
-    recording_reporter,
-    patched_clients,
-    patched_git_ops,
-) -> None:
-    client, dvc_ops = patched_clients
-    metadata = _register_demo_map(client)
-    metadata.data_products.primary = "data/final/"
-    (tmp_path / "metadata.json").write_text(metadata.model_dump_json(indent=2))
-    _init_git_in(tmp_path)
-    subprocess.run(["git", "add", "metadata.json"], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["git", "-c", "user.email=test@mintd", "-c", "user.name=test",
-         "commit", "-q", "-m", "add metadata"],
-        cwd=tmp_path, check=True,
-    )
-
-    rc = cli.main(["publish", "--path", str(tmp_path), "--yes"])
-
-    assert rc == 0
-    msg = recording_reporter.events_of("success")[-1][1]
-    assert "published demo-map" in msg
-    assert "tag v" in msg
-    assert "PR" in msg
 
 def test_cli_data_pull_error_count_exits_nonzero_with_summary_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_clients, recording_reporter
@@ -4129,184 +3876,60 @@ def test_cli_data_clone_zero_pull_errors_keeps_success_line(
 # --- registry branch collisions never reach the user as a traceback --------
 
 
-def _publishable_project(tmp_path: Path, client) -> None:
-    metadata = _register_demo_map(client)
-    metadata.data_products.primary = "data/final/"
-    (tmp_path / "metadata.json").write_text(metadata.model_dump_json(indent=2))
-    _init_git_in(tmp_path)
-    subprocess.run(["git", "add", "metadata.json"], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["git", "-c", "user.email=test@mintd", "-c", "user.name=test",
-         "commit", "-q", "-m", "add metadata"],
-        cwd=tmp_path, check=True,
-    )
-
-
-def test_cli_publish_registry_branch_exists_exits_one_with_hint(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    recording_reporter,
-    patched_clients,
-    patched_git_ops,
-) -> None:
-    """The field crash: a push rejected because the branch already carries an
-    open PR must surface as one error + hint naming what already landed."""
-    from mintd._registry_git_ops import RegistryBranchExists
-
-    client, _ = patched_clients
-    _publishable_project(tmp_path, client)
-
-    def _raise(*a: Any, **kw: Any) -> None:
-        raise RegistryBranchExists(
-            ["git", "push"], "! [rejected] update/demo-map (fetch first)",
-            "update/demo-map",
-        )
-
-    monkeypatch.setattr(client, "update", _raise)
-
-    rc = cli.main(["publish", "--path", str(tmp_path), "--yes"])
-
-    assert rc == 1
-    errs = recording_reporter.events_of("error")
-    assert len(errs) == 1
-    _, msg, hint = errs[0]
-    assert hint is not None
-    assert "update/demo-map" in hint
-    assert "tag v" in hint
-    # The retry advice must be runnable. The failing run already made the tag
-    # and pushed it, so the rerun adopts it; telling the user to delete it
-    # would be advice to undo a ref consumers can already see.
-    assert "git tag -d" not in hint
-    assert "idempotent" in hint
-    assert "Traceback" not in capsys.readouterr().err
-
-
-def test_cli_publish_unreachable_registry_exits_one_with_hint(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    recording_reporter,
-    patched_clients,
-    patched_git_ops,
-) -> None:
-    """The read half of the same crash. `prepare_publish` reaches
-    `client.fetch` for the preview's catalog diff; `GitCatalogClient.fetch`
-    refreshes the registry clone, so an offline or VPN-gated registry raises
-    `GitOpError` there. `_handle_publish` caught only `PublishError`, and
-    `main()` caught neither — publish exited through a raw traceback on
-    every project without an enclave manifest.
-
-    Mutation: drop the `except GitOpError` arm in `prepare_publish` -> this
-    reddens (`main` renders the GitOpError with its git-auth hint, not the
-    registry_url one).
-    """
-    client, dvc_ops = patched_clients
-    _publishable_project(tmp_path, client)
-
-    def _unreachable(*a: Any, **kw: Any) -> None:
-        raise GitOpError(["git", "fetch"], "fatal: Could not resolve host: github.com")
-
-    monkeypatch.setattr(client, "fetch", _unreachable)
-
-    rc = cli.main(["publish", "--path", str(tmp_path), "--yes"])
-
-    assert rc == 1
-    errs = recording_reporter.events_of("error")
-    assert len(errs) == 1
-    _, msg, hint = errs[0]
-    assert "Could not resolve host" in msg
-    assert hint is not None and "registry_url" in hint
-    # Refused before any side effect: no upload, no tag on the producer repo.
-    assert dvc_ops.push_calls == []
-    assert patched_git_ops.tag_calls == []
-
-
-def test_cli_registry_update_branch_exists_names_branch(
+def test_cli_register_branch_exists_names_branch(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     recording_reporter,
     patched_clients,
 ) -> None:
-    """`mintd registry update` is guarded the same way as publish."""
+    """A registration branch the registry already has is an error and a hint, not a traceback."""
     from mintd._registry_git_ops import RegistryBranchExists
 
     shutil.copy(MINIMAL, tmp_path / "metadata.json")
+    _git_repo(tmp_path)
     client, _ = patched_clients
 
     def _raise(*a: Any, **kw: Any) -> None:
         raise RegistryBranchExists(
-            ["git", "push"], "! [rejected] (fetch first)", "update/test_project",
+            ["git", "push"], "! [rejected] (fetch first)", "register/test_project",
         )
 
-    monkeypatch.setattr(client, "update", _raise)
+    monkeypatch.setattr(client, "register", _raise)
 
-    rc = cli.main(["registry", "update", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
 
     assert rc == 1
     errs = recording_reporter.events_of("error")
     assert len(errs) == 1
     _, msg, hint = errs[0]
-    assert "update/test_project" in msg
-    assert hint is not None and "gh pr list" in hint
+    assert "register/test_project" in msg
+    # No PR open on it is the dead end: the hint says how to clear the branch, too.
+    assert hint is not None and "gh pr list" in hint and "--delete register/test_project" in hint
     assert "Traceback" not in capsys.readouterr().err
 
 
-def test_cli_publish_success_names_reused_pr(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    recording_reporter,
-    patched_clients,
-    patched_git_ops,
-) -> None:
-    """The exit-0 half: publishing onto an already-open PR says so, and links
-    the PR that was updated rather than implying a new one was opened."""
-    from mintd.catalog import FieldChange, UpdateResult
-
-    client, _ = patched_clients
-    _publishable_project(tmp_path, client)
-
-    monkeypatch.setattr(
-        client, "update",
-        lambda *a, **kw: UpdateResult(
-            name="demo-map",
-            changes=[FieldChange(field_path="mint.version", before="0.1.0", after="0.1.1")],
-            dry_run=False,
-            pr_number=42,
-            pr_url="https://github.com/example-org/registry/pull/42",
-            pr_reused=True,
-        ),
-    )
-
-    rc = cli.main(["publish", "--path", str(tmp_path), "--yes"])
-
-    assert rc == 0
-    msg = recording_reporter.events_of("success")[-1][1]
-    assert "updated PR" in msg
-    assert "/pull/42" in msg
-
-
-def test_cli_registry_update_gh_unavailable_exits_one_with_hint(
+def test_cli_register_gh_unavailable_exits_one_with_hint(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     recording_reporter,
     patched_clients,
 ) -> None:
-    """`update` now asks `gh pr list` before branching, so a missing or
-    unauthenticated gh surfaces one call earlier than it used to — and must
-    still be an error + hint, not a traceback."""
+    """A missing or unauthenticated gh when register opens its PR is an error
+    and a hint, not a traceback. Mutation: drop register's gh mapping -> red."""
     from mintd._registry_git_ops import GhAuthError
 
     shutil.copy(MINIMAL, tmp_path / "metadata.json")
+    _git_repo(tmp_path)
     client, _ = patched_clients
 
     def _raise(*a: Any, **kw: Any) -> None:
         raise GhAuthError("gh: not authenticated")
 
-    monkeypatch.setattr(client, "update", _raise)
+    monkeypatch.setattr(client, "register", _raise)
 
-    rc = cli.main(["registry", "update", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
 
     assert rc == 1
     errs = recording_reporter.events_of("error")
@@ -4316,44 +3939,11 @@ def test_cli_registry_update_gh_unavailable_exits_one_with_hint(
     assert "Traceback" not in capsys.readouterr().err
 
 
-def test_cli_registry_update_success_names_reused_pr(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    recording_reporter,
-    patched_clients,
-) -> None:
-    """AC2's other half: `mintd registry update` must also say the PR was
-    updated rather than implying it opened a fresh one."""
-    from mintd.catalog import FieldChange, UpdateResult
-
-    shutil.copy(MINIMAL, tmp_path / "metadata.json")
-    client, _ = patched_clients
-
-    monkeypatch.setattr(
-        client, "update",
-        lambda *a, **kw: UpdateResult(
-            name="test_project",
-            changes=[FieldChange(field_path="metadata.description", before="", after="x")],
-            dry_run=False,
-            pr_number=42,
-            pr_url="https://github.com/example-org/registry/pull/42",
-            pr_reused=True,
-        ),
-    )
-
-    rc = cli.main(["registry", "update", str(tmp_path)])
-
-    assert rc == 0
-    msg = recording_reporter.events_of("success")[-1][1]
-    assert "updated PR" in msg
-    assert "/pull/42" in msg
-
-
 # ---------------------------------------------------------------------------
 # P2a (issue13) — the three check_project gates must be handed a catalog client
 #
 # A project with one approved product in enclave_manifest.yaml is blocked from
-# check, publish AND registry register by a finding about mintd's own wiring.
+# check, release AND register by a finding about mintd's own wiring.
 # These tests deliberately do NOT patch `mintd.cli.check_project` — the three
 # existing register tests (:663/:688/:706) do, which is why the suite misses it.
 # ---------------------------------------------------------------------------
@@ -4378,7 +3968,7 @@ def test_registry_register_with_enclave_manifest_reaches_client_register(
 
     monkeypatch.setattr(client, "register", spy)
 
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
 
     assert rc == 0
     assert registered == ["test_project"]
@@ -4560,32 +4150,6 @@ def test_local_data_handlers_never_build_a_catalog_client(
 
     for verb in ("add", "pull", "push", "verify", "remove"):
         assert cli.main(_local_data_argv(verb, tmp_path)) == 0
-
-
-def test_publish_builds_dvc_ops_with_a_reporter(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    recording_reporter,
-) -> None:
-    """`dvc push` is the longest operation mintd performs; without a reporter
-    it streams no progress. Asserted at the SubprocessDvcOps constructor —
-    `patched_clients`' `**_` lambda would swallow the kwarg — and by identity,
-    since a throwaway `Reporter()` would satisfy a not-None check while losing
-    everything `_build_reporter` reads off argv (verbose/quiet/json/no-color)."""
-    captured: dict[str, Any] = {}
-
-    def recorder(**kwargs: Any) -> _FakeDvcOps:
-        captured.update(kwargs)
-        return _FakeDvcOps()
-
-    monkeypatch.setattr("mintd.cli.Config.load", classmethod(lambda cls, path=None: cls()))
-    monkeypatch.setattr("mintd.cli._resolve_catalog_client", lambda cfg, **_: InMemoryCatalogClient())
-    monkeypatch.setattr("mintd.cli.SubprocessDvcOps", recorder)
-
-    cli.main(["publish", "--path", str(tmp_path), "--dry-run"])
-
-    assert captured, "publish never built a SubprocessDvcOps"
-    assert captured["reporter"] is recording_reporter
 
 
 def test_enclave_pull_allows_the_relative_default_manifest(
@@ -5477,21 +5041,19 @@ def test_check_reports_an_unreadable_dvc_lock_without_a_traceback(
 def test_registry_register_refuses_an_output_without_version_ids(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], patched_clients
 ) -> None:
-    """`register` advertises the product and pushes nothing, so unlike
-    `publish` it has no later step that could pin the outputs: the unpinned
-    state blocks it outright. Real `check_project` through the real handler."""
+    """`register` advertises the product and pushes nothing, so it has no
+    later step that could pin the outputs: the unpinned state blocks it
+    outright. Real `check_project` through the real handler."""
     shutil.copy(MINIMAL, tmp_path / "metadata.json")
     stage_undeliverable_primary(tmp_path)
     client, _ = patched_clients
 
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     out = capsys.readouterr().out
 
     assert rc == 1
     assert "cannot be delivered by 'mintd data import'" in out
-    # Following a "publish does it" hint from here burns a version: publish
-    # pushes, commits and tags, then fails on the missing catalog entry.
-    assert "mintd publish" not in out
+    assert "mintd publish" not in out and "mintd release" not in out  # neither pins data
     with pytest.raises(CatalogNotFound):
         client.fetch("test_project")
 
@@ -5515,7 +5077,7 @@ def test_registry_register_refuses_while_a_pointer_differs_from_head(
     """The pointer `mintd data push` rewrote is pinned on disk, so `check`
     passes, but importers read the commit. Register refuses until it is
     committed, and then until an untracked note is committed or ignored: the
-    whole tree counts, as for `publish`; an ignored file does not.
+    whole tree counts, as for `release`; an ignored file does not.
 
     Mutations: delete the `if unseen:` refusal -> arm 1 registers; query
     without untracked files -> `scratch.txt` registers.
@@ -5531,7 +5093,7 @@ def test_registry_register_refuses_while_a_pointer_differs_from_head(
     client, _ = patched_clients
     calls = _spy_on_register(client, monkeypatch)
 
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     err = " ".join(capsys.readouterr().err.split())
     assert rc == 1, err
     assert "data/final.dvc" in err and "commit and push" in err
@@ -5541,15 +5103,15 @@ def test_registry_register_refuses_while_a_pointer_differs_from_head(
 
     _git(["commit", "-q", "-am", "pin"], cwd=tmp_path)
     (tmp_path / "scratch.txt").write_text("not a pointer\n")
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     err = " ".join(capsys.readouterr().err.split())
     assert rc == 1, err
-    assert "uncommitted changes: scratch.txt" in err  # the whole tree, as publish
+    assert "uncommitted changes: scratch.txt" in err  # the whole tree, as release
 
     (tmp_path / ".gitignore").write_text("scratch.txt\n")
     _git(["add", ".gitignore"], cwd=tmp_path)
     _git(["commit", "-q", "-m", "ignore scratch"], cwd=tmp_path)
-    assert cli.main(["registry", "register", str(tmp_path)]) == 0, capsys.readouterr().err
+    assert cli.main(["register", str(tmp_path)]) == 0, capsys.readouterr().err
     assert len(calls) == 1
     client.fetch("test_project")
 
@@ -5568,7 +5130,7 @@ def test_registry_register_names_at_most_eight_files_and_the_count(
     for i in range(9):
         (tmp_path / f"f{i}.txt").write_text("x\n")
 
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     err = " ".join(capsys.readouterr().err.split())
     assert rc == 1, err
     assert "f7.txt … (9 in all)" in err
@@ -5593,7 +5155,7 @@ def test_registry_register_needs_a_git_repository(
     plain = tmp_path / "plain"
     plain.mkdir()
     shutil.copy(MINIMAL, plain / "metadata.json")
-    rc = cli.main(["registry", "register", str(plain)])
+    rc = cli.main(["register", str(plain)])
     err = " ".join(capsys.readouterr().err.split())
     assert rc == 1, err
     assert "not a git repository" in err and "register needs a working git repository" in err
@@ -5602,14 +5164,14 @@ def test_registry_register_needs_a_git_repository(
     unborn.mkdir()
     shutil.copy(MINIMAL, unborn / "metadata.json")
     _git(["init", "-q", "-b", "main"], cwd=unborn)
-    rc = cli.main(["registry", "register", str(unborn)])
+    rc = cli.main(["register", str(unborn)])
     err = " ".join(capsys.readouterr().err.split())
     assert rc == 1, err
     assert "uncommitted changes: metadata.json" in err
 
     _git(["add", "-A"], cwd=unborn)
     _git(["commit", "-q", "-m", "project"], cwd=unborn)
-    assert cli.main(["registry", "register", str(unborn)]) == 0, capsys.readouterr().err
+    assert cli.main(["register", str(unborn)]) == 0, capsys.readouterr().err
 
 
 def test_registry_register_refuses_when_git_cannot_answer(
@@ -5624,7 +5186,7 @@ def test_registry_register_refuses_when_git_cannot_answer(
     client, _ = patched_clients
     monkeypatch.setenv("PATH", str(tmp_path / "no-bin"))
 
-    rc = cli.main(["registry", "register", str(tmp_path)])
+    rc = cli.main(["register", str(tmp_path)])
     err = " ".join(capsys.readouterr().err.split())
     assert rc == 1, err
     assert "git not installed" in err

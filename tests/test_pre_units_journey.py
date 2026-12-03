@@ -34,7 +34,7 @@ from moto import mock_aws
 from mintd import cli
 from mintd._config import ConfigError
 from mintd.catalog import CatalogAlreadyExists, GitCatalogClient
-from mintd.model import Metadata
+from mintd.model import Metadata, release_tuple
 from tests._dvc_fixtures import write_lock
 from tests._enclave_fixtures import stage_enclave_manifest
 from tests._fakes.dvc_ops import _FakeDvcOps
@@ -134,8 +134,7 @@ def _seed_project(tmp_path: Path) -> Path:
 
     # The researcher's own keys, added *after* migration: migration drops stray
     # nested keys by design (it reports them), so planting them in the v1 file
-    # would test the wrong thing. These are what issue28 must carry through
-    # `publish`.
+    # would test the wrong thing.
     data = json.loads((proj / "metadata.json").read_text(encoding="utf-8"))
     data["ownership"]["slack"] = SLACK
     data["metadata"]["doi"] = DOI
@@ -156,9 +155,7 @@ def _seed_project(tmp_path: Path) -> Path:
     _git(["init", "-b", "main"], cwd=proj)
     _git(["add", "-A"], cwd=proj)
     _git(["commit", "-m", "migrated"], cwd=proj)
-    # A real lab repo has somewhere to push. `publish` sends the bump commit
-    # and the release tag to origin before it writes the catalog entry, so a
-    # project without one cannot publish a product anybody else can import.
+    # A real lab repo has somewhere to push: importers read the commit on origin.
     origin = tmp_path / "project-origin.git"
     _git(["init", "--bare", "-b", "main", str(origin)], cwd=tmp_path)
     _git(["remote", "add", "origin", str(origin)], cwd=proj)
@@ -236,9 +233,8 @@ def test_local_loop_never_manufactures_a_failure(journey, capsys) -> None:
 
     assert cli.main(["check", str(proj)]) == 0, _drain(capsys)
     # The third call site P2 repaired: an approved enclave product blocked
-    # `register` the same way it blocked `check` and `publish`.
-    assert cli.main(["registry", "register", str(proj)]) == 0, _drain(capsys)
-    assert cli.main(["publish", "--path", str(proj), "--yes"]) == 0, _drain(capsys)
+    # `register` the same way it blocked `check`.
+    assert cli.main(["register", str(proj)]) == 0, _drain(capsys)
 
 
 def test_local_loop_never_destroys_a_file_mintd_did_not_create(
@@ -316,8 +312,7 @@ def test_local_loop_never_destroys_a_file_mintd_did_not_create(
     _git(["add", "-A"], cwd=proj)
     _git(["commit", "-m", "track the primary output"], cwd=proj)
     configure_registry()
-    assert cli.main(["registry", "register", str(proj)]) == 0, _drain(capsys)
-    assert cli.main(["publish", "--path", str(proj), "--yes"]) == 0, _drain(capsys)
+    assert cli.main(["register", str(proj)]) == 0, _drain(capsys)
 
     final = json.loads((proj / "metadata.json").read_text(encoding="utf-8"))
     assert final["ownership"]["slack"] == SLACK
@@ -446,14 +441,16 @@ def scaffolded_journey(
     return proj, dvc_spawn_envs
 
 
-def test_scaffolded_project_checks_and_publishes_clean(
+def test_scaffolded_project_checks_clean_with_a_releasable_version(
     scaffolded_journey, capsys
 ) -> None:
-    """A scaffold that a researcher filled in passes both gates.
+    """A scaffold that a researcher filled in passes `check`, and carries a
+    version `mintd release` can raise.
 
     PR #26 gave the scaffold a derived `repository.github_url` and made an
-    empty one an *error*; PR #27 stamped a publishable `mint.version`. Both
-    are load-bearing here: without either, one of these two calls returns 1.
+    empty one an *error*; PR #27 stamped a plain release version into
+    `mint.version`. Both are load-bearing here: without the first `check`
+    exits 1, and without the second there is no version to raise.
     """
     proj, dvc_spawn_envs = scaffolded_journey
 
@@ -461,10 +458,9 @@ def test_scaffolded_project_checks_and_publishes_clean(
     assert meta["repository"]["github_url"] == (
         f"https://github.com/{SCAFFOLD_ORG}/data_scaffolded"
     )
-    assert meta["mint"]["version"]
+    assert release_tuple(meta["mint"]["version"]) is not None, meta["mint"]["version"]
 
     assert cli.main(["check", str(proj)]) == 0, _drain(capsys)
-    assert cli.main(["publish", "--path", str(proj), "--dry-run"]) == 0, _drain(capsys)
 
     # Every dvc spawn `SubprocessInitOps` made carried the telemetry opt-out.
     #
@@ -501,8 +497,6 @@ def test_scaffolded_project_with_an_emptied_github_url_fails_check(
 
     out = _drain(capsys)
     assert "repository.github_url is not set" in out
-    # publish must refuse for the same reason, or `check` is advisory.
-    assert cli.main(["publish", "--path", str(proj), "--dry-run"]) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -599,8 +593,9 @@ def payload_journey(
     )
 
     def register(mutate=None) -> None:
-        """(Re)publish the producer's entry. Called again after the producer
-        moves, because the catalog is how a consumer discovers HEAD.
+        """Register the producer's entry. A later call, after the producer
+        moves, finds it registered and changes nothing: the entry names the
+        producer's repo, and a consumer reads HEAD from there.
         `mutate(data)` edits the entry before it is registered — for a
         catalog that declares something the producer does not track."""
         data = json.loads(V2_MINIMAL.read_text(encoding="utf-8"))
@@ -622,7 +617,7 @@ def payload_journey(
         try:
             client.register(meta)
         except CatalogAlreadyExists:
-            client.update(meta)
+            assert mutate is None, "a registered entry can't change here: the catalog job owns it"
 
     consumer = tmp_path / "consumer"
     consumer.mkdir()
@@ -1195,7 +1190,7 @@ def test_readme_produce_flow_commits_before_data_push(
     order: `dvc repro`, the project commit, then `mintd data push`, which on
     this md5-layout remote rewrites no pointer, so commits nothing and names
     the commit still waiting for `git push`;
-    `registry register` refuses the uncommitted project and goes through once
+    `register` refuses the uncommitted project and goes through once
     it is committed and pushed. Only `gh` is faked, at the catalog client's
     constructor, as `journey` does.
 
@@ -1231,7 +1226,7 @@ def test_readme_produce_flow_commits_before_data_push(
     monkeypatch.chdir(producer.work)
 
     def register() -> tuple[int, str]:
-        rc = cli.main(["registry", "register", str(producer.work)])
+        rc = cli.main(["register", str(producer.work)])
         return rc, " ".join(_drain(capsys).split())
 
     rc, out = register()
@@ -1252,7 +1247,7 @@ def test_readme_produce_flow_commits_before_data_push(
         readme.index("\ndvc repro\n")
         < readme.index(f"\n{commit}\n")
         < readme.index("\nmintd data push\n")
-        < readme.index("\nmintd registry register\n")
+        < readme.index("\nmintd register\n")
     ), "README's commit step is no longer between dvc repro and data push"
     assert "Record pushed data versions" not in readme  # data push commits the pointers itself
     # No routine `git push` step: data push pushes, so skipping it leaves the

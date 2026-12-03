@@ -44,7 +44,7 @@ _BOUNDARY_SUFFIXES = (
 
 # BANNED: internal mintd functions and module attributes stubbed out
 # wholesale (``_s3.boto3`` is the one attribute). 130 sites / 28
-# targets at 70a7a9e, unmoved since. Shrink-only. The running totals for the
+# targets at 70a7a9e; 123 / 27 once `mintd publish` and its tests went. Shrink-only. The running totals for the
 # WHOLE census (banned + permitted) live in
 # ``test_the_checked_in_literal_matches_a_fresh_scan``, not here — a count
 # repeated in a comment is a count that rots, which is this file's own thesis.
@@ -54,7 +54,7 @@ BANNED_TARGETS: dict[str, int] = {
     "mintd._s3.boto3": 1,
     "mintd.check.ProducerView.try_at": 1,
     "mintd.check.check_project": 6,
-    "mintd.cli.Config.load": 11,
+    "mintd.cli.Config.load": 10,
     "mintd.cli.bump_import": 6,
     "mintd.cli.check_project": 7,
     "mintd.cli.clone_and_pull_product": 9,
@@ -76,7 +76,6 @@ BANNED_TARGETS: dict[str, int] = {
     "mintd.enclave.check_project": 1,
     "mintd.init._prompt_classification": 1,
     "mintd.init.render_scaffold": 1,
-    "mintd.publish.check_project": 6,
 }
 
 # PERMITTED: the other half of the same census — composition root (33 sites /
@@ -89,10 +88,11 @@ BANNED_TARGETS: dict[str, int] = {
 # resolver to None to reach the exit-2 gate that replaced `data_pull`'s
 # degraded branch. A reviewed literal edit: the composition root is where a
 # `None` resolver can be injected at all, and `BANNED_TARGETS` does not move.
-# `_atomic.os.replace` 0 → 2: a Ctrl-C landing just after the push's pin repair
-# wrote a pointer, and a pointer that can't be written back after a failed
-# publish push, can only be injected at the write itself; that publish test
-# also needs `_push_verify._create_s3_client` (13 → 14) to reach the push.
+# `_atomic.os.replace` 0 → 1: a Ctrl-C landing just after the push's pin repair
+# wrote a pointer can only be injected at the write itself.
+# Retiring `mintd publish` took its tests' sites with it: `_atomic.os.replace`
+# 2 → 1, `_push_verify._create_s3_client` 14 → 3, `SubprocessDvcOps` 2 → 1,
+# `_resolve_catalog_client` 6 → 5, `_resolve_git_ops` 9 → 8.
 # `GitCatalogClient` 2 → 3: the README produce-flow journey runs `registry
 # register` through the real CLI with real dvc and git, and `gh` can only be
 # faked at the catalog client's constructor, as the `journey` fixture does.
@@ -109,15 +109,15 @@ BANNED_TARGETS: dict[str, int] = {
 PERMITTED_TARGETS: dict[str, int] = {
     "mintd.cli._build_reporter": 1,
     "mintd.cli._resolve_cache_ops": 2,
-    "mintd.cli._resolve_catalog_client": 6,
+    "mintd.cli._resolve_catalog_client": 5,
     "mintd.cli._resolve_dvc_ops": 5,
     "mintd.cli._resolve_fast_sync_ops": 7,
-    "mintd.cli._resolve_git_ops": 9,
+    "mintd.cli._resolve_git_ops": 8,
     "mintd.cli._resolve_s3_listing_ops": 1,
-    "mintd._atomic.os.replace": 2,
+    "mintd._atomic.os.replace": 1,
     "mintd._aws_credentials.os.replace": 1,
     "mintd._fast_sync_ops._create_s3_client": 7,
-    "mintd._push_verify._create_s3_client": 14,
+    "mintd._push_verify._create_s3_client": 3,
     "mintd._init_ops.subprocess.run": 1,
     "mintd._fast_sync_ops.subprocess.run": 1,
     # The retry sleep and the boto3 guard live in mintd._s3: same sites, same totals.
@@ -127,7 +127,7 @@ PERMITTED_TARGETS: dict[str, int] = {
     "mintd.check._create_s3_client": 1,
     "mintd._templates._render.importlib.metadata.version": 1,
     "mintd.cli.GitCatalogClient": 3,
-    "mintd.cli.SubprocessDvcOps": 2,
+    "mintd.cli.SubprocessDvcOps": 1,
     "mintd.init.SubprocessInitOps": 1,
     "mintd.producer.os.replace": 1,
 }
@@ -202,8 +202,8 @@ def test_internal_monkeypatch_sites_do_not_grow() -> None:
     grandfathered internal stub, pinned here by set equality so the set can
     only shrink.
 
-    Both string-form mechanisms count. ``monkeypatch.setattr`` supplies 114
-    of the 130 banned sites and ``unittest.mock.patch`` the other 16
+    Both string-form mechanisms count. ``monkeypatch.setattr`` supplies 107
+    of the 123 banned sites and ``unittest.mock.patch`` the other 16
     (``_fast_sync_ops._check_dvc`` 15, ``_s3.boto3`` 1); ``patch``
     is house style in ``test_fast_sync.py`` / ``test_config.py``, so
     scanning only ``setattr`` would leave the ratchet evadable by a one-word
@@ -232,7 +232,7 @@ def test_internal_monkeypatch_sites_do_not_grow() -> None:
         "internal monkeypatch census moved; the literal may only shrink. "
         f"target -> (pinned, scanned): {dict(sorted(moved.items()))}"
     )
-    assert sum(banned.values()) == 130
+    assert sum(banned.values()) == 123
 
 
 def test_no_composition_root_wrapper_is_patched_wholesale() -> None:
@@ -259,7 +259,7 @@ def test_no_composition_root_wrapper_is_patched_wholesale() -> None:
     target by prefix, so this deletion could have been made to *look* free by
     relabelling it into the other bucket; instead the name is gone from
     production, from both literals, and from every patch site — a real shrink,
-    -4 sites / -1 target off a census of 193 / 47. ``BANNED_TARGETS`` stays at
+    -4 sites / -1 target off a census of 193 / 47. ``BANNED_TARGETS`` stayed at
     130 / 28 and must not move here. The running totals live in
     ``test_the_checked_in_literal_matches_a_fresh_scan``, not here, so an
     unrelated permitted patch added in the same slice cannot masquerade as
@@ -276,8 +276,8 @@ def test_no_composition_root_wrapper_is_patched_wholesale() -> None:
 
     assert "mintd.cli._resolve_clients" not in PERMITTED_TARGETS
     assert "mintd.cli._resolve_clients" not in BANNED_TARGETS
-    assert sum(BANNED_TARGETS.values()) == 130
-    assert len(BANNED_TARGETS) == 28
+    assert sum(BANNED_TARGETS.values()) == 123
+    assert len(BANNED_TARGETS) == 27
 
 
 def test_the_checked_in_literal_matches_a_fresh_scan() -> None:
@@ -466,7 +466,6 @@ PER_FILE_IGNORES = {
     "src/mintd/data_ops.py": ["BLE001"],
     "src/mintd/schema_ops.py": ["BLE001"],
     "src/mintd/model.py": ["ERA001"],
-    "src/mintd/publish.py": ["ANN001"],
 }
 
 #: The rest of ``[tool.ruff.lint]``. Pinned because `per-file-ignores` is only
@@ -484,7 +483,7 @@ LINT_SELECT = [
 LINT_IGNORE = ["E501"]
 #: Complexity caps, set at today's largest function. Raising one lets every
 #: function grow; lowering one is the repair.
-LINT_CAPS = {"mccabe": {"max-complexity": 39}, "pylint": {"max-branches": 41, "max-statements": 183}}
+LINT_CAPS = {"mccabe": {"max-complexity": 37}, "pylint": {"max-branches": 36, "max-statements": 183}}
 #: What TID251 bans everywhere but the per-file-ignores above. Dropping a name
 #: gives that ability back to every module.
 BANNED_API = {
@@ -503,7 +502,7 @@ BANNED_MODULE_LEVEL_IMPORTS = ["pandas", "pyarrow"]
 SRC_NOQA_COUNT = 0
 #: ``# type: ignore``, inline ``# mypy:`` config such as ``ignore-errors``, and
 #: ``@no_type_check`` under `src/`, the same idea for mypy.
-SRC_TYPE_IGNORE_COUNT = 23
+SRC_TYPE_IGNORE_COUNT = 22
 
 
 def test_ruff_per_file_ignores_shrink_only() -> None:

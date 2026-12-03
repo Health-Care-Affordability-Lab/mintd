@@ -192,7 +192,7 @@ def test_a_null_or_absent_rev_lock_reads_as_an_empty_pin(
     deleting the key outright is the other half. Indexing `repo["rev_lock"]`
     turned each into a crash (pydantic `ValidationError` on the null, `KeyError`
     on the absent) out of `scan_imports`, which every caller -- `check`,
-    `publish`, `registry register`, `data list` -- takes unhandled. They read as
+    `release`, `register`, `data list` -- takes unhandled. They read as
     an empty pin instead, which `check` already refuses with `pin_missing`.
 
     Mutation: drop the `isinstance` guard in `_pin` -> this test raises.
@@ -240,7 +240,7 @@ def test_an_unquoted_numeric_rev_lock_is_refused_not_guessed(
     About one 7-hex short sha in 27 is all digits, so an unquoted
     `rev_lock: 4171780` is an ordinary hand-edit. Passing it straight to a
     `str` field raised a raw pydantic `ValidationError` out of `scan_imports`
-    into every caller -- `check`, `publish`, `registry register`, `data list`.
+    into every caller -- `check`, `release`, `register`, `data list`.
 
     `str()`-ing it looks like the obvious repair and is a trap: YAML 1.1
     resolves a leading-zero, all-0-to-7 value as OCTAL, so a user who shortens

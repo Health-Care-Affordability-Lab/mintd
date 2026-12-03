@@ -263,30 +263,38 @@ def test_check_reports_a_folder_holding_files_its_pointer_doesnt_list(tmp_path: 
     assert "holds 1 it doesn't list (part-03.csv)" in found[0].message
 
 
-def test_publish_refuses_a_committed_folder_pointer_shorter_than_its_folder(tmp_path: Path) -> None:
-    """A cut (or stale) pointer committed as it is passes the push's commit
-    step, which only judges pointers that differ from HEAD. Publish runs
-    `check`, so it refuses before anything is tagged or advertised.
-
-    Mutation: drop the `check` finding -> publish goes ahead, red.
-    """
+def _committed_project(tmp_path: Path) -> Path:
+    """A git repo holding a dvc project's metadata.json, committed: what `mintd release` checks."""
     import subprocess
 
-    from mintd.publish import PublishBlocked, publish_project
-    from tests._fakes.dvc_ops import _FakeDvcOps
-    from tests._fakes.registry_git_ops import _FakeRegistryGitOps
-    from tests.test_publish import _FakeCatalogClient, _seed_project
-
-    proj = _seed_project(tmp_path)
+    proj = tmp_path / "project"
+    proj.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=proj, check=True)
+    for key, value in (("user.email", "test@mintd"), ("user.name", "test")):
+        subprocess.run(["git", "config", key, value], cwd=proj, check=True)
     stage_dvc_project(proj)
-    _pushed_folder(proj, extra=["part-03.csv"])
+    return proj
+
+
+def _commit_all(proj: Path) -> None:
+    import subprocess
+
     subprocess.run(["git", "add", "-A"], cwd=proj, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "cut"], cwd=proj, check=True)
 
-    with pytest.raises(PublishBlocked) as excinfo:
-        publish_project(project_path=proj, version="0.2.0", client=_FakeCatalogClient(),
-                        dvc_ops=_FakeDvcOps(), git_ops=_FakeRegistryGitOps())
-    assert [f.kind for f in excinfo.value.findings] == ["dvc_folder_unlisted"]
+
+def test_check_reports_a_committed_folder_pointer_shorter_than_its_folder(tmp_path: Path) -> None:
+    """A cut (or stale) pointer committed as it is passes the push's commit
+    step, which only judges pointers that differ from HEAD. `check` reports
+    it, and `mintd release` refuses on any error `check` reports, so no tag
+    names it.
+
+    Mutation: drop the `check` finding -> nothing reported, red.
+    """
+    proj = _committed_project(tmp_path)
+    _pushed_folder(proj, extra=["part-03.csv"])
+    _commit_all(proj)
+    assert [f.kind for f in check_project(proj) if f.severity == "error"] == ["dvc_folder_unlisted"]
 
 
 def _nested_pipeline(root: Path, extra=()) -> None:
@@ -321,32 +329,18 @@ def test_a_folder_holding_a_dvc_file_is_named_with_why(tmp_path: Path) -> None:
     assert u.hint().startswith("move the .dvc file or folder out of data/final/\nto record the folder again: ")
 
 
-def test_check_and_publish_compare_a_nested_pipeline_folder(tmp_path: Path) -> None:
+def test_check_compares_a_nested_pipeline_folder(tmp_path: Path) -> None:
     """`check` reads every lockfile a push reads, nested pipelines included,
-    so publish refuses a committed cut there too.
+    so a committed cut there is an error too, which `mintd release` refuses.
 
-    Mutation: give `check` only the root dvc.lock -> no finding, publish
-    goes ahead, red.
+    Mutation: give `check` only the root dvc.lock -> no finding, red.
     """
-    import subprocess
-
-    from mintd.publish import PublishBlocked, publish_project
-    from tests._fakes.dvc_ops import _FakeDvcOps
-    from tests._fakes.registry_git_ops import _FakeRegistryGitOps
-    from tests.test_publish import _FakeCatalogClient, _seed_project
-
-    proj = _seed_project(tmp_path)
-    stage_dvc_project(proj)
+    proj = _committed_project(tmp_path)
     _nested_pipeline(proj, extra=["c.csv"])
-    subprocess.run(["git", "add", "-A"], cwd=proj, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "cut"], cwd=proj, check=True)
+    _commit_all(proj)
 
     found = [f for f in check_project(proj) if f.kind == "dvc_folder_unlisted"]
     assert [f.source for f in found] == [proj / "sub" / "dvc.lock"]
-    with pytest.raises(PublishBlocked) as excinfo:
-        publish_project(project_path=proj, version="0.2.0", client=_FakeCatalogClient(),
-                        dvc_ops=_FakeDvcOps(), git_ops=_FakeRegistryGitOps())
-    assert "dvc_folder_unlisted" in [f.kind for f in excinfo.value.findings]
 
 
 @pytest.mark.parametrize("u", [

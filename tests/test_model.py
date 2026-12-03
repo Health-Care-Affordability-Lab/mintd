@@ -165,7 +165,7 @@ def test_data_products_outputs_default_empty():
 @pytest.mark.parametrize("last_published, ok", [(None, True), ("", True), ("2026-11-24T00:00:00+00:00", True),
                                                 ("null", False), ("three", False)])
 def test_an_outputs_entry_may_leave_last_published_out(last_published, ok):
-    """`mintd publish` stamps it, so a producer writing the entry by hand
+    """Nothing stamps it any more, so a producer writing the entry by hand
     leaves it out; the catalog entry still carries it, as "". A null or a
     non-string is still refused.
 

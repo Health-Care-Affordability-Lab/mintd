@@ -30,7 +30,7 @@ class Config(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     # CLI-runtime settings.
-    registry_url: str | None = Field(default=None, description="The git URL of the lab's catalog repo. Required for data list, import and publish.")
+    registry_url: str | None = Field(default=None, description="The git URL of the lab's catalog repo. Required for data list, import and register.")
     cache_dir: Path | None = Field(default=None, description="Where mintd keeps its own cache: an absolute path or one starting with ~ ($HOME and other variables are expanded). Optional; unset means ~/.cache/mintd.")
     timeouts: Timeouts = Field(default_factory=Timeouts)
 
