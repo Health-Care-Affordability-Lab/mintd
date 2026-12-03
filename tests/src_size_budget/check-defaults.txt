@@ -1,0 +1,1 @@
++10: plain check asks S3 and turns S3 it can't ask into one note; --local; --all kept hidden

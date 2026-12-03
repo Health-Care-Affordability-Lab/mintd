@@ -103,7 +103,7 @@ git commit -m "Produce the cleaned survey"
 # Upload the data, then commit and push its pointer files:
 mintd data push
 
-# Check metadata.json, and that importers can get every declared output:
+# Check metadata.json, that importers can get every declared output, and that S3 holds every pinned version:
 mintd check
 
 # Add the product to the catalog once (this opens a PR); later, tag a version importers can name with --rev:
@@ -185,9 +185,10 @@ mintd import my-cleaned-survey --bump    # move the pin when you're ready
 mintd init     {data|code|project|enclave} NAME   Scaffold a new project
 mintd import   NAME [--all | --path P…] [--rev R] Bring a product's primary output into this project, pinned
 mintd clone    NAME [--all | --path P…] [--rev R] Get a product's whole project in its own folder
-mintd check    [path] [--upgrades] [--remote [--all] | --staged]
-                                                  Validate metadata, output delivery + (optionally) pins;
-                                                  --remote asks S3 for every pinned version; --staged checks a commit for dropped IDs
+mintd check    [path] [--upgrades] [--remote | --local | --staged]
+                                                  Validate metadata, output delivery and, on S3, every pinned version;
+                                                  without S3 access it notes so, --remote fails, --local skips S3;
+                                                  --staged checks a commit for dropped IDs
 mintd data     import|clone|pull|push|add|verify|remove|schema|list|ls
 mintd cache    push|pull|ls                        Durable file cache for untracked repo files
 mintd share    put|get                             Ephemeral per-user file handoff
