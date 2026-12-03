@@ -595,6 +595,18 @@ def test_a_catalog_url_on_gits_fd_transport_never_reaches_git(
     assert [c for c in calls.read_text().splitlines() if "fd::" in c] == []
 
 
+def test_an_fd_url_keeps_its_token_out_of_the_refusal() -> None:
+    """The refusal quotes the URL, and a catalog value can carry a token. Mutation: quote the URL as given -> the
+    token is in the message, red."""
+    from mintd._registry_git_ops import urls_git_uses
+
+    with pytest.raises(GitHubAccessMissing) as raised:
+        urls_git_uses("fd::0,1/https://user:s3cr3t@github.com/o/r")
+
+    assert "can't be a repository: git's fd transport would wait" in str(raised.value)
+    assert "s3cr3t" not in str(raised.value) and "s3cr3t" not in (raised.value.stderr or "")
+
+
 @pytest.mark.parametrize(
     "call",
     [
