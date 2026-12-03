@@ -1,0 +1,1 @@
++8: import --bump and enclave bump take one shared bump step, so an old-schema pin moves to a HEAD that reads through either command

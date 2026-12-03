@@ -31,10 +31,12 @@ from mintd.data import (
     UnknownProductPath,
     bump_import,
 )
+from mintd.enclave import EnclaveManifest, enclave_bump
 from mintd.model import DataProductOutput, DataProducts, Metadata
 from mintd.producer import ProducerError, ProducerView
 
 from tests._fakes.dvc_ops import _FakeDvcOps
+from tests._enclave_fixtures import client_with_demo_map, stage_enclave_manifest
 from tests._fakes.producer import StaticFetcher
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1005,12 +1007,62 @@ def test_bump_moves_a_pin_whose_schema_is_too_old_to_a_head_that_reads(
     assert fetcher.head_calls == [REPO_URL]
 
 
+def _check_then_bump_either(
+    tmp_path: Path, cache: Path, head_store: dict[str, tuple[bytes, str]], command: str,
+) -> tuple[StaticFetcher, list[CheckFinding], Any, Any]:
+    """`_check_then_bump` for either command at the same schema-1.0 pin: the
+    project's import (`import --bump`) or its enclave manifest's row for the
+    producer (`enclave bump`). Returns the fetcher, check's findings, the bump,
+    and the pin the target records after it."""
+    if command == "import --bump":
+        fake = _FakeDvcOps()
+        fetcher, findings, bump = _check_then_bump(tmp_path, cache, fake, head_store)
+        return fetcher, findings, bump, lambda: fake.calls[-1].rev if fake.calls else PIN_SHA
+    shutil.copy(MINIMAL, tmp_path / "metadata.json")
+    manifest = stage_enclave_manifest(tmp_path)
+    client = client_with_demo_map()
+    fetcher = StaticFetcher({(REPO_URL, PIN_SHA): _producer_bytes(schema_version="1.0")}, head_store=head_store)
+    findings = check_project(
+        tmp_path, upgrades=True, client=client, fetcher=fetcher,
+        producer_view_factory=partial(ProducerView.try_at, fetcher=fetcher, cache_dir=cache),
+    )
+    bump = partial(
+        enclave_bump, client, manifest_path=manifest, name="demo-map", check_findings=findings,
+        producer_view_factory=partial(ProducerView.at_head, fetcher=fetcher, cache_dir=cache),
+    )
+    return fetcher, findings, bump, lambda: EnclaveManifest.load(manifest).approved_products[0].pin
+
+
+@pytest.mark.parametrize("command", ["import --bump", "enclave bump"])
+def test_both_bumps_move_a_schema_1_0_pin_to_a_schema_2_0_head(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, command: str
+) -> None:
+    """The producer's metadata is schema 1.0 at the pin and 2.0 at HEAD. `check`
+    stops at the old pin and never reads HEAD; both commands take the one shared
+    bump step, which reads HEAD once and moves the pin to it.
+
+    Mutations: give `enclave bump` back its own gate, anything but drift and
+    up_to_date blocked -> enclave, red; drop `schema_too_old` from the shared
+    step's kinds that move -> both red.
+    """
+    fetcher, findings, bump, pinned = _check_then_bump_either(
+        tmp_path, tmp_path_factory.mktemp("producer-cache"), {REPO_URL: (_producer_bytes(), HEAD_SHA)}, command
+    )
+    assert [f.kind for f in findings if f.section == "consumer"] == ["schema_too_old"]
+
+    bump()
+
+    assert pinned() == HEAD_SHA
+    assert fetcher.head_calls == [REPO_URL]
+
+
+@pytest.mark.parametrize("command", ["import --bump", "enclave bump"])
 @pytest.mark.parametrize(
     ("head", "kind", "hint"),
     [
         ("too-old", "schema_too_old", "ask the producer to update their metadata schema to 2.0"),
-        ("unreachable", "drift_unknown", f"your pin {PIN_SHA[:7]} is intact; once the producer's HEAD is readable, re-run: mintd data import core_rows --bump\n"),
-        ("invalid", "drift_unknown", f"your pin {PIN_SHA[:7]} is intact; once the producer's HEAD is readable, re-run: mintd data import core_rows --bump\n"),
+        ("unreachable", "drift_unknown", f"your pin {PIN_SHA[:7]} is intact; once the producer's HEAD is readable, re-run: {{retry}}\n"),
+        ("invalid", "drift_unknown", f"your pin {PIN_SHA[:7]} is intact; once the producer's HEAD is readable, re-run: {{retry}}\n"),
     ],
     ids=["head-too-old", "head-unreadable", "head-invalid"],
 )
@@ -1021,6 +1073,7 @@ def test_bump_refuses_to_leave_a_pin_whose_schema_is_too_old_when_head_does_not_
     head: str,
     kind: str,
     hint: str,
+    command: str,
 ) -> None:
     """A HEAD that is too old as well keeps the producer-side hint. A HEAD that
     cannot be read (offline, unreachable) or reads as schema 2.0 but fails
@@ -1033,16 +1086,18 @@ def test_bump_refuses_to_leave_a_pin_whose_schema_is_too_old_when_head_does_not_
     `ProducerError` escapes -> every case red; delete the CLI's
     `schema_too_old` hint arm -> `head-too-old` red; block with a finding
     built from HEAD's error instead of the pin's own -> `head-too-old` red;
-    keep check's own retry hint -> the unreadable cases red.
+    keep check's own retry hint -> the unreadable cases red. Both commands take
+    the one shared bump step, each retry hint naming its own command.
     """
-    fake = _FakeDvcOps()
     head_bytes = {
         "too-old": _producer_bytes(schema_version="1.0"),
         "unreachable": None,
         "invalid": b'{"schema_version": "2.0"}',  # passes the schema peek, fails validation
     }[head]
     head_store = {REPO_URL: (head_bytes, HEAD_SHA)} if head_bytes is not None else {}
-    _, findings, bump = _check_then_bump(tmp_path, tmp_path_factory.mktemp("producer-cache"), fake, head_store)
+    _, findings, bump, pinned = _check_then_bump_either(
+        tmp_path, tmp_path_factory.mktemp("producer-cache"), head_store, command
+    )
 
     with pytest.raises(BumpBlocked) as ei:
         bump()
@@ -1050,9 +1105,10 @@ def test_bump_refuses_to_leave_a_pin_whose_schema_is_too_old_when_head_does_not_
     assert ei.value.finding.kind == kind
     if kind == "schema_too_old":  # the pin's own finding, naming the pin, not HEAD
         assert ei.value.finding is next(f for f in findings if f.section == "consumer")
-    assert fake.calls == []
+    assert pinned() == PIN_SHA
     assert _render_bump_blocked(ei.value) == 2
-    assert hint in capsys.readouterr().err
+    retry = {"import --bump": "mintd data import core_rows --bump", "enclave bump": "mintd enclave bump demo-map"}
+    assert hint.format(retry=retry[command]) in capsys.readouterr().err
 
 
 def test_bump_retry_hint_names_the_path_it_was_given_shell_quoted(

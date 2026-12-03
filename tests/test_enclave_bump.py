@@ -129,22 +129,6 @@ def test_bump_writes_pin_through_append_only_save(tmp_path):
     assert m.transferred[0].transfer_id == "t1"
 
 
-def test_bump_schema_too_old_raises_bump_blocked(tmp_path):
-    p = _make_manifest(tmp_path)
-    client = InMemoryCatalogClient()
-    finding = CheckFinding(
-        severity="warning",
-        section="consumer",
-        message=f"producer at pin {PIN_SHA[:7]} uses schema_version 1.5 (expected 2.0)",
-        source=p,
-        field_path="approved_products[demo-map]",
-        kind="schema_too_old",
-    )
-    with pytest.raises(BumpBlocked) as ei:
-        enclave_bump(client, manifest_path=p, name="demo-map", check_findings=[finding])
-    assert ei.value.finding is finding
-
-
 def test_bump_metadata_invalid_raises_bump_blocked(tmp_path):
     p = _make_manifest(tmp_path)
     client = InMemoryCatalogClient()
