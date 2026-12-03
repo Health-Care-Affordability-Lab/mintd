@@ -1,4 +1,5 @@
 import contextlib
+import json
 import logging
 
 import pytest
@@ -323,3 +324,94 @@ def test_every_message_line_prints_whole(capsys, monkeypatch):
         f"  fetch it with: mintd share get {path}",
         f"imported into {path}",
     ]
+
+
+# ---------- an unprintable character, wherever the Reporter prints it ---------
+# An escape that clears the screen and a right-to-left override, as a name from the catalog or a file can hold them.
+
+_BAD = "a\x1b[2Jb\u202ec"
+_SHOWN = "a\\x1b[2Jb\\u202ec"
+
+
+@pytest.mark.parametrize(("say", "line"), [
+    (lambda r: r.info(_BAD), _SHOWN),
+    (lambda r: r.success(_BAD), _SHOWN),
+    (lambda r: r.warn(_BAD), f"warning: {_SHOWN}"),
+    (lambda r: r.error(_BAD), f"error: {_SHOWN}"),
+    (lambda r: r.error("x", hint=_BAD), f"  hint: {_SHOWN}"),
+    (lambda r: r.debug(_BAD), f"debug: {_SHOWN}"),
+    (lambda r: logging.getLogger("mintd.x").warning(_BAD), f"warning: {_SHOWN}"),
+], ids=["info", "success", "warn", "error", "hint", "debug", "log"])
+def test_a_message_shows_an_escape_and_an_override_escaped(capsys, say, line):
+    """(1) Every message line, a logged one included. Mutation: print the line's text as it is -> red."""
+    reporter = Reporter(verbose=1, no_color=True)
+    reporter.install_log_bridge()
+    try:
+        say(reporter)
+    finally:
+        reporter.uninstall_log_bridge()
+    err = capsys.readouterr().err
+    assert line in err.splitlines()
+    assert "\x1b" not in err and "\u202e" not in err
+
+
+def test_a_message_keeps_its_own_newlines_and_tabs(capsys):
+    """The lines and indents of a message are mintd's own. Mutation: escape a newline and a tab too -> red."""
+    Reporter(no_color=True).error("two\tcolumns\nsecond line", hint="first\n\tindented")
+    err = capsys.readouterr().err
+    assert [line.split()[-1] for line in err.splitlines()] == ["columns", "line", "first", "indented"]
+    assert "\\n" not in err and "\\t" not in err
+
+
+def test_a_pretty_result_shows_an_escape_and_an_override_escaped(capsys):
+    """(2) A result's text, written to stdout as the verb formats it, keeps its newlines and tabs.
+    Mutation: write the text as it is -> red."""
+    Reporter(no_color=True).result({}, pretty=lambda _: f"{_BAD}\n\tnext")
+    assert capsys.readouterr().out == f"{_SHOWN}\n\tnext\n"
+
+
+def test_a_json_result_is_escaped_once_by_json(capsys):
+    """--json: json.dumps writes the two characters as \\u001b and \\u202e, which a reader decodes back to them.
+    Escaping them before json.dumps too would hand the reader the text `\\x1b`. Mutation: escape the payload's
+    strings before json.dumps -> red."""
+    Reporter(json_mode=True).result({"message": _BAD})
+    out = capsys.readouterr().out
+    assert out == '{"message":"a\\u001b[2Jb\\u202ec"}\n'
+    assert json.loads(out) == {"message": _BAD}
+
+
+def test_a_spinner_label_shows_an_escape_and_an_override_escaped():
+    """(3) The label status() opens with, the one a progress bar's end puts back, and the one update_status() sets.
+    Mutation: drop the escape from any one of the three -> red."""
+    reporter = Reporter(no_color=True)
+    with reporter.status(_BAD):
+        assert _rendered_status(reporter) == _SHOWN
+        with reporter.progress(10, desc="x") as advance:
+            advance(10)
+        assert _rendered_status(reporter) == _SHOWN
+        reporter.update_status("b" + _BAD)
+        assert _rendered_status(reporter) == "b" + _SHOWN
+
+
+def test_a_progress_description_shows_an_escape_and_an_override_escaped():
+    """(4) The description progress() opens with, and the ones its handle and update_progress_desc() set.
+    Mutation: drop the escape from any one of the three -> red."""
+    reporter = Reporter(no_color=True)
+    with reporter.progress(10, desc=_BAD) as handle:
+        assert reporter._active_progress.tasks[0].description == _SHOWN
+        handle.set_description("b" + _BAD)
+        assert reporter._active_progress.tasks[0].description == "b" + _SHOWN
+        reporter.update_progress_desc("c" + _BAD)
+        assert reporter._active_progress.tasks[0].description == "c" + _SHOWN
+
+
+def test_a_childs_stderr_lines_print_whole(capsys, monkeypatch):
+    """A child's stderr line, drained at its newline or flushed at the child's end without one, prints on one line
+    however long, as a message line does. Mutation: drop either print's soft_wrap -> red."""
+    monkeypatch.setenv("COLUMNS", "80")
+    path = "data/imports/" + "/".join(["a_folder_with_a_long_name"] * 5)
+    reporter = Reporter(no_color=True)
+    reporter.passthrough_stderr(f"fetched {path}\nlast {path}")
+    reporter.flush_child_output()
+    assert capsys.readouterr().err.splitlines() == [f"fetched {path}", f"last {path}"]
+
