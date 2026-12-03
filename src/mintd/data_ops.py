@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
+from ._dvc_invoke import refused_pull_arg
 from ._dvc_ops import (
     DvcOpError,
     DvcOps,
@@ -334,12 +335,13 @@ def _dvc_failure_why(exc: Exception) -> str:
 
 def _would_empty_a_folder(
     project_path: Path, targets: list[str], remote_name: str, *, dvc_ops: DvcOps, remote: str | None,
-    jobs: int | None,
+    jobs: int | None, extra_dvc_args: list[str] | None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """The targets ``dvc pull`` must not be given, as ``(why, hint)`` maps by
-    target: those reaching a folder out recorded by a folder hash (``….dir``) whose
-    list isn't in the cache. dvc 3.67.1's checkout reads such a folder as
-    empty and deletes each file in it whose bytes the cache holds; on a
+    target: those reaching a folder out recorded by a folder hash (``….dir``)
+    whose list isn't in the cache, and, when there is one, every other target
+    too. dvc 3.67.1's checkout reads such a folder as empty and deletes each
+    file in it whose bytes the cache holds; on a
     remote that isn't version-aware it then removes the folder. The lists are
     fetched first, with the pull's remote and ``--jobs`` and none of its other
     dvc args (a pull after a crash reaches here before anything was fetched),
@@ -352,7 +354,9 @@ def _would_empty_a_folder(
         return (o.md5.endswith(".dir") and o.use_cache and not o.is_import
                 and read_cached_dir_manifest(cache_dir, o.md5) is None)
 
-    reached = {t: found for t, outs in outs_a_pull_reaches(root, targets, remote_name).items()
+    # `mintd data pull` refuses any other dvc arg; `mintd clone` passes its own here unread.
+    widened = refused_pull_arg(extra_dvc_args or []) is not None
+    reached = {t: found for t, outs in outs_a_pull_reaches(root, targets, remote_name, widened=widened).items()
                if (found := [o for o in outs if unlisted(o)])}
     wholes = sorted({w for outs in reached.values() for o in outs if (w := spelled_whole(root, o)) is not None})
     for group in _shape_groups(wholes):  # dvc's fetch skips a stage key after a .dvc in one argv
@@ -366,7 +370,11 @@ def _would_empty_a_folder(
             logger.warning("dvc fetch of %s failed: %s", ", ".join(group), _dvc_failure_why(exc))
     refused = {t: _would_empty_why(root, still) for t, outs in reached.items()
                if (still := [o for o in outs if unlisted(o)])}
-    return {t: why for t, (why, _) in refused.items()}, {t: hint for t, (_, hint) in refused.items()}
+    why = {t: why for t, (why, _) in refused.items()}
+    stopped = " and ".join(why)
+    for t in targets if why else ():
+        why.setdefault(t, f"not pulled: dvc pull didn't run, since pulling {stopped} would delete files")
+    return why, {t: hint for t, (_, hint) in refused.items()}
 
 
 def _would_empty_why(root: Path, outs: list[DvcOut]) -> tuple[str, str]:
@@ -413,8 +421,10 @@ def _pull_isolating_failures(
     too; unresolvable targets (no ``.dvc``, no lock entry) stay unverifiable.
     Returns the failed targets, each already reported via
     ``_report_pull_failure`` when a reporter exists. A target that would make
-    dvc empty a folder (``_would_empty_a_folder``) fails before any pull and
-    never reaches dvc."""
+    dvc empty a folder (``_would_empty_a_folder``) fails before any pull, and
+    then no target reaches dvc: a target the guard passes can still be one
+    dvc removes (a folder listed file by file whose new version wasn't
+    pushed), which a refused target beside it must not leave to dvc alone."""
     if not targets:
         return []
 
@@ -425,8 +435,8 @@ def _pull_isolating_failures(
         )
 
     # A failure's own hint (a refused GitHub import's, a folder dvc would empty): retrying won't help.
-    failed, hints = _would_empty_a_folder(
-        project_path, targets, remote_name, dvc_ops=dvc_ops, remote=remote, jobs=jobs)
+    failed, hints = _would_empty_a_folder(project_path, targets, remote_name, dvc_ops=dvc_ops, remote=remote,
+                                          jobs=jobs, extra_dvc_args=extra_dvc_args)
 
     def _fail(target: str, exc: DvcPullError) -> None:
         failed[target] = _dvc_failure_why(exc)

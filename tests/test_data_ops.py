@@ -1218,7 +1218,7 @@ def test_a_pull_that_would_empty_a_folder_never_reaches_dvc(
 ) -> None:
     """A folder recorded by a folder hash (``….dir``) whose list neither the
     cache nor a fetch from the pull's remote has: dvc pull would delete the
-    files in it, so the target never reaches dvc, ``--force`` or not. One
+    files in it, so the target never reaches dvc. One
     error per target typed, naming each folder once; the folders unchanged.
     The fetch has the pull's remote and ``--jobs``, as it does the download.
     Mutations: drop the guard -> pulled, red; resolve with
@@ -1231,7 +1231,7 @@ def test_a_pull_that_would_empty_a_folder_never_reaches_dvc(
 
     failed = _pull_isolating_failures(
         tmp_path, [target], "origin", {}, dvc_ops=fake, remote="other", jobs=4,
-        extra_dvc_args=["--force"], reporter=rep,
+        extra_dvc_args=["-v"], reporter=rep,
     )
 
     assert failed == [target]
@@ -1366,6 +1366,68 @@ def test_a_folder_whose_list_the_fetch_brings_is_pulled(tmp_path: Path) -> None:
 
     assert (failed, rep.events_of("error")) == ([], [])
     assert [c.targets for c in fake.pull_calls] == [["data/d"]]
+
+
+def _write_listed_folder(project: Path) -> None:
+    """``data/ok``, a ``.dvc`` pointer's folder whose list is in the cache: one dvc pull checks out safely."""
+    ok = ensure_dir_manifest(dvc_cache_dir(project), [DvcFileEntry(md5="c" * 32, relpath="two.csv", size=2)])
+    (project / "data" / "ok").mkdir(parents=True)
+    (project / "data" / "ok" / "two.csv").write_text("2\n")
+    (project / "data" / "ok.dvc").write_text(f"outs:\n- md5: {ok}\n  size: 2\n  nfiles: 1\n  hash: md5\n  path: ok\n")
+
+
+@pytest.mark.parametrize(("dvc_args", "refused"), [
+    (["--with-deps"], True), (["-d"], True), (["build"], True), (["--force"], True),
+    (["-v"], False), (["-j", "4"], False), (["--remote", "other"], False), (None, False),
+], ids=["with-deps", "-d", "a-target", "--force", "-v", "-j", "--remote", "none"])
+def test_a_dvc_arg_that_can_widen_the_pull_reads_each_target_as_every_folder(
+    tmp_path: Path, dvc_args: list[str] | None, refused: bool,
+) -> None:
+    """``--dvc-arg=--with-deps`` also checks out the stages a target depends
+    on, and a target given as a dvc arg is one mintd never read: with any dvc
+    arg ``mintd data pull`` itself refuses (``mintd clone`` passes its own
+    here unread), each target is read as reaching every out of the project.
+    Mutations: read the target alone whatever the args -> ``--with-deps``
+    reaches dvc pull, and dvc empties data/s, red; widen on every arg ->
+    ``-v`` refused, red."""
+    _write_unlisted_folders(tmp_path)
+    _write_listed_folder(tmp_path)
+    fake = _FakeDvcOps()
+    rep = RecordingReporter()
+
+    failed = _pull_isolating_failures(
+        tmp_path, ["data/ok.dvc"], "origin", {}, dvc_ops=fake, remote=None, jobs=None,
+        extra_dvc_args=dvc_args, reporter=rep,
+    )
+
+    if refused:
+        assert (failed, fake.pull_calls) == (["data/ok.dvc"], [])
+        [(_, msg, _)] = rep.events_of("error")
+        assert msg.startswith("cannot pull data/ok.dvc: dvc pull would delete what's in ")
+        assert "data/d" in msg and "data/s" in msg and "data/ok" not in msg.removeprefix("cannot pull data/ok.dvc")
+    else:
+        assert (failed, [c.targets for c in fake.pull_calls]) == ([], [["data/ok.dvc"]])
+
+
+def test_when_one_target_is_refused_dvc_pull_runs_for_none(tmp_path: Path) -> None:
+    """A target the guard passes can still be one dvc removes (a folder listed
+    file by file whose new version wasn't pushed), so a refused target beside
+    it stops the pull: each other target is named as not pulled, and the
+    count of what landed leaves it out. Mutation: pull the rest -> data/ok
+    reaches dvc pull, red."""
+    _write_unlisted_folders(tmp_path)
+    _write_listed_folder(tmp_path)
+    fake = _FakeDvcOps()
+    rep = RecordingReporter()
+
+    failed = _pull_isolating_failures(
+        tmp_path, ["build", "data/ok.dvc"], "origin", {}, dvc_ops=fake, remote=None, jobs=None,
+        extra_dvc_args=None, reporter=rep,
+    )
+
+    assert (failed, fake.pull_calls) == (["build", "data/ok.dvc"], [])
+    assert [m for _, m, _ in rep.events_of("error")][1] == (
+        "cannot pull data/ok.dvc: not pulled: dvc pull didn't run, since pulling build would delete files")
 
 
 @pytest.mark.parametrize("target", ["data/a.csv.dvc", "data/a.csv", "st", "dvc.yaml:st", "dvc.yaml"])

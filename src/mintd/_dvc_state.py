@@ -1490,7 +1490,9 @@ def _stage_outs(root: Path, target: str, remote_name: str) -> list[DvcOut]:
     return [dataclasses.replace(o, path=f"{base}/{o.path}", target=f"{base}/{o.target}") for o in outs]
 
 
-def outs_a_pull_reaches(project_path: Path, targets: list[str], remote_name: str) -> dict[str, list[DvcOut]]:
+def outs_a_pull_reaches(
+    project_path: Path, targets: list[str], remote_name: str, *, widened: bool = False,
+) -> dict[str, list[DvcOut]]:
     """Each of ``targets``, read from the root, with the outs ``dvc pull`` of
     it checks out. A target with its own ``.dvc`` file is that pointer's outs,
     as ``data_pull`` reads it, and a pipeline or stage its ``dvc.lock``
@@ -1500,13 +1502,15 @@ def outs_a_pull_reaches(project_path: Path, targets: list[str], remote_name: str
     spelling read back to its outs; reading the project's outs for it stops
     at a damaged pointer, as push does. A target read to no out is read as
     every out of the project, so a spelling read wrong fails closed: it is
-    checked against everything dvc could check out, never passed on unseen."""
+    checked against everything dvc could check out, never passed on unseen.
+    So is every target when ``widened``: the pull carries dvc args that may
+    reach outs no target names (``--with-deps``, a target of their own)."""
     root = Path(os.path.normpath(project_path))
     outs: list[DvcOut] | None = None
     by_whole: dict[str, list[DvcOut]] = {}
     reached: dict[str, list[DvcOut]] = {}
     for t in targets:
-        if own := outs_for_target(root, t, remote_name) or _stage_outs(root, t, remote_name):
+        if not widened and (own := outs_for_target(root, t, remote_name) or _stage_outs(root, t, remote_name)):
             reached[t] = own
             continue
         if outs is None:
@@ -1514,7 +1518,7 @@ def outs_a_pull_reaches(project_path: Path, targets: list[str], remote_name: str
             for o in outs:
                 if (whole := spelled_whole(root, o)) is not None:
                     by_whole.setdefault(whole, []).append(o)
-        wholes = sorted(push_targets(root, [t], remote_name, cwd=root, outs=outs)[1])
+        wholes = [] if widened else sorted(push_targets(root, [t], remote_name, cwd=root, outs=outs)[1])
         reached[t] = [o for w in wholes for o in by_whole.get(w, [])] or outs
     return reached
 
