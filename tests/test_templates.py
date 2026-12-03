@@ -1294,12 +1294,14 @@ def test_python_data_scaffold_runs_by_its_readme_setup(tmp_path: Path, real_dvc)
 
 def test_python_scaffolds_name_the_environment_their_readmes_set_up(tmp_path: Path) -> None:
     """The data README's replicators run the pipeline the way its set-up does
-    (Python only), the project README installs into `.venv` the same way, and
+    (Python only), the project README installs into `.venv` the same way and
+    runs `run_all.py` there (it starts each script with its own Python), and
     neither requirements file asks for rpy2, which no Python scaffold uses.
 
     Mutations: leave a Python replicator line at plain `dvc repro`; put the
-    `uv run` on an R or Stata line; drop the project README's uv lines; put
-    `rpy2` back in either requirements file; `python_cmd: python3` -> red."""
+    `uv run` on an R or Stata line; drop the project README's uv lines; run
+    `run_all.py` with a bare `python`; put `rpy2` back in either requirements
+    file; `python_cmd: python3` -> red."""
     for language in ("python", "r", "stata"):
         root = tmp_path / f"data-{language}"
         render_scaffold(project_type="data", name="foo", language=language, target_dir=root)
@@ -1314,7 +1316,8 @@ def test_python_scaffolds_name_the_environment_their_readmes_set_up(tmp_path: Pa
 
     project = tmp_path / "project-python"
     render_scaffold(project_type="project", name="foo", language="python", target_dir=project)
-    assert "```bash\nuv venv\nuv pip install --python .venv -r requirements.txt\n```" in (
-        project / "README.md"
-    ).read_text(encoding="utf-8")
+    readme = (project / "README.md").read_text(encoding="utf-8")
+    assert "```bash\nuv venv\nuv pip install --python .venv -r requirements.txt\n```" in readme
+    assert "```bash\nuv run --python .venv python run_all.py\n```" in readme
+    assert "\npython run_all.py" not in readme
     assert "rpy2" not in (project / "requirements.txt").read_text(encoding="utf-8")
