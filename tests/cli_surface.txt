@@ -12,11 +12,12 @@ mintd init  --use-current-repo  storetrue nargs=0 default=False
 mintd init  --force  storetrue nargs=0 default=False
 mintd init  --lang  store choices=python,r,stata default='python'
 mintd import
+mintd import  one of: --all | --path
 mintd import  <name>  store
 mintd import  --bump  storetrue nargs=0 default=False
-mintd import  --path  append default=[]
 mintd import  --rev  store
 mintd import  --all  storetrue nargs=0 default=False
+mintd import  --path  append default=[]
 mintd import  --force  storetrue nargs=0 default=False
 mintd import  --dest-root  store type=Path default=Path('data/imports')
 mintd import  --jobs  store type=int
@@ -42,11 +43,12 @@ mintd check  --all  storetrue nargs=0 default=False
 mintd data
 mintd data  <data_command>  subcommand
 mintd data import
+mintd data import  one of: --all | --path
 mintd data import  <name>  store
 mintd data import  --bump  storetrue nargs=0 default=False
-mintd data import  --path  append default=[]
 mintd data import  --rev  store
 mintd data import  --all  storetrue nargs=0 default=False
+mintd data import  --path  append default=[]
 mintd data import  --force  storetrue nargs=0 default=False
 mintd data import  --dest-root  store type=Path default=Path('data/imports')
 mintd data import  --jobs  store type=int

@@ -502,18 +502,19 @@ def _add_import_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
              "import with the same name/--path pair a plain import uses",
     )
     p_import.add_argument(
+        "--rev", help="Producer commit/tag/branch to import at (default: HEAD)"
+    )
+    import_scope = p_import.add_mutually_exclusive_group()
+    import_scope.add_argument(
+        "--all", dest="all_outputs", action="store_true",
+        help="Import everything the product's DVC tracks, raw and intermediate "
+             "data included. It can be large; licensed data still needs access.",
+    )
+    import_scope.add_argument(
         "--path", dest="import_path", action="append", default=[], metavar="PATH",
         help="Import only this path — any file or directory the producer tracks, "
              "declared in data_products.outputs or not (repeatable). Default: the "
              "primary output.",
-    )
-    p_import.add_argument(
-        "--rev", help="Producer commit/tag/branch to import at (default: HEAD)"
-    )
-    p_import.add_argument(
-        "--all", dest="all_outputs", action="store_true",
-        help="Import everything the product's DVC tracks, raw and intermediate "
-             "data included. It can be large; licensed data still needs access.",
     )
     p_import.add_argument(
         "--force", action="store_true",

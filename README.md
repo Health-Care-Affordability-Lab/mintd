@@ -179,7 +179,7 @@ mintd import my-cleaned-survey --bump    # move the pin when you're ready
 
 ```
 mintd init     {data|code|project|enclave} NAME   Scaffold a new project
-mintd import   NAME [--path P…] [--all] [--rev R] Bring a product's primary output into this project, pinned
+mintd import   NAME [--all | --path P…] [--rev R] Bring a product's primary output into this project, pinned
 mintd clone    NAME [--all | --path P…] [--rev R] Get a product's whole project in its own folder
 mintd check    [path] [--upgrades] [--remote [--all] | --staged]
                                                   Validate metadata, output delivery + (optionally) pins;
