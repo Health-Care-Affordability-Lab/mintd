@@ -1390,3 +1390,38 @@ def test_force_pull_after_a_bump_leaves_no_old_copy_for_package_to_ship(
     with tarfile.open(archive) as tar:
         shipped = {n.removeprefix("./") for n in tar.getnames() if n.endswith("t.csv")}
     assert shipped == {f"acme/{k}" for k in want}
+
+
+def test_force_pull_cleans_only_the_folders_it_wrote(local_producer, real_dvc, tmp_path, monkeypatch):
+    """An earlier day's folder of the same repo, and another repo's folder,
+    each hold a file no row of a later pull names. A --force pull of one repo
+    that lands every output leaves both as they were: it cleans only the
+    folders it wrote.
+
+    Mutations: clean every folder of the repo, or every folder under
+    downloads/ -> red.
+    """
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, {"data/o1": {"t.csv": b"one\n"}})
+    manifest = EnclaveManifest.load(m_path)
+    pin = manifest.approved_products[0].pin
+    manifest.model_copy(update={"approved_products": [
+        *manifest.approved_products,
+        ApprovedProduct(repo="other", registry_entry="e", pin=pin, source_path="data/o1"),
+    ]}).save(m_path)
+    downloads = m_path.parent / "downloads"
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=date(2026, 5, 19))
+    left_alone = [next((downloads / repo).glob("*-2026-05-19")) for repo in ("acme", "other")]
+    for folder in left_alone:
+        (folder / "by-hand.txt").write_text("notes\n")
+
+    def files(folder):
+        return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    before = {folder: files(folder) for folder in left_alone}
+    assert all("o1/t.csv" in got and "by-hand.txt" in got for got in before.values()), before
+
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=date(2026, 5, 20), force=True, repo="acme")
+
+    assert {folder: files(folder) for folder in left_alone} == before
+    landed = next((downloads / "acme").glob("*-2026-05-20"))
+    assert files(landed) == {"o1/t.csv": b"one\n"}
