@@ -746,9 +746,11 @@ def test_an_entry_with_a_blank_github_url_stays_bumpable(tmp_path: Path) -> None
 
 def test_two_namespaces_that_could_be_the_name_refuse_to_guess(tmp_path: Path) -> None:
     """Picking the wrong folder re-pins ANOTHER product, and `_require_owner`
-    cannot catch it when there is no entry left to compare a URL against."""
+    cannot catch it when there is no entry left to compare a URL against.
+    `data_` and `prj_` are both names `mintd init` gives `test_project`'s folder.
+    Mutation: take the first match -> red."""
     _stage_namespaced(tmp_path, name="final", producer_path="data/final/")
-    (tmp_path / "data" / "imports" / "code_test_project").mkdir(parents=True)
+    (tmp_path / "data" / "imports" / "prj_test_project").mkdir(parents=True)
 
     with pytest.raises(AmbiguousImport):
         bump_import(
@@ -758,6 +760,26 @@ def test_two_namespaces_that_could_be_the_name_refuse_to_guess(tmp_path: Path) -
             name="test_project",
         )
 
+
+
+def test_a_folder_that_only_ends_in_the_name_is_not_taken_for_it(tmp_path: Path) -> None:
+    """`data_my_test_project/` ends in `_test_project`, but it is `my_test_project`'s folder, not a name `mintd init`
+    gives `test_project`'s. With the entry gone there is no URL to compare, so taking it re-pinned another
+    product's import as this one's. Mutation: match any folder ending in `_<name>` -> bumped, red."""
+    from tests._harness.consumer import Import, write_import
+
+    shutil.copy(MINIMAL, tmp_path / "metadata.json")
+    theirs = write_import(
+        tmp_path,
+        Import(name="final", producer_url=FIXTURE_URL, pin=PIN_SHA, producer_path="data/final/", local_path="final"),
+        under="data/imports/data_my_test_project",
+    )
+    before = theirs.read_bytes()
+    fake = _FakeDvcOps()
+
+    with pytest.raises(ImportNotFound):
+        bump_import(InMemoryCatalogClient(), fake, project_path=tmp_path, name="test_project")
+    assert theirs.read_bytes() == before and fake.calls == []
 
 def test_bump_rejects_the_bare_output_leaf(tmp_path: Path) -> None:
     """The leaf (`final`) stops being a key at all — D-A has one identifier."""

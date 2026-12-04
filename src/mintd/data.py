@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import posixpath
 import shlex
 import shutil
 import tempfile
@@ -22,6 +23,8 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
+
+import yaml
 
 from ._cache_ops import dvc_tracked_paths
 from ._paths import inside, physical
@@ -47,6 +50,11 @@ from .producer import (
     ProducerError,
     ProducerView,
 )
+
+#: A `.dvc` that isn't an import: `dvc add` wrote it, or it can't be read at all (YAML that doesn't parse, bytes
+#: that aren't UTF-8, a folder or a link to nothing at its path). A file that is there but can't be read, permission
+#: denied say, is refused when the index reads it (`_imports_index`).
+_NOT_AN_IMPORT = (NotAnImportError, OSError, UnicodeDecodeError, yaml.YAMLError)
 
 if TYPE_CHECKING:
     from ._console import Reporter
@@ -104,6 +112,12 @@ class ImportDestinationExists(MintdError):
     """A `.dvc` file already exists at the destination (resolved by passing
     `force=True` or removing it), or a folder no pointer records does (resolved
     only by moving or removing it: dvc would import into it, a level down)."""
+
+
+class UnreadablePointer(MintdError):
+    """A `.dvc` in the product's import folder that is there but can't be read (permission denied, say). It may be
+    this output's own import, so it is named with why, never taken for "not a pointer" (whose hint, moving it away,
+    loses its pin) or skipped."""
 
 
 class StaleBackupExists(ImportDestinationExists):
@@ -243,6 +257,9 @@ def import_product(
             factory = producer_view_factory or ProducerView.at
             path = factory(repo_url, rev).primary_or_raise()
         selected = _resolve_paths(dumped, path=path, name=name)
+    # One spelling per output: `./data/x`, `data//x` and `data/y/../x` are `data/x`, so the index finds this
+    # import's own pointer and the pointer records what the plain spelling would. A trailing `/` stays.
+    selected = [posixpath.normpath(p) + ("/" if p.endswith("/") else "") for p in selected]
     paths = _drop_nested_paths(selected, reporter=reporter)
     if all_outputs and reporter is not None:
         declared = [d.rstrip("/") for d in _tracked_output_targets(dumped)]
@@ -1163,11 +1180,10 @@ def _import_destination(
         # re-import of a legacy import stays where it is.
         target_dvc = existing
         dest = existing.with_suffix("")
-    elif _pointer_at(target_dvc) and not force:
-        raise ImportDestinationExists(
-            f"{_shown(target_dvc, cwd)} already exists; pass --force or remove it"
-        )
-    elif (dest.is_symlink() or dest.resolve().exists()) and not _pointer_at(target_dvc):
+    elif _pointer_at(target_dvc):
+        _refuse_unlisted_pointer(target_dvc, dest, p, name=name, repo_url=repo_url, cwd=cwd,
+                                 bumpable=nested_root.parent == physical(cwd / "data" / "imports"))
+    elif dest.is_symlink() or dest.resolve().exists():
         # Something no pointer records is in the way: dvc imports INTO a
         # folder, a level down, and the landed check counts what it held
         # (exit 0, data nested); `--force` replaces a file. With or without
@@ -1181,13 +1197,55 @@ def _import_destination(
     return dest, target_dvc
 
 
+def _refuse_unlisted_pointer(
+    target_dvc: Path, dest: Path, p: str, *, name: str, repo_url: str, cwd: Path, bumpable: bool,
+) -> None:
+    """Always raise for the pointer at ``target_dvc``, which the index doesn't list under ``p``, with or without
+    `--force`: that re-imports this output and never replaces another, whether another product's import, this
+    product's import of another output, or a pointer that isn't an import (`dvc add`, `dvc import-url`). Each
+    hint works as printed: removing the pointer alone leaves its folder, which the next import refuses as a stray;
+    `--bump` reads only `data/imports`, so its line comes only for an import there (``bumpable``); and dvc reads
+    every `.dvc` in the project, so one with no `outs` fails an import anywhere until it is moved."""
+    from ._registry_git_ops import https_remote
+    from .imports import _read_yaml
+
+    where, out = _shown(target_dvc, cwd), p.rstrip("/")
+    held = [_where(dest, cwd)] if dest.is_symlink() or dest.exists() else []
+    remove = _command(["rm", "-r", "--", *held], target_dvc, cwd)
+    elsewhere = "import somewhere else with --dest-root"
+    try:
+        dep = DataDependency.from_dvc_file(target_dvc)
+    except _NOT_AN_IMPORT as e:
+        move = "move it, and what it tracks, out of the way"
+        raise ImportDestinationExists(
+            f"{where} is not a `dvc import` pointer (`dvc add` or `dvc import-url` wrote it, or it isn't a "
+            f"pointer); nothing was imported there",
+            hint=f"{move}\nor {elsewhere}" if isinstance(e, NotAnImportError) and _read_yaml(target_dvc).get("outs")
+            else move,
+        ) from None
+    if https_remote(dep.producer_repo) != https_remote(repo_url):
+        raise ImportDestinationExists(
+            f"{where} imports {dep.producer_repo}, not {repo_url}: another product's import; nothing was "
+            f"imported there",
+            hint=f"{elsewhere}\nor remove that import first:\n{remove}",
+        )
+    theirs = dep.output_path.rstrip("/")
+    bump = shlex.join(["mintd", "import", name, "--bump", "--path", theirs])
+    raise ImportDestinationExists(
+        f"{where} imports {theirs!r} of {name!r}, not {out!r}; nothing was imported there",
+        hint="\nor ".join([*([f"to update that import:\n{bump}"] if bumpable else []), elsewhere,
+                           f"remove it first, to import {out} here:\n{remove}"]),
+    )
+
+
 def _pointer_at(target_dvc: Path) -> bool:
     """Whether a pointer is at ``target_dvc``, for the refusals and for the
     failed import's note alike. Resolved: ``foo/../x.dvc`` does not exist while
     ``foo`` is missing (before an import makes it, and after a failed one
     removes it again), even when ``x.dvc`` does. ``realpath``, which unlike
-    ``Path.resolve`` never raises on a link loop (Python 3.11 and 3.12)."""
-    return os.path.exists(os.path.realpath(target_dvc))
+    ``Path.resolve`` never raises on a link loop (Python 3.11 and 3.12). A
+    link to nothing is there too: dvc would write the pointer through it."""
+    return os.path.lexists(os.path.join(os.path.realpath(target_dvc.parent), target_dvc.name))
 
 
 def _where(p: Path, cwd: Path) -> str:
@@ -1588,7 +1646,7 @@ def _imports_index(namespace_dir: Path, *, name: str) -> dict[str, Path]:
     Keyed on what `--path` names, read from the `.dvc` itself — so legacy
     (basename-flattened) and new (producer-path-mirrored) layouts resolve
     identically, with no compatibility branch. Only `dvc import` shapes are
-    indexed; `dvc add` files raise `NotAnImportError` and are skipped.
+    indexed; `dvc add` files and ones that can't be read are skipped.
 
     Raises `AmbiguousImport` when two `.dvc` files record the same producer
     path — the last-writer-wins shadowing D-A exists to kill; never resolved
@@ -1600,7 +1658,12 @@ def _imports_index(namespace_dir: Path, *, name: str) -> dict[str, Path]:
     for dvc_path in sorted(namespace_dir.rglob("*.dvc")):
         try:
             dep = DataDependency.from_dvc_file(dvc_path)
-        except NotAnImportError:
+        except _NOT_AN_IMPORT as e:
+            # `UnreadablePointer`; a folder or a link to nothing isn't a file. This is the one read that meets it: the
+            # index reads every pointer under the namespace, this output's at its real path (one outside is refused
+            # before).
+            if isinstance(e, OSError) and dvc_path.is_file():
+                raise UnreadablePointer(f"can't read {dvc_path}: {str(e.strerror).lower()}; nothing was imported") from None
             continue
         key = dep.output_path.rstrip("/")
         if key in index:
@@ -1616,8 +1679,9 @@ def _namespace_by_scan(imports_root: Path, name: str) -> str:
     """The import folder for `name` when the derived namespace names nothing.
 
     Folders are written as `project.full_name` — `<type>_<name>` for anything
-    `mintd init` scaffolds — so that is the only shape to look for, NOT any
-    folder that happens to hold imports. A bare output leaf must keep failing
+    `mintd init` scaffolds — so those names are the only ones to look for, NOT any
+    folder that happens to hold imports or ends in `_<name>` (`data_my_demo`
+    is not `demo`'s). A bare output leaf must keep failing
     (D-A: one identifier), and picking the wrong folder re-pins another
     product, which `_require_owner` cannot catch on this arm. Returns `name`
     unchanged when nothing matches, so the caller raises `ImportNotFound`.
@@ -1625,8 +1689,8 @@ def _namespace_by_scan(imports_root: Path, name: str) -> str:
     if not imports_root.is_dir():
         return name
     matches = sorted(
-        d.name for d in imports_root.iterdir()
-        if d.is_dir() and d.name.endswith(f"_{name}")
+        n for n in {project_full_name(t, name) for t in ("data", "project", "enclave")}
+        if (imports_root / n).is_dir()
     )
     if len(matches) > 1:
         raise AmbiguousImport(

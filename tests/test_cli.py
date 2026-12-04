@@ -5133,7 +5133,7 @@ def test_data_import_all_refuses_before_any_output_lands_when_a_later_one_is_ref
     err = " ".join(capsys.readouterr().err.split())
 
     assert rc != 0, err
-    assert "final.dvc already exists" in err
+    assert "final.dvc is not a `dvc import` pointer" in err
     assert not (ns / "good").exists() and not (ns / "good.dvc").exists(), err
     assert (ns / "final.dvc").read_text() == "not a pointer\n"
 
@@ -5186,6 +5186,8 @@ _EXPECTED_HINTS: dict[str, str | None] = {
     # visible to a scan of data.py.
     "GitOpError": "check GitHub access with `gh auth status`",
     "ImportDestinationExists": None,
+    # A pointer in the product's folder that can't be read: named with why, and no hint to move it away.
+    "UnreadablePointer": None,
     # D16 made the stale-backup refusal reachable from the PLAIN import arm as
     # well as `--bump`. Its own type, and its own hint, because the general
     # arm's advice ("remove the existing directory") names the backup holding
