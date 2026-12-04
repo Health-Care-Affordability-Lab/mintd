@@ -132,10 +132,10 @@ class _FakeRegistryGitOps:
         SubprocessRegistryGitOps().restore_index(work_dir, names, entries)
 
     def push_branch(self, repo_dir: Path, branch: str) -> None:
-        self._git(["push", "-u", "origin", branch], cwd=repo_dir)
+        self._git(["push", "--no-follow-tags", "-u", "origin", branch], cwd=repo_dir)
 
     def delete_remote_branch(self, repo_dir: Path, branch: str) -> None:
-        self._git(["push", "origin", "--delete", branch], cwd=repo_dir)
+        self._git(["push", "--no-follow-tags", "origin", "--delete", branch], cwd=repo_dir)
 
     def uncommitted_pointers(self, work_dir: Path) -> list[str]:
         # Delegates: this fake's `_git` leaks `CalledProcessError`, and the CLI

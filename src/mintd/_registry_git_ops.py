@@ -863,7 +863,7 @@ class SubprocessRegistryGitOps:
 
     def push_branch(self, repo_dir: Path, branch: str) -> None:
         try:
-            self._git(["push", "-u", "origin", branch], cwd=repo_dir)
+            self._git(["push", "--no-follow-tags", "-u", "origin", branch], cwd=repo_dir)
         except GitOpError as e:
             # Two wordings for the same thing: full clones say
             # "(non-fast-forward)", shallow/single-branch clones (which the
@@ -874,7 +874,7 @@ class SubprocessRegistryGitOps:
             raise
 
     def delete_remote_branch(self, repo_dir: Path, branch: str) -> None:
-        self._git(["push", "origin", "--delete", branch], cwd=repo_dir)
+        self._git(["push", "--no-follow-tags", "origin", "--delete", branch], cwd=repo_dir)
 
     def uncommitted_pointers(self, work_dir: Path) -> list[str]:
         """The `.dvc` / `dvc.lock` files anywhere in the repo that differ
