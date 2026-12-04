@@ -2098,6 +2098,111 @@ def test_parse_dvc_lock_outs_drops_a_true_orphan_stage(
     assert "no longer in dvc.yaml" in skipped[0].message
 
 
+_STALE_LOCK = (
+    "stages:\n"
+    "  clean:\n"
+    "    outs:\n"
+    "      - path: data/clean.csv\n"
+    "        md5: '11111111111111111111111111111111'\n"
+    "  ingest:\n"
+    "    outs:\n"
+    "      - path: data/raw.csv\n"
+    "        md5: '22222222222222222222222222222222'\n"
+)
+_ONE_STAGE = "stages:\n  clean:\n    cmd: run\n    outs:\n      - data/clean.csv\n"
+
+
+def test_a_stale_lock_stage_is_said_once_per_run_with_how_to_drop_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One command reads dvc.lock many times, and each read logged the stage
+    it skipped again. Now a stale stage is said once per run and lock,
+    whichever check skips it, with how to drop it: dvc keeps the entry through
+    `dvc repro` and `dvc commit -f`, and `dvc remove` refuses a stage
+    dvc.yaml lacks.
+
+    Mutations: log on every read -> three lines for `a`, red; key the line by
+    the stage alone -> nothing for `b`, red.
+    """
+    import logging
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        _write_lock(tmp_path / name, body=_STALE_LOCK, yaml_body=_ONE_STAGE)
+    with caplog.at_level(logging.INFO, logger="mintd._dvc_state"):
+        for _ in range(2):
+            assert [o.path for o in parse_dvc_lock_outs(tmp_path / "a", "x")] == ["data/clean.csv"]
+        partition_pipeline_outs(tmp_path / "a", "x", declared=["clean"], skipped=[])  # dvc's list skips it too
+        parse_dvc_lock_outs(tmp_path / "b", "x")
+
+    assert [r.getMessage() for r in caplog.records if "ingest" in r.getMessage()] == [
+        f"{name}/dvc.lock stage ingest is no longer in dvc.yaml, so mintd skips it; dvc keeps it: delete its entry "
+        f"from {name}/dvc.lock, or, if dvc status says data and pipelines are up to date, delete {name}/dvc.lock and "
+        "run dvc commit -f"
+        for name in ("a", "b")
+    ]
+
+
+def test_a_foreach_member_dvc_no_longer_lists_is_said_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A foreach list that shrank leaves `fan@c` in dvc.lock while dvc.yaml
+    still declares `fan`, so only dvc's own list of stages catches it: the
+    line `mintd data pull` prints. It is said once per run, like the other
+    skip, and `skipped` names it on every read. conftest clears what was said
+    before each test, so this test starts with nothing said.
+
+    Mutations: make the skip by dvc's list silent -> no line, red; drop the
+    clear in conftest -> the earlier test's line is still remembered, red in a
+    run of this file without xdist.
+    """
+    import logging
+
+    from mintd import _dvc_state
+
+    assert not _dvc_state._SAID_STALE
+    monkeypatch.chdir(tmp_path)
+    fan = "  fan:\n    foreach: [a, b]\n    do:\n      cmd: run ${item}\n      outs:\n        - data/${item}.csv\n"
+    lock = "schema: '2.0'\nstages:\n" + "".join(
+        f"  fan@{i}:\n    cmd: run {i}\n    outs:\n    - path: data/{i}.csv\n      md5: {i * 32}\n      size: 1\n"
+        for i in "abc"
+    )
+    _write_lock(tmp_path, body=lock, yaml_body="stages:\n" + fan)
+    with caplog.at_level(logging.INFO, logger="mintd._dvc_state"):
+        for _ in range(2):
+            skipped: list[str] = []
+            outs = parse_dvc_lock_outs(tmp_path, "x", declared=["fan@a", "fan@b"], skipped=skipped)
+            assert ([o.path for o in outs], skipped) == (["data/a.csv", "data/b.csv"], ["fan@c"])
+
+    assert [r.getMessage() for r in caplog.records if "fan@" in r.getMessage()] == [
+        "dvc.lock stage fan@c is no longer in dvc.yaml, so mintd skips it; dvc keeps it: delete its entry from "
+        "dvc.lock, or, if dvc status says data and pipelines are up to date, delete dvc.lock and run dvc commit -f"
+    ]
+
+
+def test_check_says_a_stale_lock_stage_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`mintd check` reads dvc.lock more than once, so it printed the skipped
+    stage once per read. Mutation: log on every read -> two lines, red."""
+    from mintd import cli
+    from tests._dvc_fixtures import stage_dvc_project
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    stage_dvc_project(tmp_path)
+    # A stage with an input, so check's look for inputs no one tracks reads the lock too.
+    _write_lock(tmp_path, body=_STALE_LOCK, yaml_body=_ONE_STAGE.replace("    outs:", "    deps:\n      - clean.py\n    outs:"))
+    monkeypatch.chdir(tmp_path)
+
+    cli.main(["check"])
+    err = capsys.readouterr().err
+    assert [line for line in err.splitlines() if "ingest" in line] == [
+        "dvc.lock stage ingest is no longer in dvc.yaml, so mintd skips it; dvc keeps it: delete its entry from "
+        "dvc.lock, or, if dvc status says data and pipelines are up to date, delete dvc.lock and run dvc commit -f"
+    ]
+
+
 def test_parse_dvc_lock_outs_keeps_foreach_instances_under_the_orphan_guard(
     tmp_path: Path,
 ) -> None:

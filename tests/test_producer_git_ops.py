@@ -638,7 +638,10 @@ def test_fetch_path_at_never_reads_the_path_as_an_option(tmp_path: Path) -> None
     file on the machine that fetches (a catalog builder reads paths from
     metadata it does not own).
 
-    Mutation: drop the `--` from the archive argv -> red.
+    It fails as a missing path, so the archive ran: an access check that refuses
+    fails the fetch too, before git runs.
+
+    Mutations: drop the `--` from the archive argv, or have the access check refuse -> red.
     """
     from tests._harness.git import _git
 
@@ -650,9 +653,10 @@ def test_fetch_path_at_never_reads_the_path_as_an_option(tmp_path: Path) -> None
     _git(["commit", "-q", "-m", "a"], cwd=repo)
     victim = tmp_path / "victim"
 
-    with pytest.raises(FetchError):
+    with pytest.raises(FetchError) as exc:
         GitArchiveFetcher().fetch_path_at(str(repo), "HEAD", f"--output={victim}")
 
+    assert exc.value.reason == FetchError.Reason.PATH_MISSING, exc.value
     assert not victim.exists()
 
 

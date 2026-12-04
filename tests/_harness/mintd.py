@@ -7,7 +7,7 @@ its full path. Not `uv tool install`, which puts a `mintd` in the user's own bin
 folder. A checkout with uncommitted changes to what the wheel is built from is
 refused rather than quietly tested at HEAD.
 
-Each call gets stdin from /dev/null, a timeout, and an explicit environment.
+Each call gets stdin from /dev/null (`run_tty`: a terminal), a timeout, and an explicit environment.
 A timeout or a Ctrl-C kills mintd's whole process group. `Mintd.start` runs it
 without waiting, for a test that interrupts it partway; calling `Mintd` is
 `start` then `wait`. The environment is
@@ -88,7 +88,7 @@ class Mintd:
     #: seconds a call may take; None waits as long as it runs
     timeout: float | None = TIMEOUT
 
-    def start(self, *args: str, cwd: Path, json: bool = True) -> Run:
+    def start(self, *args: str, cwd: Path, json: bool = True, stdin: int = subprocess.DEVNULL) -> Run:
         """Start `mintd [--json] <args>` and return without waiting."""
         argv = [str(self.bin), *(["--json"] if json else []), *args]
         # Files, not pipes: nothing reads a pipe while a test waits on a long
@@ -100,7 +100,7 @@ class Mintd:
             # Its own process group, so a timeout or an interrupt reaches the
             # dvc and git children too, which would otherwise outlive mintd.
             proc = subprocess.Popen(
-                argv, cwd=cwd, env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                argv, cwd=cwd, env=self.env, stdin=stdin, stdout=out, stderr=err,
                 text=True, start_new_session=True,
             )
         except BaseException:
@@ -114,6 +114,26 @@ class Mintd:
         run that shows the ✓ lines, warnings and hints JSON mode leaves out."""
         with self.start(*args, cwd=cwd, json=json) as run:
             return run.wait(self.timeout)
+
+    def run_tty(self, *args: str, cwd: Path, answers: str) -> subprocess.CompletedProcess[str]:
+        """`mintd <args>` with a terminal for stdin, for a command that runs only
+        from one (`init`), and `answers` typed at it, one line a prompt. Its
+        output goes to files, as `start`'s does. Linux and macOS only."""
+        import pty
+        import termios
+
+        leader, follower = pty.openpty()
+        try:
+            # No echo: nothing reads this end, and macOS holds a process exiting until its terminal's output is read.
+            mode = termios.tcgetattr(follower)
+            mode[3] &= ~termios.ECHO
+            termios.tcsetattr(follower, termios.TCSANOW, mode)
+            os.write(leader, answers.encode())  # the terminal holds them until mintd reads
+            with self.start(*args, cwd=cwd, json=False, stdin=follower) as run:
+                return run.wait(self.timeout)
+        finally:
+            os.close(follower)
+            os.close(leader)
 
 
 def _uv(*args: str) -> None:

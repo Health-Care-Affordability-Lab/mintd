@@ -38,13 +38,13 @@ import yaml
 
 from . import imports
 from ._dvc_state import (
-    _DEFAULT_DVC_CACHE_REL,
     _extract_version_id_from_file_entry,
     DvcFileEntry,
     PointerCutShort,
     cache_path_for,
     default_remote_in,
     default_remote_name,
+    dvc_cache_dir,
     hash_in_dvc_shape,
     is_cached,
     outs_for_target,
@@ -400,7 +400,7 @@ def rescue_import_pull(
         return err
     assert producer is not None
 
-    cache_dir = project_path / _DEFAULT_DVC_CACHE_REL
+    cache_dir = dvc_cache_dir(project_path)
 
     # 4. Resolve expected per-file entries in priority order.
     entries = _entries_from_consumer_out(out)

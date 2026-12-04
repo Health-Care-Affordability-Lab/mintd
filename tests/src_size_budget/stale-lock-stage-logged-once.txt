@@ -1,0 +1,1 @@
++13: a dvc.lock stage dvc.yaml no longer declares is said once per run, with how to drop it, not on every read of the lock

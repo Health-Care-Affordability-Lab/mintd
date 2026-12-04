@@ -218,6 +218,7 @@ def _github_access_is_hermetic(_hermetic_gitconfig: Path):
     of the test's own that names gh's helper and holds no insteadOf rule.
     ``tests/test_github_access.py`` sets up each state it tests itself.
     """
+    from mintd import _dvc_state
     from tests._harness.access import clear_access_caches
 
     redirect = {"GH_TOKEN": "test-token", "GIT_CONFIG_GLOBAL": str(_hermetic_gitconfig), "GIT_CONFIG_NOSYSTEM": "1"}
@@ -228,6 +229,7 @@ def _github_access_is_hermetic(_hermetic_gitconfig: Path):
     # afresh for each test, so one bad read (gh slower than its timeout, say)
     # fails that test only, not every later test on its xdist worker.
     clear_access_caches()
+    _dvc_state._SAID_STALE.clear()  # each stale dvc.lock stage is said once per process: each test is a run of its own
     try:
         yield
     finally:
