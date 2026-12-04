@@ -78,10 +78,26 @@ class DvcNotInstalled(DvcOpError):
     exit_code = 2
 
 
-class DvcPushError(DvcOpError):
-    """`dvc push` exited non-zero."""
+#: Causes dvc's error names for a failed transfer, each with its hint: the first to match.
+_S3_CAUSES = (
+    (("NoSuchBucket", "specified bucket does not exist"),
+     "S3 has no such bucket: check storage.bucket in metadata.json and the remote's url in .dvc/config"),
+    (("endpoint URL",),  # "Could not connect to the endpoint URL", "Connect timeout on endpoint URL"
+     "S3 can't be reached at that endpoint: check storage.endpoint in metadata.json, the remote's endpointurl "
+     "in .dvc/config, and the network"),
+    (("Unable to locate credentials", "AccessDenied", "Access Denied", "(403)", "Forbidden", "InvalidAccessKeyId",
+      "SignatureDoesNotMatch", "ExpiredToken"),
+     "check AWS credentials: mintd config validate"),
+)
 
-    hint = "check AWS credentials: mintd config validate"
+
+class DvcPushError(DvcOpError):
+    """`dvc push` exited non-zero. The hint follows the cause dvc names in the message, and there is
+    none for a cause it doesn't name: a missing bucket isn't a credentials problem."""
+
+    def __init__(self, message: str) -> None:
+        hint = next((h for markers, h in _S3_CAUSES if any(m in message for m in markers)), None)
+        super().__init__(message, hint=hint)
 
 
 class DvcPullError(DvcOpError):
@@ -335,6 +351,12 @@ def _translate_storage_key_error(
     )
 
 
+def _said(lines: list[str]) -> str:
+    """What dvc printed, as one line. The reader keeps each line without its newline, so joined
+    with nothing they ran together: "targets:data/x.csvIs your cache up to date?"."""
+    return " ".join(line.strip() for line in lines if line.strip())
+
+
 def _discard(_: str) -> None:
     pass
 
@@ -569,17 +591,22 @@ class SubprocessDvcOps:
         """
         if not cwd.is_dir():
             raise DvcRepoPathError(cwd)
+        from contextlib import nullcontext
+
+        # dvc's error shows once: the error a failed call raises quotes it (Reporter.dvc_error_held).
+        held = self._reporter.dvc_error_held() if self._reporter is not None else nullcontext()
         try:
-            r = run_streaming(
-                cmd, wall_timeout=wall_timeout, reporter=self._reporter,
-                cwd=cwd, json_mode=json_mode, env=self._env(extra_env),
-                # quiet: captured for the caller to read or quote, never echoed
-                on_stdout=_discard if quiet else None, on_stderr=_discard if quiet else None,
-            )
+            with held:
+                r = run_streaming(
+                    cmd, wall_timeout=wall_timeout, reporter=self._reporter,
+                    cwd=cwd, json_mode=json_mode, env=self._env(extra_env),
+                    # quiet: captured for the caller to read or quote, never echoed
+                    on_stdout=_discard if quiet else None, on_stderr=_discard if quiet else None,
+                )
         except FileNotFoundError:
             # cwd was validated above, so this really is the binary.
             raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.") from None
-        if r.returncode != 0 and _is_dvc_module_missing("".join(r.stderr_lines)):
+        if r.returncode != 0 and _is_dvc_module_missing(_said(r.stderr_lines)):
             raise DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.")
         return r
 
@@ -587,7 +614,7 @@ class SubprocessDvcOps:
         cmd = [*dvc_cmd(), "init"]
         r = self._spawn(cmd, wall_timeout=self._timeouts.fast, cwd=cwd)
         if r.returncode != 0:
-            stderr = "".join(r.stderr_lines)
+            stderr = _said(r.stderr_lines)
             # Tolerate an already-initialized repo so callers can init
             # unconditionally and repeated pulls stay idempotent. `dvc init`
             # exits non-zero with "'.dvc' exists. Use `-f` to force." in that case.
@@ -634,7 +661,7 @@ class SubprocessDvcOps:
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd)
 
         if r.returncode != 0:
-            stderr = "".join(r.stderr_lines)
+            stderr = _said(r.stderr_lines)
             if "not inside of a DVC repository" in stderr:
                 raise DvcNotInRepoError(
                     f"not inside a DVC repository while importing into '{dest}'"
@@ -717,7 +744,7 @@ class SubprocessDvcOps:
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd, json_mode=True,
                         extra_env=env)
         if r.returncode != 0:
-            stderr = "".join(r.stderr_lines)
+            stderr = _said(r.stderr_lines)
             raise DvcPushError(
                 f"dvc push failed (exit {r.returncode}): {stderr.strip()}"
             )
@@ -746,7 +773,7 @@ class SubprocessDvcOps:
             cmd.extend(["--", *targets])  # a target named `-f` stays a target, not dvc's --force
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd)
         if r.returncode != 0:
-            stderr = "".join(r.stderr_lines)
+            stderr = _said(r.stderr_lines)
             translated = _translate_storage_key_error(
                 stderr, op="pull", exit_code=r.returncode, cwd=cwd,
             )
@@ -764,7 +791,7 @@ class SubprocessDvcOps:
         # grows with the data.
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd)
         if r.returncode != 0:
-            stderr = "".join(r.stderr_lines)
+            stderr = _said(r.stderr_lines)
             raise DvcAddError(
                 f"dvc add failed (exit {r.returncode}): {stderr.strip()}"
             )
@@ -782,7 +809,7 @@ class SubprocessDvcOps:
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd, json_mode=True)
 
         if r.returncode != 0:
-            stderr = "".join(r.stderr_lines)
+            stderr = _said(r.stderr_lines)
             raise DvcStatusError(
                 f"dvc status failed (exit {r.returncode}): {stderr.strip()}"
             )
@@ -808,7 +835,7 @@ class SubprocessDvcOps:
         r = self._spawn([*dvc_cmd(), "stage", "list", "--name-only"], wall_timeout=self._timeouts.fast, cwd=cwd,
                         quiet=True)
         if r.returncode != 0:
-            why = ("".join(r.stderr_lines) or "".join(r.stdout_lines)).strip()
+            why = (_said(r.stderr_lines) or _said(r.stdout_lines))
             raise DvcStageListError(f"dvc stage list failed (exit {r.returncode}): {why}")
         return [line.strip() for line in r.stdout_lines if line.strip()]
 
@@ -818,7 +845,7 @@ class SubprocessDvcOps:
         # out, which copies hardlinked or symlinked files out of the cache.
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd)
         if r.returncode != 0:
-            stderr = "".join(r.stderr_lines)
+            stderr = _said(r.stderr_lines)
             raise DvcRemoveError(
                 f"dvc remove failed (exit {r.returncode}): {stderr.strip()}"
             )
@@ -834,7 +861,7 @@ class SubprocessDvcOps:
         # boxes); the 30s fast tier SIGTERM'd dvc mid-materialization.
         r = self._spawn(cmd, wall_timeout=self._timeouts.transfer, cwd=cwd)
         if r.returncode != 0:
-            stderr = "".join(r.stderr_lines)
+            stderr = _said(r.stderr_lines)
             translated = _translate_storage_key_error(
                 stderr, op="checkout", exit_code=r.returncode, cwd=cwd,
             )

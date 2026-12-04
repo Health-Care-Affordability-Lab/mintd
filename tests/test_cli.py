@@ -3377,7 +3377,8 @@ def test_cli_data_push_catches_dvc_push_error_with_hint(
     from mintd._dvc_ops import DvcPushError
     _, dvc_ops = patched_clients
     monkeypatch.chdir(tmp_path)  # `data push` commits from the cwd's project
-    dvc_ops.push_raises = DvcPushError("denied")
+    dvc_ops.push_raises = DvcPushError("dvc push failed (exit 255): ERROR: unexpected error - Forbidden: An error "
+                                       "occurred (403) when calling the HeadObject operation: Forbidden")
     rc = cli.main(["data", "push"])
     assert rc == 1
     errs = recording_reporter.events_of("error")

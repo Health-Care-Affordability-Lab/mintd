@@ -325,6 +325,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args._reporter.error(str(e), hint=e.hint)
         return e.exit_code
     finally:
+        args._reporter.show_held()  # dvc's error, when no line mintd printed quoted it
         args._reporter.uninstall_log_bridge()
 
 

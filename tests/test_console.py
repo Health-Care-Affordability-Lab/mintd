@@ -327,6 +327,108 @@ def test_every_message_line_prints_whole(capsys, monkeypatch):
     ]
 
 
+# dvc's stderr as it streams from a failed call: progress, then its error over two lines.
+_DVC_STDERR = "Collecting\nERROR: failed to transfer 'ab12' - The specified \nbucket does not exist\n"
+
+
+def _dvc_failed(reporter: Reporter, eol: str = "\n") -> None:
+    with reporter.dvc_error_held():
+        reporter.passthrough_stderr(_DVC_STDERR.replace("\n", eol))
+
+
+@pytest.mark.parametrize("quote", [
+    "dvc push failed (exit 1): ERROR: failed to transfer 'ab12' - The specified bucket does not exist",
+    "cannot pull data/x: failed to transfer 'ab12' - The specifiedbucket does not exist",
+], ids=["push-quotes-all", "pull-drops-the-label-spaced-otherwise"])
+def test_dvc_s_error_shows_once_inside_the_mintd_error_that_quotes_it(capsys, quote):
+    """A plain run streamed dvc's error as it came, then mintd's error quoted it: the reason twice.
+    Mutation: never hold dvc's error, or show it whatever the next line says -> red."""
+    reporter = Reporter(no_color=True)
+    _dvc_failed(reporter)
+    reporter.error(quote)
+    reporter.show_held()
+    err = capsys.readouterr().err
+    assert err.count("failed to transfer") == 1, err
+    assert err.startswith("Collecting\nerror: "), err
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf-as-windows-writes-it"])
+def test_dvc_s_error_shows_before_a_mintd_error_in_its_own_words(capsys, eol):
+    """Where mintd words the failure its own way, dvc's words still show, where they streamed:
+    users search for them. On Windows each line ends in \\r\\n, and the text after its last \\r was
+    empty, so every line dvc wrote vanished. Mutations: drop the block whatever the next line says
+    -> red; drop passthrough_stderr's removesuffix("\\r") -> red (crlf)."""
+    reporter = Reporter(no_color=True)
+    _dvc_failed(reporter, eol)
+    reporter.error("can't reach the producer's repository", hint="check the URL")
+    assert capsys.readouterr().err.splitlines() == [
+        "Collecting",
+        "ERROR: failed to transfer 'ab12' - The specified",
+        "bucket does not exist",
+        "error: can't reach the producer's repository",
+        "  hint: check the URL",
+    ]
+
+
+def test_a_dvc_error_shows_before_the_next_dvc_call_holds_its_own(capsys):
+    """Two failed dvc calls with no mintd line between: the first one's error shows when the second
+    starts, rather than being replaced by the second's. Mutations: drop the earlier block, or skip
+    the `show_held` that starts `dvc_error_held` -> red."""
+    reporter = Reporter(no_color=True)
+    _dvc_failed(reporter)
+    with reporter.dvc_error_held():
+        reporter.passthrough_stderr("ERROR: failed to transfer 'cd34'\n")
+    reporter.show_held()  # as main does at exit
+    assert capsys.readouterr().err.splitlines() == [
+        "Collecting",
+        "ERROR: failed to transfer 'ab12' - The specified",
+        "bucket does not exist",
+        "ERROR: failed to transfer 'cd34'",
+    ]
+
+
+def test_another_child_s_line_after_a_failed_dvc_call_prints_after_its_error(capsys):
+    """A line another child writes after a failed dvc call, outside any hold, prints after dvc's
+    error, in the order they came. Mutation: print the line without showing the held block
+    first -> red."""
+    reporter = Reporter(no_color=True)
+    _dvc_failed(reporter)
+    reporter.passthrough_stderr("fatal: repository not found\n")
+    reporter.show_held()  # as main does at exit
+    assert capsys.readouterr().err.splitlines() == [
+        "Collecting",
+        "ERROR: failed to transfer 'ab12' - The specified",
+        "bucket does not exist",
+        "fatal: repository not found",
+    ]
+
+
+def test_dvc_s_error_no_line_quoted_shows_when_mintd_exits(capsys, monkeypatch):
+    """A dvc failure mintd lets pass, with nothing printed after it, still shows dvc's words.
+    Mutation: drop `show_held` from main's exit -> red."""
+    from mintd import cli
+
+    def handler(args):
+        _dvc_failed(args._reporter)
+        return 0
+
+    monkeypatch.setattr(cli, "_handle_data_push", handler)
+    assert cli.main(["data", "push"]) == 0
+    assert "ERROR: failed to transfer 'ab12'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kwargs, live", [({"verbose": 1}, True), ({"json_mode": True}, False)],
+                         ids=["-v-streams-it", "--json-prints-none"])
+def test_dvc_s_error_under_v_and_json_is_as_before(capsys, kwargs, live):
+    """`-v` shows dvc's output as it comes; `--json` shows none of it. Mutation: hold under -v -> red."""
+    reporter = Reporter(no_color=True, **kwargs)
+    with reporter.dvc_error_held():
+        reporter.passthrough_stderr(_DVC_STDERR)
+        assert ("ERROR: failed to transfer" in capsys.readouterr().err) is live
+    reporter.show_held()
+    assert capsys.readouterr().err == ""
+
+
 # ---------- an unprintable character, wherever the Reporter prints it ---------
 # An escape that clears the screen and a right-to-left override, as a name from the catalog or a file can hold them.
 
