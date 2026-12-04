@@ -309,15 +309,18 @@ def _refused(kw, head):
                        "ResponseMetadata": {"HTTPStatusCode": 403}}, "HeadObject")
 
 
-@pytest.mark.parametrize("case", ["one-refused-one-missing", "missing-reads-as-403", "some-unanswered"])
+@pytest.mark.parametrize("case", ["one-refused-one-missing", "missing-reads-as-403", "some-unanswered",
+                                  "one-refused-the-rest-unanswered"])
 def test_check_reports_what_s3_answered_when_it_refuses_or_skips_some_pins(pushed, capsys, case: str) -> None:
     """S3 answers for some pins and refuses (403) or doesn't answer others:
     every finding S3 gave stands, and each pin it refused or didn't answer is
     an unchecked error, in plain check as under `--remote`. An identity that
-    can't list the bucket gets 403 for a missing file, so that file is named.
+    can't list the bucket gets 403 for a missing file, so that file is named,
+    even when every other request went unanswered: a 403 is S3 answering.
 
     Mutations: a 403 raising for the whole check again -> plain check's note,
     exit 0, red; any refused or unanswered pin read as S3 answering nothing ->
+    the note, red; a refused pin among unanswered ones read as no answer ->
     the note, red."""
     from botocore.exceptions import EndpointConnectionError
 
@@ -332,6 +335,8 @@ def test_check_reports_what_s3_answered_when_it_refuses_or_skips_some_pins(pushe
 
     def answer(kw, head):
         if not kw["Key"].endswith(skip):
+            if case == "one-refused-the-rest-unanswered":
+                raise EndpointConnectionError(endpoint_url="https://s3.example")
             return head()
         if case == "some-unanswered":
             raise EndpointConnectionError(endpoint_url="https://s3.example")
@@ -350,18 +355,27 @@ def test_check_reports_what_s3_answered_when_it_refuses_or_skips_some_pins(pushe
     assert cli.main(["check", "--remote", str(proj)]) == 1
 
 
-def test_check_offline_with_a_real_client_is_a_note_within_seconds(tmp_path: Path, monkeypatch, capsys) -> None:
-    """A real S3 client and an endpoint nothing listens on: plain check gives
-    the note in seconds, not after botocore's retries times mintd's (about
-    18 s a request, as measured before the one-try client).
+@pytest.mark.parametrize("server", ["refuses-connections", "accepts-and-never-answers"])
+def test_check_offline_with_a_real_client_is_a_note_within_seconds(tmp_path: Path, monkeypatch, capsys, request,
+                                                                     server: str) -> None:
+    """A real S3 client and an endpoint that refuses the connection, or takes
+    it and never answers: plain check gives the note in seconds, not after
+    botocore's retries times mintd's (about 18 s a request, as measured before
+    the one-try client) or its 60 s wait for a reply.
 
-    Mutation: check's client without `ask_once` -> botocore retries, red."""
+    Mutations: check's client without `ask_once` -> botocore retries, red;
+    `ask_once` without its read timeout -> 60 s on the second, red."""
     import socket
     import time
 
-    with socket.socket() as sock:  # a port nothing listens on
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    if server == "accepts-and-never-answers":
+        sock.listen(64)  # the kernel completes each connection, and nothing ever reads or answers
+        request.addfinalizer(sock.close)
+    else:
+        sock.close()  # a port nothing listens on
     proj = _repo(tmp_path)
     config = proj / ".dvc" / "config"
     config.write_text(config.read_text().replace("version_aware = true",
@@ -375,7 +389,7 @@ def test_check_offline_with_a_real_client_is_a_note_within_seconds(tmp_path: Pat
     assert cli.main(["check", str(proj)]) == 0
     took = time.monotonic() - started
     assert "S3 didn't answer; S3 not checked" in capsys.readouterr().out
-    assert took < 8, f"{took:.1f} s"
+    assert took < 15, f"{took:.1f} s"
 
 
 @pytest.mark.parametrize("all_outs", [False, True], ids=["declared", "all"])
