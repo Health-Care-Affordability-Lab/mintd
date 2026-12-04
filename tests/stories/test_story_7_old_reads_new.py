@@ -46,8 +46,8 @@ FILES = {"a.csv": b"alpha\n", "b.csv": b"beta\n"}
 REFUSALS = ("too old", "unknown config key", "not permitted", "update mintd", "Traceback")
 
 #: The commit on main that made mintd ignore a config key it doesn't know, with a warning, instead of refusing
-#: the whole file. None until it lands: no release has it before then.
-UNKNOWN_KEY_RULE: str | None = None
+#: the whole file (#203). An old release from the first tag that holds it on is expected to read such a file.
+UNKNOWN_KEY_RULE: str | None = "2219725944b9b7861294f9ff451cf791ad9c7cae"
 
 
 def _version(bin: Path, home: Path) -> str:
