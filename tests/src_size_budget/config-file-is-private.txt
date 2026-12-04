@@ -1,0 +1,1 @@
++4: the registry clone keeps a credentialed registry_url, so its folder is made and narrowed to 0700; init enclave writes it to the project without its credentials

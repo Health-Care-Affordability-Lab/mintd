@@ -391,6 +391,8 @@ Why checkout is a transfer: it materializes cache blobs, which can mean minutes 
 
 Why add, status and remove are transfers: add hashes every byte, status hashes every file it has not hashed yet, and remove copies hardlinked or symlinked files out of the cache, so on a large folder each can outlast the 30 s fast cap.
 
+**The config file is private**: every write (`setup`, `--set`, `--from`, `--migrate-v1`) leaves `config.yaml` 0600, one an older mintd left 644 included, and makes its folder 0700 when it makes it, as a `registry_url` can carry a token. A folder that was there keeps its mode. The registry clone, `<cache_dir>/registry`, is 0700 as well, as git keeps the URL as given in its `.git/config`; a wider one is narrowed on its next refresh, and `cache_dir` keeps its mode. `init enclave` writes `registry_url` into the new project's `enclave_manifest.yaml`, which the project commits, with its credentials taken out. Windows has no such modes: there the file takes its folder's access rules.
+
 ### Update check (`mintd --version`) ([src/mintd/_release_check.py](src/mintd/_release_check.py))
 
 `mintd --version` and bare `mintd` say on stderr when a newer release is out, with the line that updates. A version newer than the newest release says whether it is a prerelease not yet promoted, withdrawn or not released, and only a withdrawn one gets the line, back to the newest release. They look it up at most once a day (every 10 minutes on a version newer than the newest release), give up after 2 seconds, and say nothing offline, under `--json` or `-q`. `MINTD_NO_UPDATE_CHECK=1` turns the lookup off, and so does a CI run (any value in `CI`).

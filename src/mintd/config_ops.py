@@ -38,10 +38,17 @@ def _resolve_path(path: Path | None) -> Path:
 def _atomic_write_yaml(path: Path, content: str) -> None:
     """Write ``content`` to ``path`` atomically, creating ``path.parent``.
 
+    The file is 0600, and a folder this makes is 0700: a ``registry_url`` can
+    carry a token, which another account on a shared machine could read. A
+    folder that was there keeps its mode, as ``MINTD_CONFIG_DIR`` may name one
+    the user shares. Windows has no such modes: there the file takes its
+    folder's access rules, which under the user's profile admit only the user,
+    the system account and the machine's administrators.
+
     See ``_atomic._atomic_write_text`` for the temp-name and fsync discipline.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write_text(path, content)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _atomic_write_text(path, content, mode=0o600)
 
 
 # ---------------------------------------------------------------------------
