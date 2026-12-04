@@ -2,13 +2,17 @@
 
 - Given: a `.dvc` pointer inside a folder that `.gitignore` excludes.
 - When: I run push, pull or check.
-- Then: all three skip it, the same way DVC does.
-- Pass: no upload, download or finding for it; every other pointer is handled
-  normally.
+- Then: push and pull skip it, the same way DVC does; check reports it, and
+  release refuses.
+- Pass: no upload or download for it, and every other pointer is handled
+  normally; plain `mintd check` exits 1, names the pointer and says push
+  skips it; `mintd release` exits 1 and tags nothing.
 - Catches: ignored pointers pushed, pulled or flagged (the bug fixed in #74).
 """
 
 from __future__ import annotations
+
+import json
 
 import yaml
 
@@ -76,17 +80,34 @@ def test_pull_lands_all_but_the_ignored_pointers(product, mintd, s3_server, tmp_
     assert landed == {k: md5(b) for k, b in product.published().items()}
 
 
-def test_check_names_no_ignored_pointer(product, mintd, s3_server) -> None:
+def _findings(run) -> dict[str, dict]:
+    """`mintd --json check`'s findings, by the file each names."""
+    return {f["source"]: f for f in map(json.loads, run.stdout.splitlines())}
+
+
+def test_check_reports_the_tracked_pointer_push_skips(product, mintd, s3_server) -> None:
+    """The pointers are force-added, so git tracks them and importers read them
+    at HEAD; push skips them. Plain check says so, and finds nothing else."""
+    _ignore_vendor(product, s3_server, {})
+
+    run = mintd("check", cwd=product.producer.work)
+
+    assert run.returncode == 1, run.stdout + run.stderr
+    found = _findings(run)
+    assert {src: f["kind"] for src, f in found.items()} == {
+        f"{IGNORED}/y.csv.dvc": "remote_pin_unpinned", f"{IGNORED}/w.csv.dvc": "dvc_state_unreadable",
+    }, run.stdout
+    assert "so push skips it" in found[f"{IGNORED}/y.csv.dvc"]["hint"], run.stdout
+
+
+def test_release_refuses_the_tracked_pointer_push_skips(product, mintd, s3_server) -> None:
     _ignore_vendor(product, s3_server, {})
     work = product.producer.work
+    head = _git(["rev-parse", "HEAD"], cwd=work)
 
-    run = mintd("check", cwd=work)
+    run = mintd("release", cwd=work)
 
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert IGNORED not in "".join((run.stdout + run.stderr).split())  # no wrap can hide the path
-    # The other pointers are still read: an unreadable one outside the ignored folder is named.
-    (work / "data" / "broken.csv.dvc").write_text(CONFLICTED, encoding="utf-8")
-    again = mintd("check", cwd=work)
-    said = "".join((again.stdout + again.stderr).split())
-    assert "data/broken.csv.dvc" in said, again.stdout + again.stderr
-    assert IGNORED not in said
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "block the release" in run.stderr, run.stderr
+    assert _git(["tag", "-l"], cwd=work) == _git(["tag", "-l"], cwd=product.producer.bare) == "", "no tag"
+    assert _git(["rev-parse", "HEAD"], cwd=work) == head, "no version commit"
