@@ -1,0 +1,1 @@
++2: -v's argv line takes each word's credentials out (the import), and the branch-taken hint runs in the registry clone instead of naming the URL

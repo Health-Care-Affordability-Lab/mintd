@@ -8,6 +8,7 @@ import time
 import sys
 from pathlib import Path
 
+from ._registry_git_ops import _credentials_out
 from .errors import MintdError
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ def run_streaming(
     # Observability: -v must show exactly which subprocess ran (the silent
     # dvc-checkout hunt was blind without this). One line, debug level.
     logger.debug(
-        "subprocess argv: %s (cwd=%s)", shlex.join(argv), cwd or Path.cwd(),
+        "subprocess argv: %s (cwd=%s)", shlex.join(map(_credentials_out, argv)), cwd or Path.cwd(),
     )
 
     proc = popen_factory(
