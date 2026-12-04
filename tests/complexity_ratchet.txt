@@ -24,7 +24,7 @@ data.py::clone_and_pull_product 16
 data.py::import_product 26
 data_ops.py::commit_pushed_pointers 30
 data_ops.py::data_pull 20
-enclave.py::enclave_pull 22
+enclave.py::enclave_pull 23
 enclave.py::enclave_verify 18
 init.py::init_project 25
 metadata_migrate.py::migrate_v1_to_v2 25

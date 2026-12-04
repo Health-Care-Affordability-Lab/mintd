@@ -1,0 +1,1 @@
++16: enclave pull --force keeps every old copy until each output lands, then removes what no row names
