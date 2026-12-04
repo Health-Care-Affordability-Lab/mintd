@@ -186,17 +186,12 @@ mintd config  <config_command>  subcommand
 mintd config show
 mintd config show  --path  store type=Path
 mintd config setup
-mintd config setup  one of: --set | --from | --migrate-v1
+mintd config setup  one of: --set | --from
 mintd config setup  --path  store type=Path
 mintd config setup  --set  append
 mintd config setup  --from  store type=str
-mintd config setup  --migrate-v1  store type=str
+mintd config setup  --migrate-v1  removed nargs=?
 mintd config setup  --dry-run  storetrue nargs=0 default=False
 mintd config validate
 mintd config validate  --path  store type=Path
 mintd config validate  --bucket  store
-mintd update
-mintd update  <update_command>  subcommand
-mintd update metadata
-mintd update metadata  <path>  store type=Path nargs=? default=Path('.')
-mintd update metadata  --dry-run  storetrue nargs=0 default=False

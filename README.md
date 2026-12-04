@@ -197,7 +197,6 @@ mintd register [path]                             Add this project to the catalo
 mintd registry status|sync|rebuild                Catalog operations; rebuild: each entry from its product
 mintd release  [patch|minor|major|X.Y.Z] [--dry-run]   Set a version on a branch, push it, print the PR link
 mintd config   show|setup|validate
-mintd update   metadata [path]                    Migrate v1 metadata.json → v2
 ```
 
 Global flags worth knowing:

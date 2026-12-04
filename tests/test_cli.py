@@ -1188,17 +1188,60 @@ def _write_v1_metadata(tmp_path: Path) -> None:
     )
 
 
-def test_cli_registry_register_v1_schema_emits_migrate_hint(
+#: mintd 0.18.0, the last release that converts v1, run once from its release wheel.
+MINTD_0_18 = ("uvx --python 3.13 --from https://github.com/Health-Care-Affordability-Lab/mintd/releases/download/"
+              "v0.18.0/mintd-0.18.0-py3-none-any.whl mintd")
+
+
+def test_cli_register_on_schema_1_names_the_last_release_that_migrates_it(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     patched_clients,
 ) -> None:
+    """This mintd doesn't migrate schema 1.x: the hint names mintd 0.18.0, the last release that does, and the
+    command that runs it once. Mutation: no hint for 1.x -> red."""
     _write_v1_metadata(tmp_path)
     rc = cli.main(["register", str(tmp_path)])
     err = capsys.readouterr().err
     assert rc == 1
-    assert "mintd update metadata" in err
+    assert "is schema '1.1', expected '2.0'" in err
+    assert "this mintd no longer migrates schema 1.x; mintd 0.18.0, the last release that does" in err
+    assert f"{MINTD_0_18} update metadata" in err
     assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("schema", [1, "1"], ids=["number", "string"])
+def test_cli_register_on_schema_1_with_no_minor_names_the_last_release_that_migrates_it(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    patched_clients,
+    schema: object,
+) -> None:
+    """A v1 metadata.json may give its schema as `1` or "1", with no minor version; 0.18.0 migrates those too.
+    Mutation: hint only for a schema that starts with "1." -> red."""
+    (tmp_path / "metadata.json").write_text(json.dumps({"schema_version": schema, "project": {"name": "x"}}),
+                                            encoding="utf-8")
+    rc = cli.main(["register", str(tmp_path)])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "is schema '1', expected '2.0'" in err
+    assert f"{MINTD_0_18} update metadata" in err
+
+
+def test_cli_register_on_schema_2_1_names_no_migration(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    patched_clients,
+) -> None:
+    """A schema that isn't 1.x gets no migration hint: `update metadata` refused "2.1" as already v2.
+    Mutation: the 1.x hint for every schema -> red."""
+    (tmp_path / "metadata.json").write_text(json.dumps({"schema_version": "2.1", "project": {"name": "x"}}),
+                                            encoding="utf-8")
+    rc = cli.main(["register", str(tmp_path)])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "is schema '2.1', expected '2.0'" in err
+    assert "migrat" not in err and "hint" not in err
 
 
 def test_cli_registry_register_v2_validation_error_renders_clean(
@@ -1520,6 +1563,10 @@ def test_releases_version_argument_is_not_the_version_flag() -> None:
     (["--json", "registry", "update", "--dry-run"], "registry update", "a pull request to the registry"),
     (["registry", "register", "."], "registry register", "it is now mintd register [path]"),
     (["-q", "registry", "register"], "registry register", "it is now mintd register [path]"),
+    (["update", "metadata"], "update metadata", f"mintd 0.18.0, the last release with it, migrates a schema 1.x "
+                                                f"metadata.json once without installing it, run in the project's "
+                                                f"folder: {MINTD_0_18} update metadata"),
+    (["--json", "update", "metadata", ".", "--dry-run"], "update metadata", f"{MINTD_0_18} update metadata"),
 ])
 def test_a_removed_verb_says_what_replaced_it_and_exits_64(
     argv: list[str], verb: str, names: str, capsys: pytest.CaptureFixture[str],
@@ -1536,9 +1583,9 @@ def test_a_removed_verb_says_what_replaced_it_and_exits_64(
 
 def test_retired_reads_only_the_leading_words() -> None:
     """The verb is the first one or two words that aren't flags: a product or a
-    path named like a removed verb is not one, and neither is `update metadata`."""
+    path named like a removed verb is not one, and a bare `update` is not `update metadata`."""
     assert (cli._retired(["--no-color", "registry", "update"]) or "").startswith("mintd registry update was removed;")
-    for argv in (["registry", "status", "publish"], ["data", "push", "publish"], ["update", "metadata"],
+    for argv in (["registry", "status", "publish"], ["data", "push", "publish"], ["update"],
                  ["release"], []):
         assert cli._retired(argv) is None, argv
 
@@ -3314,6 +3361,27 @@ def test_cli_config_setup_set_timeouts_alone_says_how_to_set_its_parts(
     err = capsys.readouterr().err
     assert "timeouts: Input should be a valid dictionary" in err and "--set timeouts.fast=" in err
     assert "errors.pydantic.dev" not in err
+    assert not p.exists()
+
+
+@pytest.mark.parametrize("tail, shown", [
+    (["--migrate-v1", "old.yaml"], "old.yaml"),
+    (["--migrate-v1=my v1.yaml"], "'my v1.yaml'"),
+    (["--migrate-v1"], "<path>"),
+], ids=["space", "equals-quoted", "bare"])
+def test_cli_config_setup_migrate_v1_names_the_last_release_with_it_and_exits_64(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], tail: list[str], shown: str,
+) -> None:
+    """--migrate-v1 is gone: one line names mintd 0.18.0, the last release with it, and the command that runs it once
+    on the file given. Nothing is written. Mutation: the flag back as a plain argument -> red."""
+    p = tmp_path / "cfg.yaml"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["config", "setup", "--path", str(p), *tail])
+    assert exc.value.code == 64
+    assert capsys.readouterr().err.strip().splitlines() == [
+        f"--migrate-v1 was removed; mintd 0.18.0, the last release with it, converts a v1 config once without "
+        f"installing it: {MINTD_0_18} config setup --migrate-v1 {shown}"
+    ]
     assert not p.exists()
 
 
@@ -5797,7 +5865,6 @@ def test_cli_error_arms_only_render_in_main() -> None:
         ("main", "KeyboardInterrupt"),
         ("main", "MintdError"),
         ("_handle_enclave_package", "NothingNewToPackage"),
-        ("_handle_update_metadata", "metadata_migrate.MetadataAlreadyV2"),
     }
 
 

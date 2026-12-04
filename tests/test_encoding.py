@@ -13,7 +13,6 @@ from pathlib import Path
 
 import yaml
 
-from mintd.metadata_migrate import apply_metadata_migration
 from mintd.model import Metadata
 
 
@@ -56,40 +55,6 @@ def test_metadata_v2_unicode_round_trips_via_model(tmp_path: Path) -> None:
     loaded = Metadata.from_json_file(path)
     assert loaded.metadata.description == UNICODE_DESC
     assert loaded.ownership.team == "François Müller"
-
-
-def test_metadata_migration_round_trips_unicode(tmp_path: Path) -> None:
-    """``apply_metadata_migration`` reads v1 JSON and writes v2 JSON; both
-    sides must preserve UTF-8 content end-to-end."""
-    v1 = {
-        "schema_version": "1.0",
-        "mint": {"version": "0.0.1", "commit_hash": ""},
-        "project": {
-            "name": "test", "type": "data", "full_name": "data_test",
-            "created_at": "2026-05-11T00:00:00Z", "created_by": "tester",
-            "description": UNICODE_DESC, "tags": ["café"],
-        },
-        "ownership": {"team": "François Müller", "maintainers": ["tester"]},
-        "access_control": {"teams": [{"name": "admins", "permission": "admin"}]},
-        "governance": {"classification": "public", "contract_info": ""},
-        "repository": {
-            "github_url": "https://github.com/x/y", "default_branch": "main",
-            "visibility": "private",
-            "mirror": {"url": "", "purpose": ""},
-        },
-        "status": {
-            "state": "active", "last_updated": "2026-05-11T00:00:00Z",
-        },
-    }
-    path = tmp_path / "metadata.json"
-    path.write_text(json.dumps(v1, ensure_ascii=False), encoding="utf-8")
-
-    apply_metadata_migration(tmp_path)
-
-    written = json.loads(path.read_text(encoding="utf-8"))
-    assert written["metadata"]["description"] == UNICODE_DESC
-    assert written["metadata"]["tags"] == ["café"]
-    assert written["ownership"]["team"] == "François Müller"
 
 
 def test_catalog_yaml_unicode_round_trips(tmp_path: Path) -> None:

@@ -16,10 +16,8 @@ from mintd.config_ops import (
     ValidationStep,
     _config_mapping,
     apply_from_file,
-    apply_migrate_v1,
     apply_set_updates,
     interactive_setup,
-    migrate_v1_to_v2,
     parse_set_pair,
     render_config,
     render_validation,
@@ -80,12 +78,13 @@ def test_apply_set_rejects_unknown_key(tmp_path: Path) -> None:
         apply_set_updates(p, [("bogus", "1")])
 
 
-def test_a_v1_config_points_at_migrate_v1_and_names_only_real_keys() -> None:
+def test_a_v1_config_names_the_last_release_that_converts_it_and_only_real_keys() -> None:
     """The hint promised v1 migration in a later release, and listed keys v2
-    doesn't have (dvc_timeout, git_timeout, aws_profile_name). It now names
-    config setup --migrate-v1, and any config key it names is a Config field.
+    doesn't have (dvc_timeout, git_timeout, aws_profile_name). This mintd has no
+    converter, so it names mintd 0.18.0, the last release with one, run once from
+    that release's wheel; any config key it names is a Config field.
 
-    Mutations: the old sentence back, or a key Config lacks in the hint -> red."""
+    Mutations: the old sentence back, another release named, or a key Config lacks in the hint -> red."""
     import re
 
     from mintd._config import Config
@@ -94,7 +93,9 @@ def test_a_v1_config_points_at_migrate_v1_and_names_only_real_keys() -> None:
     with pytest.raises(ConfigError) as ei:
         _check_unknown_keys({"storage": {}})
     hint = ei.value.hint or ""
-    assert "to translate it: mintd config setup --migrate-v1 FILE" in hint.splitlines()
+    assert ("mintd 0.18.0, the last release that converts one: uvx --python 3.13 --from https://github.com/"
+            "Health-Care-Affordability-Lab/mintd/releases/download/v0.18.0/mintd-0.18.0-py3-none-any.whl "
+            "mintd config setup --migrate-v1 FILE") in hint.splitlines()
     named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", hint))
     assert named <= set(Config.model_fields), named - set(Config.model_fields)
 
@@ -689,92 +690,6 @@ def test_interactive_setup_default_creds_path_honours_the_redirect(
     assert "EXISTING" in creds.read_text()
 
 
-# --- v1 → v2 migration -----------------------------------------------------
-
-
-def test_migrate_v1_to_v2_full_mapping() -> None:
-    """Every v1 field with a v2 equivalent is mapped; unmapped fields drop."""
-    v1 = {
-        "defaults": {"author": "Maurice", "organization": "Lab"},
-        "platform": {"os": "macos"},
-        "registry": {
-            "url": "https://github.com/x/r",
-            "org": "x",
-            "admin_team": "admins",
-            "researcher_team": "all",
-            "default_branch": "main",
-        },
-        "storage": {
-            "endpoint": "https://s3.wasabisys.com",
-            "bucket_prefix": "lab-bucket",
-            "region": "us-east-1",
-            "cache_type": "reflink",
-            "versioning": True,
-            "provider": "s3",
-        },
-        "tools": {
-            "github_cli": {"installed": True},
-            "stata": {"detected_path": "stata-mp", "executable": ""},
-        },
-    }
-    v2 = migrate_v1_to_v2(v1)
-    assert v2 == {
-        "author": "Maurice",
-        "organization": "Lab",
-        "registry_url": "https://github.com/x/r",
-        "registry_org": "x",
-        "admin_team": "admins",
-        "researcher_team": "all",
-        "storage_endpoint": "https://s3.wasabisys.com",
-        "storage_bucket_prefix": "lab-bucket",
-        "stata_executable": "stata-mp",
-    }
-
-
-def test_migrate_v1_already_v2_fields_pass_through() -> None:
-    """If the source already has v2-shaped keys, preserve them (don't drop)."""
-    v1 = {"registry_url": "https://new", "author": "alice"}
-    assert migrate_v1_to_v2(v1) == {
-        "registry_url": "https://new",
-        "author": "alice",
-    }
-
-
-def test_migrate_v1_stata_falls_back_to_executable() -> None:
-    """When `detected_path` is empty, `executable` is used."""
-    v1 = {"tools": {"stata": {"detected_path": "", "executable": "StataMP.exe"}}}
-    assert migrate_v1_to_v2(v1) == {"stata_executable": "StataMP.exe"}
-
-
-def test_apply_migrate_v1_writes_translated_config(tmp_path: Path) -> None:
-    src = tmp_path / "v1.yaml"
-    src.write_text(
-        "registry:\n  url: https://example.com/r.git\n  org: lab\n"
-        "storage:\n  endpoint: https://s3.wasabisys.com\n"
-    )
-    target = tmp_path / "cfg.yaml"
-    cfg = apply_migrate_v1(target, str(src))
-    assert cfg.registry_url == "https://example.com/r.git"
-    assert cfg.registry_org == "lab"
-    assert cfg.storage_endpoint == "https://s3.wasabisys.com"
-    assert "registry:" not in target.read_text(encoding="utf-8")  # v1 shape NOT preserved
-    assert "registry_url: https://example.com/r.git" in target.read_text(encoding="utf-8")
-
-
-def test_apply_migrate_v1_missing_file_raises(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match="not found"):
-        apply_migrate_v1(tmp_path / "cfg.yaml", str(tmp_path / "missing.yaml"))
-
-
-def test_apply_migrate_v1_dry_run_does_not_write(tmp_path: Path) -> None:
-    src = tmp_path / "v1.yaml"
-    src.write_text("registry:\n  url: https://x\n")
-    target = tmp_path / "cfg.yaml"
-    cfg = apply_migrate_v1(target, str(src), write=False)
-    assert cfg.registry_url == "https://x"
-    assert not target.exists()
-
-
 # --- what setup asks, and a bad answer asked again at its own prompt ------
 
 from mintd._config import Timeouts  # noqa: E402
@@ -1170,18 +1085,14 @@ def test_the_masked_url_typed_back_keeps_the_saved_one(
     assert any(line in printed for printed, _ in seen) is kept
 
 
-@pytest.mark.parametrize("how", ["from", "migrate-v1"])
-def test_from_and_migrate_v1_write_the_real_url_and_echo_it_masked(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], how: str,
-) -> None:
-    """Mutation: write the display render (`for_display=True`) in apply_from_file or apply_migrate_v1 -> red."""
+def test_from_writes_the_real_url_and_echoes_it_masked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Mutation: write the display render (`for_display=True`) in apply_from_file -> red."""
     from mintd import cli
 
     src = tmp_path / "source.yaml"
-    src.write_text(yaml.safe_dump({"registry_url": _REGISTRY, "storage_endpoint": _ENDPOINT} if how == "from"
-                                  else {"registry": {"url": _REGISTRY}, "storage": {"endpoint": _ENDPOINT}}))
+    src.write_text(yaml.safe_dump({"registry_url": _REGISTRY, "storage_endpoint": _ENDPOINT}))
     p = tmp_path / "cfg.yaml"
-    assert cli.main(["config", "setup", "--path", str(p), f"--{how}", str(src)]) == 0
+    assert cli.main(["config", "setup", "--path", str(p), "--from", str(src)]) == 0
     assert "SEKRET" not in capsys.readouterr().out
     written = yaml.safe_load(p.read_text(encoding="utf-8"))
     assert (written["registry_url"], written["storage_endpoint"]) == (_REGISTRY, _ENDPOINT)

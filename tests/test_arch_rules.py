@@ -38,8 +38,8 @@ MODULES = {
     "_s3.py", "_s3_listing_ops.py", "_share_ops.py", "_storage_state.py", "_subprocess.py",
     "_templates/__init__.py", "_templates/_render.py", "_templates/engine.py", "_templates/languages.py",
     "_templates/scaffolds.py", "catalog.py", "check.py", "cli.py", "config_ops.py", "data.py", "data_ops.py",
-    "enclave.py", "errors.py", "imports.py", "init.py", "metadata_migrate.py", "model.py",
-    "pending_registrations.py", "producer.py", "release.py", "schema_ops.py",
+    "enclave.py", "errors.py", "imports.py", "init.py", "model.py", "pending_registrations.py", "producer.py",
+    "release.py", "schema_ops.py",
 }
 
 

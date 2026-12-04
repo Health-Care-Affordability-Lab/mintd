@@ -80,22 +80,27 @@ def _coerce_set_value(value: str) -> str | None:
 
 
 _V1_KEYS = frozenset({"defaults", "platform", "registry", "storage", "tools"})
+#: The last release that converts a v1 config or metadata.json, and the command that runs it once without installing
+#: it: the release's own wheel, on Python 3.13 as install.sh pins it.
+LAST_V1_RELEASE = "0.18.0"
+LAST_V1_MINTD = ("uvx --python 3.13 --from https://github.com/Health-Care-Affordability-Lab/mintd/releases/download/"
+                 f"v{LAST_V1_RELEASE}/mintd-{LAST_V1_RELEASE}-py3-none-any.whl mintd")
 
 
 def _check_unknown_keys(data: dict) -> None:
     """Refuse config keys that look like a v1 config's.
 
     A v1 config (legacy `defaults`/`platform`/`registry`/`storage`/`tools`
-    shape) gets a migration hint pointing at the interactive setup as the v2
-    onboarding path. Any other unknown key ``Config`` ignores with a warning,
-    since a newer mintd may have written it; ``--set`` and the interactive
-    setup refuse to save over one (``_refuse_dropping``).
+    shape) gets a hint naming the last release that converts one, and the
+    interactive setup as the v2 onboarding path. Any other unknown key ``Config``
+    ignores with a warning, since a newer mintd may have written it; ``--set``
+    and the interactive setup refuse to save over one (``_refuse_dropping``).
     """
     unknown = Config.unknown_keys(data)
     if set(unknown) & _V1_KEYS:
-        raise ConfigError(f"unknown config keys: {unknown}",
-                          hint="this looks like a v1 mintd config\nto translate it: mintd config setup --migrate-v1 FILE\n"
-                          "or answer the questions: mintd config setup")
+        raise ConfigError(f"unknown config keys: {unknown}", hint="this looks like a v1 mintd config\n"
+                          f"mintd {LAST_V1_RELEASE}, the last release that converts one: "
+                          f"{LAST_V1_MINTD} config setup --migrate-v1 FILE\nor answer the questions: mintd config setup")
 
 
 def _refuse_dropping(path: Path, data: dict) -> None:
@@ -427,91 +432,6 @@ def _check_bucket(
         latency_ms=ms,
         bucket=bucket,
     )
-
-
-# ---------------------------------------------------------------------------
-# v1 → v2 migration
-# ---------------------------------------------------------------------------
-
-
-def migrate_v1_to_v2(v1_data: dict) -> dict:
-    """Translate a legacy ``mintd`` v1 config dict to the v2 shape.
-
-    Maps the v1 keys that have a v2 equivalent;
-    silently drops the rest (``platform``, ``storage.region``,
-    ``storage.cache_type``, ``storage.versioning``, ``tools.github_cli``,
-    ``registry.default_branch``). Top-level keys that are already ``Config``
-    fields pass through unchanged (and win over the v1 mapping) so a
-    partially-migrated user file isn't silently mangled; any other key is
-    dropped.
-    """
-    out: dict = {}
-    # Pass through any already-v2-shaped keys.
-    for key in Config.model_fields:
-        if key in v1_data:
-            out[key] = v1_data[key]
-
-    defaults = v1_data.get("defaults") or {}
-    if isinstance(defaults, dict):
-        if "author" in defaults:
-            out.setdefault("author", defaults["author"])
-        if "organization" in defaults:
-            out.setdefault("organization", defaults["organization"])
-
-    registry = v1_data.get("registry") or {}
-    if isinstance(registry, dict):
-        if "url" in registry:
-            out.setdefault("registry_url", registry["url"])
-        if "org" in registry:
-            out.setdefault("registry_org", registry["org"])
-        if "admin_team" in registry:
-            out.setdefault("admin_team", registry["admin_team"])
-        if "researcher_team" in registry:
-            out.setdefault("researcher_team", registry["researcher_team"])
-
-    storage = v1_data.get("storage") or {}
-    if isinstance(storage, dict):
-        if "endpoint" in storage:
-            out.setdefault("storage_endpoint", storage["endpoint"])
-        if "bucket_prefix" in storage:
-            out.setdefault("storage_bucket_prefix", storage["bucket_prefix"])
-
-    tools = v1_data.get("tools") or {}
-    if isinstance(tools, dict):
-        stata = tools.get("stata") or {}
-        if isinstance(stata, dict):
-            # Prefer detected_path (the actual installed binary name); fall
-            # back to `executable` if the user set that explicitly.
-            for key in ("detected_path", "executable"):
-                if stata.get(key):
-                    out.setdefault("stata_executable", stata[key])
-                    break
-    return out
-
-
-def apply_migrate_v1(
-    config_path: Path | None,
-    source: str,
-    *,
-    write: bool = True,
-) -> Config:
-    """Read a v1 mintd config, translate to v2, validate, write atomically."""
-    try:
-        text = Path(source).read_text(encoding="utf-8")
-    except FileNotFoundError as e:
-        raise ConfigError(f"--migrate-v1 source not found: {source}") from e
-    try:
-        v1_data = yaml.safe_load(text) or {}
-    except yaml.YAMLError as e:
-        raise ConfigError(f"malformed YAML in {source}: {e}") from e
-    if not isinstance(v1_data, dict):
-        raise ConfigError(f"--migrate-v1 source is not a YAML mapping: {source}")
-    v2_data = migrate_v1_to_v2(v1_data)
-    config = _validate_data(v2_data)
-    if write:
-        target = _resolve_path(config_path)
-        _atomic_write_yaml(target, render_config(config))
-    return config
 
 
 # ---------------------------------------------------------------------------

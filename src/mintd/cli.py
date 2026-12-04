@@ -31,7 +31,7 @@ from typing import Any, NoReturn, Optional
 
 from pydantic import ValidationError
 
-from . import __version__, config_ops, metadata_migrate
+from . import __version__, config_ops
 from ._console import Reporter
 from ._config import Config, ConfigError, Timeouts
 from ._dvc_ops import (
@@ -174,10 +174,12 @@ def _release_notice(args: argparse.Namespace) -> None:
 
 
 class MetadataSchemaTooOld(MintdError):
-    hint = "run 'mintd update metadata' to migrate this project to v2"
-
     def __init__(self, path: Path, found: str) -> None:
-        super().__init__(f"metadata.json at {path} is schema {found!r}, expected '2.0'")
+        hint = None
+        if found.split(".")[0] == "1":  # 1.x, or a bare 1 or "1", which 0.18.0 migrates too
+            hint = (f"this mintd no longer migrates schema 1.x; mintd {config_ops.LAST_V1_RELEASE}, the last release "
+                    f"that does, migrates it, run in the project's folder:\n{config_ops.LAST_V1_MINTD} update metadata")
+        super().__init__(f"metadata.json at {path} is schema {found!r}, expected '2.0'", hint=hint)
         self.path = path
         self.found = found
 
@@ -185,7 +187,7 @@ class MetadataSchemaTooOld(MintdError):
 def _load_metadata_with_schema_hint(path: Path) -> Metadata:
     """Read metadata.json for `register` and `release`.
     Every failure is a ``MintdError``: a missing file, the v1 schema
-    (``MetadataSchemaTooOld``, hinting at `mintd update metadata`), or a v2
+    (``MetadataSchemaTooOld``, naming the last release that migrates 1.x), or a v2
     file pydantic rejects."""
     try:
         raw = path.read_text(encoding="utf-8")
@@ -282,6 +284,9 @@ _RETIRED = {
                             "the data, then the commits (mintd data push, then git push). The name, storage, "
                             "classification and schema stay as registered: a pull request to the registry changes them",
     ("registry", "register"): "it is now mintd register [path]",
+    ("update", "metadata"): f"mintd {config_ops.LAST_V1_RELEASE}, the last release with it, migrates a schema 1.x "
+                            f"metadata.json once without installing it, run in the project's folder: "
+                            f"{config_ops.LAST_V1_MINTD} update metadata",
 }
 
 
@@ -899,9 +904,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--from", dest="from_file", type=str, metavar="FILE",
         help="Replace the whole config with FILE's ('-' reads stdin): a setting FILE doesn't have is unset.",
     )
-    setup_group.add_argument(
-        "--migrate-v1", dest="migrate_v1", type=str, metavar="FILE",
-        help="Read a legacy v1 mintd config FILE and translate to v2.",
+    p_config_setup.add_argument(
+        "--migrate-v1", action=_Removed,
+        instead=f"mintd {config_ops.LAST_V1_RELEASE}, the last release with it, converts a v1 config once without "
+                f"installing it: {config_ops.LAST_V1_MINTD} config setup --migrate-v1 {{value}}",
     )
     p_config_setup.add_argument("--dry-run", action="store_true", dest="dry_run")
     p_config_setup.set_defaults(_handler=_handle_config_setup)
@@ -915,16 +921,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="the S3 bucket to check (default: the config's storage_bucket_prefix)",
     )
     p_config_validate.set_defaults(_handler=_handle_config_validate)
-
-    p_update = subs.add_parser("update", help="Migrate v1 metadata/storage to v2")
-    p_update_sub = p_update.add_subparsers(dest="update_command")
-    p_update_meta = p_update_sub.add_parser(
-        "metadata",
-        help="Migrate a v1 metadata.json (schema 1.x) to v2 (schema 2.0)",
-    )
-    p_update_meta.add_argument("path", nargs="?", type=Path, default=Path("."))
-    p_update_meta.add_argument("--dry-run", action="store_true", dest="dry_run")
-    p_update_meta.set_defaults(_handler=_handle_update_metadata, _parser=p_update_meta)
 
     return parser
 
@@ -2982,8 +2978,6 @@ def _handle_config_setup(args: argparse.Namespace) -> int:
     if args.from_file is not None:
         source = None if args.from_file == "-" else args.from_file
         config = config_ops.apply_from_file(args.path, source, write=write)
-    elif args.migrate_v1 is not None:
-        config = config_ops.apply_migrate_v1(args.path, args.migrate_v1, write=write)
     elif args.set_pairs:
         pairs = [config_ops.parse_set_pair(s) for s in args.set_pairs]
         config = config_ops.apply_set_updates(args.path, pairs, write=write)
@@ -3016,52 +3010,6 @@ def _handle_config_validate(args: argparse.Namespace) -> int:
             # The bucket the step checked: --bucket, or the config's storage_bucket_prefix.
             reporter.success(f"✓ s3://{s3_step.bucket or args.bucket} via {endpoint} (profile: {profile}){ms_clause}")
     return exit_code
-
-
-def _handle_update_metadata(args: argparse.Namespace) -> int:
-    """Migrate a v1 ``metadata.json`` (schema 1.x) in ``args.path`` to v2.
-
-    Exit codes:
-    - 0 — migrated cleanly (or dry-run preview produced)
-    - 1 — already v2, or file missing
-    - 2 — migration produced a dict that fails v2 validation (user must
-      hand-fix the field path surfaced in the message)
-    """
-    try:
-        report = metadata_migrate.apply_metadata_migration(
-            args.path, dry_run=args.dry_run
-        )
-    except FileNotFoundError as exc:
-        raise MintdError(str(exc)) from exc
-    except metadata_migrate.MetadataAlreadyV2 as exc:
-        print(f"already v2: {exc}")  # stdout, as a report: not an error line
-        return 1
-    except metadata_migrate.MetadataMigrateError as exc:
-        raise MintdError(f"migration produced invalid v2 metadata: {exc}", exit_code=2) from exc
-    if args.json_out:
-        print(
-            json.dumps(
-                {
-                    "moved": report.moved,
-                    "defaulted": report.defaulted,
-                    "dropped": report.dropped,
-                    "schema_before": report.schema_before,
-                    "schema_after": report.schema_after,
-                },
-                indent=2,
-            )
-        )
-        return 0
-    if args.dry_run:
-        print("# dry-run: would apply the following migration")
-    print(f"schema_version: {report.schema_before} → {report.schema_after}")
-    for src, dst in report.moved:
-        print(f"  → {src} → {dst}")
-    for name in report.defaulted:
-        print(f"  + {name} (defaulted)")
-    for name in report.dropped:
-        print(f"  - {name} (dropped)")
-    return 0
 
 
 # ---------------------------------------------------------------------------

@@ -567,8 +567,8 @@ def _section(entry: dict[str, Any], key: str) -> dict[str, Any]:
 
     `CatalogEntry` is `extra="allow"` with no declared fields and
     `deserialize()` is `yaml.safe_load` + `model_validate`, so every value in
-    a registry entry is arbitrary — and `metadata_migrate.py` documents v1
-    files whose blocks are scalars. Without this, `entry.get(k) or {}`
+    a registry entry is arbitrary — and v1 metadata files can hold blocks
+    that are scalars. Without this, `entry.get(k) or {}`
     followed by `.get(...)` raises `AttributeError: 'str' object has no
     attribute 'get'`, which exits `data import`, `--bump` and `data clone`
     alike as a raw traceback. One reader for every block so the guard cannot
@@ -632,14 +632,14 @@ def _resolve_paths(
 
     primary = data_products.get("primary")
     if primary is not None and not isinstance(primary, str):
-        # `metadata_migrate.py` documents v1 files where `primary` is a LIST.
+        # A v1 metadata.json can hold `primary` as a LIST.
         # Unmigrated, it reaches `p.rstrip("/")` in `import_product` (and the
         # pull targets in `clone_and_pull_product`) as an AttributeError. An
         # empty list, 0 or false is refused too: it is not a missing primary.
         raise UnknownProductPath(
             f"{name!r} has a non-string data_products.primary "
             f"({primary!r}); the producer's metadata.json needs migrating",
-            hint="ask the producer to run 'mintd update metadata'",
+            hint="ask the producer to set data_products.primary to one path; until then, pass --path or --all",
         )
     if not primary:
         raise MissingPrimaryDataProduct(
