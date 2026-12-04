@@ -214,12 +214,14 @@ _LISTING = (b"<?xml version='1.0'?><ListBucketResult xmlns='http://s3.amazonaws.
     ((200, {"Content-Type": "application/xml"}, _INTERNAL_BARE), "HTTP 500 InternalError"),
     ((503, {"Content-Type": "application/xml"}, b"<Maintenance/>"), "HTTP 503"),
     ((503, {"Content-Type": "application/xml"}, b"<Error><Code/></Error>"), "HTTP 503"),
-], ids=["page", "html5-page", "s3-error", "s3-cut-off", "s3-error-in-200", "xml-no-code", "empty-code"])
+    ((503, {"Content-Type": "application/xml"}, b"<Error><Message>Maintenance</Message></Error>"), "HTTP 503"),
+], ids=["page", "html5-page", "s3-error", "s3-cut-off", "s3-error-in-200", "xml-no-code", "empty-code", "no-code-element"])
 def test_a_server_error_says_storage_answered_with_one_not_credentials(answering, reply, said):  # noqa: F811
     """It was "check AWS credentials". S3's own 200 that botocore can't read, cut off or an error, is a 500 that
     botocore retries, as before. Mutations: drop the 5xx branch -> that hint, red; leave out S3's code -> the
     InternalError rows, red; refuse a page by its 500 alone -> html5-page, red; refuse every 200 botocore can't
-    read -> the s3 rows, red; take any code but the status as S3's -> "HTTP 503 " and "HTTP 503 None", red."""
+    read -> the s3 rows, red; take any code but the status as S3's -> "HTTP 503 " and "HTTP 503 None", red; read the
+    code by key -> no-code-element, KeyError, red."""
     endpoint = answering(reply)
     with pytest.raises(NoS3Listing) as raised:
         _list_at(endpoint)
@@ -238,13 +240,14 @@ _PORTAL = {"Location": "http://portal.example.net/login"}
     ([(301, _PORTAL, b""), (405, {}, b"")], "http://portal.example.net/login"),
     ([(302, _PORTAL, b""), (200, {}, b"")], "http://portal.example.net/login"),
     ([(307, _PORTAL, b""), (404, {}, b"")], "http://portal.example.net/login"),
-], ids=["chased", "chased-no-location", "308", "head-405", "head-200", "head-404"])
+    ([(300, _PORTAL, b"")], "http://portal.example.net/login"),
+], ids=["chased", "chased-no-location", "308", "head-405", "head-200", "head-404", "300"])
 def test_a_redirect_away_from_s3_names_where_it_pointed(answering, replies, where):  # noqa: F811
     """botocore asks HeadBucket for the bucket's region after a 301, 302 or 307 with none. Redirecting that HEAD
     too, and botocore asked again until Python's RecursionError (chased); a 308, or a HEAD answered with no
     redirect, left a redirect that said "check AWS credentials". Mutations: don't register
     `_refuse_a_chased_redirect` -> RecursionError, red; drop `_listing_error`'s 3xx branch -> the 308 and head
-    rows get that hint, red."""
+    rows get that hint, red; read the error's code by key -> 300, which botocore gives no error, KeyError, red."""
     endpoint = answering(*replies)
     with pytest.raises(NoS3Listing) as raised:
         _list_at(endpoint)
