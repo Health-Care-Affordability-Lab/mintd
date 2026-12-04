@@ -6,7 +6,7 @@ Md5-keyed support is deferred for v1.
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Iterator, List, Optional
 from ._s3 import NETWORK_ERRORS, ClientError, create_client as _create_s3_client
 from ._paths import inside
 from .errors import MintdError
@@ -39,6 +39,12 @@ class BucketAccessError(S3ListingError):
 class EndpointUnreachable(S3ListingError):
     pass
 
+class NoS3Listing(S3ListingError):
+    """The endpoint answered, but not with a listing: a page that isn't S3's,
+    a redirect away from S3, or a server error. Its hint says where to look."""
+
+_NOT_S3 = "sign in to the network if it asks, or check the endpoint"
+
 def _normalise_sub_path(sub_path: Optional[str]) -> str:
     if sub_path is None:
         return ""
@@ -58,11 +64,41 @@ def _listing_error(e: Exception, *, bucket: str, endpoint: str) -> S3ListingErro
         return EndpointUnreachable(
             f"the S3 endpoint {endpoint} did not answer when listing bucket {bucket!r} ({type(e).__name__})")
     code = e.response["Error"]["Code"]
+    status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+    if status >= 500:
+        said = f"HTTP {status}" + ("" if code == str(status) else f" {code}")
+        return NoS3Listing(f"the S3 endpoint {endpoint} answered the listing of bucket {bucket!r} with an error ({said})",
+                           hint="the fault is on storage's side: try again later, or ask who runs it")
     if code in ("NoSuchBucket", "404"):
         return BucketNotFound(f"bucket {bucket!r} not found")
     if code in ("AccessDenied", "403"):
         return BucketAccessError(f"access denied for bucket {bucket!r}")
     return BucketAccessError(str(e))
+
+def _pages(paginator: Any, kwargs: dict[str, Any], *, bucket: str, endpoint: str) -> Iterator[dict[str, Any]]:
+    """The listing's pages, each one S3's: every S3 listing names its bucket
+    (``Name``). botocore reads any other 200 (a captive portal's sign-in page,
+    a wrong host's) as an empty listing."""
+    for page in paginator.paginate(**kwargs):
+        if "Name" not in page:
+            kind = page.get("ResponseMetadata", {}).get("HTTPHeaders", {}).get("content-type", "no content type")
+            raise NoS3Listing(f"the S3 endpoint {endpoint} answered the listing of bucket {bucket!r} with something "
+                              f"that isn't an S3 listing ({kind})", hint=_NOT_S3)
+        yield page
+
+def _refuse_a_chased_redirect(*, bucket: str, endpoint: str) -> Callable[..., None]:
+    """A ``needs-retry`` handler for HeadBucket. botocore follows S3's region
+    redirect by asking HeadBucket for the bucket's region. A redirect away
+    from S3 answers that HEAD with another redirect and no region, and botocore
+    asks again until Python's RecursionError. Every redirect botocore can
+    finish is left to it."""
+    def refuse(response: Any = None, **_: Any) -> None:
+        http = response[0] if response else None
+        if http is not None and 300 <= http.status_code < 400 and "x-amz-bucket-region" not in http.headers:
+            where = http.headers.get("location") or "an address it didn't give"
+            raise NoS3Listing(f"the S3 endpoint {endpoint} redirected the listing of bucket {bucket!r} to {where}",
+                              hint=_NOT_S3)
+    return refuse
 
 def list_product_objects(
     *,
@@ -81,6 +117,7 @@ def list_product_objects(
 
     remote_cfg = {"endpoint": endpoint}
     s3 = s3_client_factory(remote_cfg, aws_profile_name)
+    s3.meta.events.register_first("needs-retry.s3.HeadBucket", _refuse_a_chased_redirect(bucket=bucket, endpoint=endpoint))
 
     listing: List[S3Object] = []
     kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": effective_prefix}
@@ -98,7 +135,7 @@ def list_product_objects(
             latest_is_delete: dict[str, bool] = {}
             version_count_by_key: dict[str, int] = {}
             directories: set[str] = set()
-            for page in paginator.paginate(**kwargs):
+            for page in _pages(paginator, kwargs, bucket=bucket, endpoint=endpoint):
                 for p in page.get("CommonPrefixes", []):
                     directories.add(p["Prefix"][len(effective_prefix):])
                 for v in page.get("Versions", []):
@@ -130,7 +167,7 @@ def list_product_objects(
                 ))
         else:
             paginator = s3.get_paginator("list_objects_v2")
-            for page in paginator.paginate(**kwargs):
+            for page in _pages(paginator, kwargs, bucket=bucket, endpoint=endpoint):
                 for p in page.get("CommonPrefixes", []):
                     rel_key = p["Prefix"][len(effective_prefix):]
                     listing.append(S3Object(

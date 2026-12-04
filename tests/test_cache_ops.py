@@ -27,6 +27,7 @@ from mintd._cache_ops import (
     resolve_repo_remote,
     safe_cache_remainder,
 )
+from tests._http_fixtures import answering  # noqa: F401
 
 # All three classification tiers + the bucket-root remote.
 TIER_PREFIXES = ["lab/proj", "pub/proj", "slug/proj", ""]
@@ -2206,6 +2207,28 @@ def test_push_missing_bucket_maps_to_cache_error_not_traceback(s3_versioned, tmp
                      reporter=Reporter(json_mode=True), s3_client_factory=_factory(s3))
     assert "could not list the repo file cache (S3)" in str(ei.value)
 
+
+
+def test_a_server_error_on_the_cache_listing_keeps_its_own_hint(tmp_path: Path, answering) -> None:  # noqa: F811
+    """Storage answered with an error, so the hint isn't the cache's own "check ... AWS credentials".
+    Mutation: the cache's hint for every listing error -> red."""
+    import boto3
+    from botocore.config import Config as BotoConfig
+
+    endpoint = answering((503, {"Content-Type": "text/html"}, b"<html>Service Unavailable</html>"))
+    s3 = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", aws_access_key_id="test",
+                      aws_secret_access_key="test", config=BotoConfig(retries={"total_max_attempts": 1}))
+    proj = _project(tmp_path, "test-bucket")
+    with (proj / ".dvc" / "config").open("a", encoding="utf-8") as config:
+        config.write(f"    endpointurl = {endpoint}\n")
+    (proj / "cache").mkdir()
+    (proj / "cache" / "a.bin").write_bytes(b"a")
+    with pytest.raises(CacheError) as ei:
+        c.cache_push(project_path=proj, paths=["cache"], config=_cfg(),
+                     reporter=Reporter(json_mode=True), s3_client_factory=_factory(s3))
+    assert str(ei.value) == (f"could not list the repo file cache (S3): the S3 endpoint {endpoint} answered the "
+                             "listing of bucket 'test-bucket' with an error (HTTP 503)")
+    assert ei.value.hint == "the fault is on storage's side: try again later, or ask who runs it"
 
 def test_pull_missing_bucket_maps_to_cache_error_not_traceback(s3_versioned, tmp_path: Path) -> None:
     s3, _bucket = s3_versioned
