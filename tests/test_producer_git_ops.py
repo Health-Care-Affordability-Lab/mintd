@@ -923,3 +923,32 @@ def test_a_full_disk_in_the_fallback_clone_is_this_computers_failure(
         ProducerView.at(REPO, PIN, fetcher=GitArchiveFetcher(), cache_dir=tmp_path / "cache")
     assert raised.value.hint == (f"the disk holding {tempfile.gettempdir()} is full\n"
                                  "free space there, or set TMPDIR to a folder on a disk with room")
+
+
+@pytest.mark.parametrize("allows", ["protocol.ext.allow", "GIT_ALLOW_PROTOCOL"])
+def test_a_producer_url_on_ext_runs_nothing_where_git_allows_ext(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allows: str,
+) -> None:
+    """git's ext:: transport runs the command its URL names. A machine's git may
+    allow it, in its config or with an exported GIT_ALLOW_PROTOCOL; the git
+    mintd runs still refuses the transport, and the command never runs.
+
+    Mutations: no GIT_ALLOW_PROTOCOL in git_env -> the config case runs it,
+    red; an exported list used as it is -> the exported case runs it, red."""
+    marker = tmp_path / "ran"
+    if allows == "GIT_ALLOW_PROTOCOL":
+        monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "ext:file:https")
+    else:  # the tests' own global config, plus the allow
+        config = tmp_path / "gitconfig"
+        shutil.copy(os.environ["GIT_CONFIG_GLOBAL"], config)
+        subprocess.run(["git", "config", "--file", str(config), "protocol.ext.allow", "always"], check=True)
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+
+    def word(arg: str) -> str:  # ext:: splits its command at spaces; "% " is a space within a word
+        return arg.replace("%", "%%").replace(" ", "% ")
+
+    url = f"ext::{word(sys.executable)} -c {word(f'open({marker.as_posix()!r},chr(119))')}"
+    with pytest.raises(FetchError) as refused:
+        GitArchiveFetcher(timeout=30).fetch_metadata_at_head(url)
+    assert not marker.exists(), "git ran the command an ext:: URL names"
+    assert "transport 'ext' not allowed" in str(refused.value)
