@@ -1,6 +1,7 @@
 import pytest
 from moto import mock_aws
 import boto3
+from botocore.exceptions import ClientError
 from mintd._s3_listing_ops import NoS3Listing, list_product_objects
 from tests._http_fixtures import PAGE, answering  # noqa: F401
 
@@ -151,42 +152,74 @@ def test_a_botocore_error_that_is_no_network_failure_leaves_the_listing_as_itsel
 
 # --- an endpoint that answers, but not as S3 does: a local HTTP server -----------------------------------------------
 
-def _list_at(endpoint: str, *, include_versions: bool = False):
-    """``list_product_objects`` through a real boto3 client at ``endpoint``, one attempt per request."""
+def _client(endpoint: str):
+    """A real boto3 client at ``endpoint``, one attempt per request."""
     from botocore.config import Config
 
-    def factory(cfg, prof):
-        return boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", aws_access_key_id="test",
-                            aws_secret_access_key="test", config=Config(retries={"total_max_attempts": 1}))
+    return boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", aws_access_key_id="test",
+                        aws_secret_access_key="test", config=Config(retries={"total_max_attempts": 1}))
 
+
+def _list_at(endpoint: str, *, include_versions: bool = False, client=None):
+    """``list_product_objects`` at ``endpoint``, through ``client`` if one is lent, else a new ``_client``."""
     return list_product_objects(
         bucket="test-bucket", prefix="prefix/", endpoint=endpoint, sub_path=None, recursive=True,
-        include_versions=include_versions, aws_profile_name=None, s3_client_factory=factory,
+        include_versions=include_versions, aws_profile_name=None,
+        s3_client_factory=lambda cfg, prof: client or _client(endpoint),
     )
 
 
+#: A real sign-in page: HTML5, which isn't XML.
+_HTML5 = (200, {"Content-Type": "text/html; charset=utf-8"},
+          b"<!DOCTYPE html><html><head><meta charset='utf-8'></head><body>Sign in<br><input name='user'></body></html>")
+
+
 @pytest.mark.parametrize("include_versions", [False, True], ids=["latest", "versions"])
-def test_a_page_that_isnt_an_s3_listing_is_refused_naming_the_endpoint(answering, include_versions):  # noqa: F811
-    """A 200 with a web page: botocore reads it as an empty listing, and `data ls` said "(no objects)", exit 0.
-    Mutation: drop the check in `_pages` -> an empty listing, red."""
-    endpoint = answering(PAGE)
+@pytest.mark.parametrize("reply, kind", [
+    (PAGE, "text/html"),
+    (_HTML5, "text/html; charset=utf-8"),
+    ((200, {"Content-Type": "application/json"}, b'{"signed_in": false}'), "application/json"),
+    ((200, {"Content-Type": "text/plain"}, b"Sign in to the network"), "text/plain"),
+    ((200, {"Content-Type": ""}, PAGE[2]), "no content type"),
+], ids=["xhtml", "html5", "json", "text", "no-type"])
+def test_a_page_that_isnt_an_s3_listing_is_refused_naming_the_endpoint(answering, reply, kind,  # noqa: F811
+                                                                       include_versions):
+    """A 200 with a web page. botocore reads one that is XML as an empty listing, and `data ls` said "(no objects)",
+    exit 0; any other it turns into a 500, which read as storage's fault. Mutations: drop the check in `_pages` ->
+    the xhtml and no-type rows list nothing, red; don't register `_refuse_a_page` -> the html5, json and text rows
+    say HTTP 500, red; name an empty content type as it is -> "()", red."""
+    endpoint = answering(reply)
     with pytest.raises(NoS3Listing) as raised:
         _list_at(endpoint, include_versions=include_versions)
     assert str(raised.value) == (f"the S3 endpoint {endpoint} answered the listing of bucket 'test-bucket' with "
-                                 "something that isn't an S3 listing (text/html)")
+                                 f"something that isn't an S3 listing ({kind})")
     assert raised.value.hint == "sign in to the network if it asks, or check the endpoint"
 
 
 _INTERNAL = b"<?xml version='1.0'?><Error><Code>InternalError</Code><Message>We hit a fault.</Message></Error>"
+#: The same error with no XML declaration, as S3 may send it in a 200.
+_INTERNAL_BARE = b"<Error><Code>InternalError</Code><Message>We hit a fault.</Message></Error>"
+_REGION_REDIRECT = b"<?xml version='1.0'?><Error><Code>PermanentRedirect</Code><Message>Use the bucket's region.</Message></Error>"
+_LISTING = (b"<?xml version='1.0'?><ListBucketResult xmlns='http://s3.amazonaws.com/doc/2006-03-01/'>"
+            b"<Name>test-bucket</Name><Prefix>prefix/</Prefix><KeyCount>1</KeyCount><MaxKeys>1000</MaxKeys>"
+            b"<IsTruncated>false</IsTruncated><Contents><Key>prefix/a.csv</Key>"
+            b"<LastModified>2026-01-01T00:00:00.000Z</LastModified><Size>3</Size></Contents></ListBucketResult>")
 
 
 @pytest.mark.parametrize("reply, said", [
     ((503, {"Content-Type": "text/html"}, b"<html>Service Unavailable</html>"), "HTTP 503"),
+    ((500, _HTML5[1], _HTML5[2]), "HTTP 500"),
     ((500, {"Content-Type": "application/xml"}, _INTERNAL), "HTTP 500 InternalError"),
-], ids=["page", "s3-error"])
+    ((200, {"Content-Type": "application/xml"}, _LISTING[:120]), "HTTP 500"),  # cut off mid-element
+    ((200, {"Content-Type": "application/xml"}, _INTERNAL_BARE), "HTTP 500 InternalError"),
+    ((503, {"Content-Type": "application/xml"}, b"<Maintenance/>"), "HTTP 503"),
+    ((503, {"Content-Type": "application/xml"}, b"<Error><Code/></Error>"), "HTTP 503"),
+], ids=["page", "html5-page", "s3-error", "s3-cut-off", "s3-error-in-200", "xml-no-code", "empty-code"])
 def test_a_server_error_says_storage_answered_with_one_not_credentials(answering, reply, said):  # noqa: F811
-    """It was "check AWS credentials". Mutations: drop the 5xx branch -> that hint, red; leave out S3's code ->
-    the second row, red."""
+    """It was "check AWS credentials". S3's own 200 that botocore can't read, cut off or an error, is a 500 that
+    botocore retries, as before. Mutations: drop the 5xx branch -> that hint, red; leave out S3's code -> the
+    InternalError rows, red; refuse a page by its 500 alone -> html5-page, red; refuse every 200 botocore can't
+    read -> the s3 rows, red; take any code but the status as S3's -> "HTTP 503 " and "HTTP 503 None", red."""
     endpoint = answering(reply)
     with pytest.raises(NoS3Listing) as raised:
         _list_at(endpoint)
@@ -195,30 +228,52 @@ def test_a_server_error_says_storage_answered_with_one_not_credentials(answering
     assert raised.value.hint == "the fault is on storage's side: try again later, or ask who runs it"
 
 
-@pytest.mark.parametrize("headers, where", [
-    ({"Location": "http://portal.example.net/login"}, "http://portal.example.net/login"),
-    ({}, "an address it didn't give"),
-], ids=["location", "none"])
-def test_a_redirect_away_from_s3_names_where_it_pointed(answering, headers, where):  # noqa: F811
-    """It redirects every request, the HEAD botocore sends for the bucket's region too, and botocore asked again
-    until Python's RecursionError. Mutation: don't register the handler -> RecursionError, red."""
-    endpoint = answering((301, headers, b""))
+_PORTAL = {"Location": "http://portal.example.net/login"}
+
+
+@pytest.mark.parametrize("replies, where", [
+    ([(301, _PORTAL, b"")], "http://portal.example.net/login"),
+    ([(301, {}, b"")], "an address it didn't give"),
+    ([(308, _PORTAL, b"")], "http://portal.example.net/login"),
+    ([(301, _PORTAL, b""), (405, {}, b"")], "http://portal.example.net/login"),
+    ([(302, _PORTAL, b""), (200, {}, b"")], "http://portal.example.net/login"),
+    ([(307, _PORTAL, b""), (404, {}, b"")], "http://portal.example.net/login"),
+], ids=["chased", "chased-no-location", "308", "head-405", "head-200", "head-404"])
+def test_a_redirect_away_from_s3_names_where_it_pointed(answering, replies, where):  # noqa: F811
+    """botocore asks HeadBucket for the bucket's region after a 301, 302 or 307 with none. Redirecting that HEAD
+    too, and botocore asked again until Python's RecursionError (chased); a 308, or a HEAD answered with no
+    redirect, left a redirect that said "check AWS credentials". Mutations: don't register
+    `_refuse_a_chased_redirect` -> RecursionError, red; drop `_listing_error`'s 3xx branch -> the 308 and head
+    rows get that hint, red."""
+    endpoint = answering(*replies)
     with pytest.raises(NoS3Listing) as raised:
         _list_at(endpoint)
     assert str(raised.value) == f"the S3 endpoint {endpoint} redirected the listing of bucket 'test-bucket' to {where}"
     assert raised.value.hint == "sign in to the network if it asks, or check the endpoint"
 
 
-_REGION_REDIRECT = b"<?xml version='1.0'?><Error><Code>PermanentRedirect</Code><Message>Use the bucket's region.</Message></Error>"
-_LISTING = (b"<?xml version='1.0'?><ListBucketResult xmlns='http://s3.amazonaws.com/doc/2006-03-01/'>"
-            b"<Name>test-bucket</Name><Prefix>prefix/</Prefix><KeyCount>1</KeyCount><MaxKeys>1000</MaxKeys>"
-            b"<IsTruncated>false</IsTruncated><Contents><Key>prefix/a.csv</Key>"
-            b"<LastModified>2026-01-01T00:00:00.000Z</LastModified><Size>3</Size></Contents></ListBucketResult>")
+_REGION = {"x-amz-bucket-region": "eu-west-1"}
+_XML = {"Content-Type": "application/xml"}
 
 
-def test_s3s_own_region_redirect_is_still_followed(answering):  # noqa: F811
-    """S3 answers a request signed for the wrong region with a 301 naming the bucket's region, and botocore sends
-    it again there. Mutation: refuse every 3xx on any request -> refused, red."""
-    xml = {"Content-Type": "application/xml"}
-    endpoint = answering((301, {**xml, "x-amz-bucket-region": "eu-west-1"}, _REGION_REDIRECT), (200, xml, _LISTING))
+@pytest.mark.parametrize("replies", [
+    [(301, {**_XML, **_REGION}, _REGION_REDIRECT), (200, _XML, _LISTING)],
+    [(301, _XML, _REGION_REDIRECT), (301, _REGION, b""), (200, _REGION, b""), (200, _XML, _LISTING)],
+], ids=["in-the-301", "from-head-bucket"])
+def test_s3s_own_region_redirect_is_still_followed(answering, replies):  # noqa: F811
+    """S3 answers a request signed for the wrong region with a 301. When it names the bucket's region, botocore
+    sends the request again there; when it doesn't, botocore asks HeadBucket, whose 301 names it. Mutations:
+    refuse every 3xx on any request -> both refused, red; refuse HeadBucket's 301 whether or not it names a region
+    -> from-head-bucket refused, red."""
+    endpoint = answering(*replies)
     assert [(o.key, o.size) for o in _list_at(endpoint).objects] == [("a.csv", 3)]
+
+
+def test_a_lent_client_keeps_none_of_the_listings_handlers(answering):  # noqa: F811
+    """The client comes from the caller's factory, which may lend it again. Mutation: leave the handlers on it ->
+    its next listing of a page is refused as this listing's, red."""
+    endpoint = answering((200, _XML, _LISTING), _HTML5)
+    client = _client(endpoint)
+    _list_at(endpoint, client=client)
+    with pytest.raises(ClientError):  # botocore's own error for the page, not mintd's NoS3Listing
+        client.list_objects_v2(Bucket="test-bucket")
