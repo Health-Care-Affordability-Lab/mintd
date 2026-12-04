@@ -109,6 +109,19 @@ def test_credentials_that_load_never_ask_for_the_home_files_path(aws: Path, monk
     assert _s3.load_credentials({}, None)[1] == "env"
 
 
+@pytest.mark.parametrize("named", [True, False], ids=["the-file-AWS_SHARED_CREDENTIALS_FILE-names", "the-home-file"])
+def test_the_file_boto_reads_is_the_one_the_hint_names(aws: Path, monkeypatch: pytest.MonkeyPatch, named: bool) -> None:
+    """Only the hint's wording looks up a path; boto3 finds the keys itself, in the same file as before: the one
+    AWS_SHARED_CREDENTIALS_FILE names, else the home file."""
+    if not named:
+        _home_file(aws, monkeypatch)
+    where = aws / "credentials" if named else aws.parent / "home" / ".aws" / "credentials"
+    where.parent.mkdir(parents=True, exist_ok=True)
+    where.write_text(f"[mintd]\naws_access_key_id = {_KEY}\naws_secret_access_key = {_SECRET}\n")
+    session, method = _s3.load_credentials({}, "mintd")
+    assert (method, session.get_credentials().access_key) == ("shared-credentials-file", _KEY)
+
+
 def test_env_keys_load_and_say_so(aws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _env_keys(monkeypatch)
     _, method = _s3.load_credentials({}, None)
