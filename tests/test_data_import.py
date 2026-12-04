@@ -291,6 +291,93 @@ def test_an_interrupted_import_still_names_what_landed(
     )
 
 
+@pytest.mark.parametrize("outputs, others", [
+    (("data/final/", "data/extra.csv", "data/other/"), ["data/extra.csv", "data/other"]),
+    (("data/final/",), []),
+    (("data/final/", "data/final/summary.csv"), []),
+], ids=["others-declared", "primary-only", "declared-inside-the-primary"])
+def test_a_plain_import_says_what_it_left_and_the_commands_that_get_it(
+    tmp_path: Path, outputs: tuple[str, ...], others: list[str],
+) -> None:
+    """The catalog's other declared outputs and the `--path` command for them, then `--all --force` (the
+    primary again) or `clone --all` for everything the producer tracks, each with the `--dest-root` given;
+    no checkout of the producer to list it. An output declared inside the primary came with it.
+    Mutations: drop the lines; count the primary, or an output inside it, as left; hint `--all` without
+    `--force`; drop `--dest-root` -> red. That each runs as printed: test_cli's
+    test_each_command_a_plain_import_hints_at_runs_in_that_project."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: (_with_outputs(*outputs)(d), _with_primary("data/final/")(d)))
+    reporter = _RecordingReporter()
+
+    import_product(client, _FakeDvcOps(), "demo_map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter)
+
+    again = ["mintd", "import", "demo_map", "--dest-root", str(tmp_path)]
+    said = ["not downloaded: 2 other declared outputs (data/extra.csv, data/other)",
+            "to get them: " + shlex.join([*again, *(a for o in others for a in ("--path", o))])] if others else []
+    said += ["everything the producer tracks, replacing your copy of data/final: " + shlex.join([*again, "--all", "--force"]),
+             "or with its code, in a new folder: mintd clone demo_map --all"]
+    assert reporter.infos[-len(said):] == said
+    assert sum("not downloaded" in m for m in reporter.infos) == bool(others)
+
+
+def test_the_commands_a_plain_import_prints_quote_a_name_and_a_path_with_a_space(tmp_path: Path) -> None:
+    """A product name and a declared path with a space in them are quoted, so each pastes as one word.
+    Mutation: join a command's words with spaces, not `shlex.join` -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, name="demo map",
+              mutate=lambda d: (_with_outputs("data/final/", "Data Odd/sp ace.csv")(d), _with_primary("data/final/")(d)))
+    reporter = _RecordingReporter()
+
+    import_product(client, _FakeDvcOps(), "demo map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter)
+
+    root = shlex.quote(str(tmp_path))
+    assert reporter.infos[-3:] == [
+        f"to get it: mintd import 'demo map' --dest-root {root} --path 'Data Odd/sp ace.csv'",
+        f"everything the producer tracks, replacing your copy of data/final: mintd import 'demo map' --dest-root {root} "
+        "--all --force",
+        "or with its code, in a new folder: mintd clone 'demo map' --all",
+    ]
+
+
+@pytest.mark.parametrize("flags", [{"path": "data/extra.csv"}, {"all_outputs": True}], ids=["path", "all"])
+def test_an_import_given_path_or_all_says_nothing_about_what_it_left(tmp_path: Path, flags: dict[str, Any]) -> None:
+    """`--path` is the user's own choice and `--all` brings everything. Mutation: say it on every import -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: (_with_outputs("data/final/", "data/extra.csv")(d), _with_primary("data/final/")(d)))
+    reporter = _RecordingReporter()
+
+    import_product(client, _FakeDvcOps(), "demo_map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter,
+                   list_tracked=_lists("data/final", "data/extra.csv"), **flags)
+
+    assert not any("not downloaded" in m or "everything the producer tracks" in m for m in reporter.infos)
+
+
+def test_a_plain_import_at_a_rev_says_what_it_left(tmp_path: Path) -> None:
+    """`--rev` with no `--path` reads the rev's primary into `path`; it is still a plain import, and its
+    commands keep the `--rev`. No `clone --all`: clone's `--rev` takes a branch or tag, not any commit.
+    Mutations: test `path` in place of what the user asked -> no lines; drop the `--rev` from the
+    commands, or hint clone with it -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: (_with_outputs("outputs/at_rev.parquet", "data/extra.csv")(d),
+                                        _with_primary("outputs/at_rev.parquet")(d)))
+    repo_url = "https://github.com/example-org/demo_map"
+    fetcher = StaticFetcher({(repo_url, "abc123"): _producer_bytes(primary="outputs/at_rev.parquet")})
+    reporter = _RecordingReporter()
+
+    import_product(
+        client, _FakeDvcOps(), "demo_map", rev="abc123", cwd=tmp_path, dest_root=tmp_path, reporter=reporter,
+        producer_view_factory=lambda r, p: ProducerView.at(r, p, fetcher=fetcher, cache_dir=tmp_path / "cache"),
+    )
+
+    again = ["mintd", "import", "demo_map", "--rev", "abc123", "--dest-root", str(tmp_path)]
+    assert reporter.infos[-3:] == [
+        "not downloaded: 1 other declared output (data/extra.csv)",
+        "to get it: " + shlex.join([*again, "--path", "data/extra.csv"]),
+        "everything the producer tracks, replacing your copy of outputs/at_rev.parquet: "
+        + shlex.join([*again, "--all", "--force"]),
+    ]
+
+
 class _RecordingReporter:
     """Only the three surfaces `import_product` reaches; `status` must be a
     context manager because the import loop runs inside it."""

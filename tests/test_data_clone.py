@@ -1339,6 +1339,225 @@ def test_clone_of_a_product_with_no_primary_holds_its_code_only(
     assert "has no primary, so the clone holds its code only (--all pulls everything)" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("primary, left", [
+    ("outputs/main.parquet", "2 outputs (data/mid, data/raw)"),
+    (None, "3 outputs (data/mid, data/raw, outputs/main.parquet)"),
+], ids=["primary", "no-primary"])
+def test_a_plain_clone_says_what_it_left_and_how_to_pull_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], primary: str | None, left: str,
+) -> None:
+    """Every out the clone tracks and didn't pull, from its own pointers, then the pull that gets them.
+    Mutations: drop the lines, or count the pulled primary as left -> red."""
+    from mintd._console import Reporter
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: d["data_products"].update(primary=primary))
+    git = _NoopCloneGitOps()
+    git.tracks = ("outputs/main.parquet", "data/raw", "data/mid")
+
+    clone_and_pull_product(
+        client, _FakeDvcOps(), git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    err = capsys.readouterr().err
+    assert f"not downloaded: {left}\n" in err
+    assert "to pull: mintd data pull [PATH…] inside data_demo-map/\n" in err
+
+
+@pytest.mark.parametrize("flags", [{"all_outputs": True}, {"paths": ["outputs/main.parquet"]}], ids=["all", "path"])
+def test_a_clone_given_all_or_path_says_nothing_about_what_it_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flags: dict[str, Any],
+) -> None:
+    """`--all` leaves nothing, and `--path` is the user's own choice. Mutation: say it on every clone -> red."""
+    from mintd._console import Reporter
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    git = _NoopCloneGitOps()
+    git.tracks = ("outputs/main.parquet", "data/raw")
+
+    clone_and_pull_product(
+        client, _FakeDvcOps(), git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True), **flags,
+    )
+
+    assert "not downloaded" not in capsys.readouterr().err
+
+
+def test_a_clone_that_cant_list_what_it_left_says_so_and_stands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No primary, so nothing else reads the clone's pointers, and one is cut short. The clone
+    still lands and exits clean, with a warning in place of the list.
+    Mutation: let the listing raise -> the clone fails, red."""
+    from mintd._console import Reporter
+
+    class _CutCloneGitOps(_NoopCloneGitOps):
+        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+            super().clone(url, dest, shallow=shallow, branch=branch)
+            (Path(dest) / "data").mkdir()
+            (Path(dest) / "data" / "raw.dvc").write_text("outs:\n- path: raw\n  hash: md5\n  files:\n")
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: d["data_products"].update(primary=None))
+
+    result = clone_and_pull_product(
+        client, _FakeDvcOps(), _CutCloneGitOps(), _fast(), name="demo-map",
+        reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    assert result.pull_error_count == 0
+    assert "warning: can't say what the clone left on S3: " in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating a symlink needs a privilege Windows runners lack")
+def test_a_pulled_out_dvc_linked_into_its_cache_is_not_listed_as_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With `cache.type = symlink`, the pulled primary is a link into `.dvc/cache`. The list names outs
+    by their pointers' paths, so the cache file is not an out left on S3.
+    Mutation: read each out's path through links -> the cache path is listed, red."""
+    from mintd._console import Reporter
+
+    class _LinkingDvcOps(_FakeDvcOps):
+        def pull(self, **kw: Any) -> None:
+            super().pull(**kw)
+            for t in kw["targets"] or []:
+                cached = kw["cwd"] / ".dvc" / "cache" / "files" / "md5" / "bb" / ("b" * 30)
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                cached.write_text("x")
+                (kw["cwd"] / t).unlink()
+                (kw["cwd"] / t).symlink_to(cached)
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    git = _NoopCloneGitOps()
+    git.tracks = ("outputs/main.parquet", "data/raw")
+
+    clone_and_pull_product(
+        client, _LinkingDvcOps(), git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    assert "not downloaded: 1 output (data/raw)\n" in capsys.readouterr().err
+
+
+class _PipelineCloneGitOps(_NoopCloneGitOps):
+    """A clone that also carries a `dvc.yaml` and `dvc.lock`, as given."""
+
+    pipeline: tuple[str, str] = ("", "")
+
+    def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
+        super().clone(url, dest, shallow=shallow, branch=branch)
+        (Path(dest) / "dvc.yaml").write_text(self.pipeline[0], encoding="utf-8")
+        (Path(dest) / "dvc.lock").write_text(self.pipeline[1], encoding="utf-8")
+
+
+def _lock(*outs: tuple[str, str]) -> str:
+    """A `dvc.lock` with one out per `(stage, path)`."""
+    return "schema: '2.0'\nstages:\n" + "".join(
+        f"  {stage}:\n    cmd: run\n    outs:\n    - path: {path}\n      md5: {'c' * 32}\n      size: 12\n"
+        for stage, path in outs
+    )
+
+
+def test_a_cache_false_out_is_not_listed_as_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A `cache: false` stage out is kept in git, so the clone already holds it and `data pull` skips it.
+    Mutation: list every out, cached or not -> data/kept is listed, red."""
+    from mintd._console import Reporter
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    git = _PipelineCloneGitOps()
+    git.tracks = ("outputs/main.parquet", "data/raw")
+    git.pipeline = ("stages:\n  build:\n    cmd: run\n    outs:\n    - data/kept:\n        cache: false\n",
+                    _lock(("build", "data/kept")))
+
+    clone_and_pull_product(
+        client, _FakeDvcOps(), git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    assert "not downloaded: 1 output (data/raw)\n" in capsys.readouterr().err
+
+
+def test_a_folder_out_the_primary_is_a_file_of_is_not_listed_as_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The pull's target is beneath the folder out, so some of the folder came, and it is not left.
+    Mutation: count an out as pulled only when a pull target is at or above it -> red."""
+    from mintd._console import Reporter
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: d["data_products"].update(primary="data/final/a.csv"))
+    git = _NoopCloneGitOps()
+    git.tracks = ("data/final", "data/raw")
+
+    clone_and_pull_product(
+        client, _FakeDvcOps(), git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True),
+    )
+
+    assert "not downloaded: 1 output (data/raw)\n" in capsys.readouterr().err
+
+
+def test_a_lock_entry_for_an_item_dvc_no_longer_lists_is_not_listed_as_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`dvc.lock` still holds `fan@old`, an item the `foreach` dropped. Its stage `fan` is still in `dvc.yaml`,
+    so only `dvc stage list` shows it is stale, and `data pull` skips it, as the list does.
+    Mutation: list without asking dvc for its stages -> data/old.csv is listed, red."""
+    from mintd._console import Reporter
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    git = _PipelineCloneGitOps()
+    git.tracks = ("outputs/main.parquet", "data/raw")
+    git.pipeline = ("stages:\n  fan:\n    foreach: [a]\n    do:\n      cmd: run\n      outs:\n      - data/${item}.csv\n",
+                    _lock(("fan@a", "data/a.csv"), ("fan@old", "data/old.csv")))
+    dvc = _FakeDvcOps()
+    dvc.stage_names_by_cwd[tmp_path / "data_demo-map"] = ["fan@a"]
+
+    clone_and_pull_product(client, dvc, git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True))
+
+    assert "not downloaded: 2 outputs (data/a.csv, data/raw)\n" in capsys.readouterr().err
+
+
+def test_the_list_says_nothing_more_about_a_stale_lock_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The clone's pull says once that it skips a `dvc.lock` stage `dvc.yaml` dropped; the list reads the
+    same files and says nothing more. Two things keep it to once: that line is said once per run, and the list
+    reads quietly. Mutation: both dropped -> it is said twice, red; either alone keeps it to once."""
+    import logging
+
+    from mintd._console import Reporter
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    git = _PipelineCloneGitOps()
+    git.tracks = ("outputs/main.parquet", "data/raw")
+    git.pipeline = ("stages:\n  build:\n    cmd: run\n    outs:\n    - data/built.csv\n",
+                    _lock(("build", "data/built.csv"), ("gone", "data/gone.csv")))
+
+    with caplog.at_level(logging.INFO, logger="mintd"):
+        clone_and_pull_product(
+            client, _FakeDvcOps(), git, _fast(), name="demo-map", reporter=Reporter(json_mode=False, no_color=True),
+        )
+
+    assert [r.getMessage() for r in caplog.records if "stage gone" in r.getMessage()] == [
+        "data_demo-map/dvc.lock stage gone is no longer in dvc.yaml, so mintd skips it; dvc keeps it: delete its "
+        "entry from data_demo-map/dvc.lock, or, if dvc status says data and pipelines are up to date, delete "
+        "data_demo-map/dvc.lock and run dvc commit -f"
+    ]
+
+
 def test_clone_default_pulls_only_a_primary_inside_a_folder_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
