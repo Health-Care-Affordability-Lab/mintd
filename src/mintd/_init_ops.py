@@ -50,10 +50,11 @@ class SubprocessInitOps:
     def _run_step(
         self, cmd: list[str], target_dir: Path, *, env: dict[str, str], step: str,
     ) -> subprocess.CompletedProcess[str]:
-        """``cmd`` in ``target_dir``, stopped at the timeout: running out of time is an InitOpError, not a traceback."""
+        """``cmd`` in ``target_dir``, stopped at the timeout: running out of time is an InitOpError, not a traceback.
+        Read as UTF-8, as dvc writes it (``dvc_env``) and git writes names."""
         try:
             return subprocess.run(cmd, cwd=target_dir, env=env, capture_output=True, text=True,
-                                  timeout=self._timeout, check=False)
+                                  encoding="utf-8", errors="replace", timeout=self._timeout, check=False)
         except subprocess.TimeoutExpired:
             raise InitOpError(
                 f"{step} timed out after {self._timeout:g}s (timeouts.fast)",
@@ -182,6 +183,8 @@ class SubprocessInitOps:
                 env=dvc_env(),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",  # as dvc_env has dvc write it
+                errors="replace",
                 timeout=self._timeout,
                 check=False,
             )

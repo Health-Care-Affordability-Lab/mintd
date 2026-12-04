@@ -21,6 +21,7 @@ from mintd.data import (
     ImportDestinationExists,
     MissingPrimaryDataProduct,
     UnknownProductPath,
+    UnreadablePointer,
     import_product,
 )
 from mintd.model import Metadata
@@ -57,6 +58,16 @@ def _with_primary(primary: str) -> Callable[[dict[str, Any]], None]:
         d["data_products"]["primary"] = primary
 
     return mutate
+
+
+def _an_import_of(pointer: Path, output: str, url: str = "https://github.com/example-org/demo_map") -> None:
+    """Write at ``pointer`` what `dvc import` writes for ``output`` of the repository at ``url`` (demo_map's by
+    default): an import the index lists under ``output``."""
+    pointer.write_text(
+        "outs:\n- md5: " + "f" * 32 + f"\n  size: 0\n  path: {pointer.stem}\n"
+        f"deps:\n- path: {output}\n  repo:\n    url: {url}\n    rev: main\n    rev_lock: " + "a" * 40 + "\n",
+        encoding="utf-8",
+    )
 
 
 def _with_outputs(*paths: str) -> Callable[[dict[str, Any]], None]:
@@ -289,6 +300,93 @@ def test_an_interrupted_import_still_names_what_landed(
     assert any("1 of 2 outputs were imported" in m for m in reporter.warns), (
         "an interrupted import said nothing about the output already on disk"
     )
+
+
+@pytest.mark.parametrize("outputs, others", [
+    (("data/final/", "data/extra.csv", "data/other/"), ["data/extra.csv", "data/other"]),
+    (("data/final/",), []),
+    (("data/final/", "data/final/summary.csv"), []),
+], ids=["others-declared", "primary-only", "declared-inside-the-primary"])
+def test_a_plain_import_says_what_it_left_and_the_commands_that_get_it(
+    tmp_path: Path, outputs: tuple[str, ...], others: list[str],
+) -> None:
+    """The catalog's other declared outputs and the `--path` command for them, then `--all --force` (the
+    primary again) or `clone --all` for everything the producer tracks, each with the `--dest-root` given;
+    no checkout of the producer to list it. An output declared inside the primary came with it.
+    Mutations: drop the lines; count the primary, or an output inside it, as left; hint `--all` without
+    `--force`; drop `--dest-root` -> red. That each runs as printed: test_cli's
+    test_each_command_a_plain_import_hints_at_runs_in_that_project."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: (_with_outputs(*outputs)(d), _with_primary("data/final/")(d)))
+    reporter = _RecordingReporter()
+
+    import_product(client, _FakeDvcOps(), "demo_map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter)
+
+    again = ["mintd", "import", "demo_map", "--dest-root", str(tmp_path)]
+    said = ["not downloaded: 2 other declared outputs (data/extra.csv, data/other)",
+            "to get them: " + shlex.join([*again, *(a for o in others for a in ("--path", o))])] if others else []
+    said += ["everything the producer tracks, replacing your copy of data/final: " + shlex.join([*again, "--all", "--force"]),
+             "or with its code, in a new folder: mintd clone demo_map --all"]
+    assert reporter.infos[-len(said):] == said
+    assert sum("not downloaded" in m for m in reporter.infos) == bool(others)
+
+
+def test_the_commands_a_plain_import_prints_quote_a_name_and_a_path_with_a_space(tmp_path: Path) -> None:
+    """A product name and a declared path with a space in them are quoted, so each pastes as one word.
+    Mutation: join a command's words with spaces, not `shlex.join` -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, name="demo map",
+              mutate=lambda d: (_with_outputs("data/final/", "Data Odd/sp ace.csv")(d), _with_primary("data/final/")(d)))
+    reporter = _RecordingReporter()
+
+    import_product(client, _FakeDvcOps(), "demo map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter)
+
+    root = shlex.quote(str(tmp_path))
+    assert reporter.infos[-3:] == [
+        f"to get it: mintd import 'demo map' --dest-root {root} --path 'Data Odd/sp ace.csv'",
+        f"everything the producer tracks, replacing your copy of data/final: mintd import 'demo map' --dest-root {root} "
+        "--all --force",
+        "or with its code, in a new folder: mintd clone 'demo map' --all",
+    ]
+
+
+@pytest.mark.parametrize("flags", [{"path": "data/extra.csv"}, {"all_outputs": True}], ids=["path", "all"])
+def test_an_import_given_path_or_all_says_nothing_about_what_it_left(tmp_path: Path, flags: dict[str, Any]) -> None:
+    """`--path` is the user's own choice and `--all` brings everything. Mutation: say it on every import -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: (_with_outputs("data/final/", "data/extra.csv")(d), _with_primary("data/final/")(d)))
+    reporter = _RecordingReporter()
+
+    import_product(client, _FakeDvcOps(), "demo_map", cwd=tmp_path, dest_root=tmp_path, reporter=reporter,
+                   list_tracked=_lists("data/final", "data/extra.csv"), **flags)
+
+    assert not any("not downloaded" in m or "everything the producer tracks" in m for m in reporter.infos)
+
+
+def test_a_plain_import_at_a_rev_says_what_it_left(tmp_path: Path) -> None:
+    """`--rev` with no `--path` reads the rev's primary into `path`; it is still a plain import, and its
+    commands keep the `--rev`. No `clone --all`: clone's `--rev` takes a branch or tag, not any commit.
+    Mutations: test `path` in place of what the user asked -> no lines; drop the `--rev` from the
+    commands, or hint clone with it -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=lambda d: (_with_outputs("outputs/at_rev.parquet", "data/extra.csv")(d),
+                                        _with_primary("outputs/at_rev.parquet")(d)))
+    repo_url = "https://github.com/example-org/demo_map"
+    fetcher = StaticFetcher({(repo_url, "abc123"): _producer_bytes(primary="outputs/at_rev.parquet")})
+    reporter = _RecordingReporter()
+
+    import_product(
+        client, _FakeDvcOps(), "demo_map", rev="abc123", cwd=tmp_path, dest_root=tmp_path, reporter=reporter,
+        producer_view_factory=lambda r, p: ProducerView.at(r, p, fetcher=fetcher, cache_dir=tmp_path / "cache"),
+    )
+
+    again = ["mintd", "import", "demo_map", "--rev", "abc123", "--dest-root", str(tmp_path)]
+    assert reporter.infos[-3:] == [
+        "not downloaded: 1 other declared output (data/extra.csv)",
+        "to get it: " + shlex.join([*again, "--path", "data/extra.csv"]),
+        "everything the producer tracks, replacing your copy of outputs/at_rev.parquet: "
+        + shlex.join([*again, "--all", "--force"]),
+    ]
 
 
 class _RecordingReporter:
@@ -769,15 +867,16 @@ def test_another_runs_finished_import_through_a_dotdot_dest_root_is_not_named_as
 
 def test_a_pointer_through_a_dotdot_dest_root_is_refused_without_force(tmp_path: Path) -> None:
     """Through `foo/..` with `foo` missing, a pointer at the destination reads
-    as absent unresolved, and the import went ahead without --force.
-    Mutation: `target_dvc.exists()` in the first refusal -> dvc called, red."""
+    as absent unresolved, and the import went ahead without --force. It is not
+    an import, so it is refused as one. Mutation: drop the refusal of a pointer
+    the index doesn't list -> refused as a stray folder instead, red."""
     client = InMemoryCatalogClient()
     _register(client, mutate=_with_primary("outputs/core_rows/"))
     fake = _FakeDvcOps()
     dest = tmp_path / "data_demo_map" / "outputs" / "core_rows"
     dest.mkdir(parents=True)
     (dest.parent / "core_rows.dvc").write_text("someone's pointer")
-    with pytest.raises(ImportDestinationExists, match=r"core_rows\.dvc already exists; pass --force or remove it"):
+    with pytest.raises(ImportDestinationExists, match=r"core_rows\.dvc is not a `dvc import` pointer"):
         import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path / "foo" / "..")
     assert fake.calls == []
 
@@ -962,16 +1061,19 @@ def test_a_failed_single_file_import_names_the_file_it_left(tmp_path: Path) -> N
 
 
 def test_a_forced_reimport_through_a_dotdot_dest_root_is_not_taken_for_a_stray_folder(tmp_path: Path) -> None:
-    """With a pointer beside the folder, a forced re-import goes ahead. Through
-    `foo/..` with `foo` missing, the pointer reads as absent unless resolved.
-    Mutation: check `target_dvc.exists()` unresolved -> refused, red."""
+    """With this import's pointer beside the folder, a forced re-import goes
+    ahead. Through `foo/..` with `foo` missing, the import's folder reads as
+    absent unless resolved. Mutation: read the index from the unresolved root
+    (`dest_root / namespace`) -> the pointer is unlisted and refused, red.
+    (`target_dvc` is built from the resolved destination, so checking it
+    unresolved changes nothing, on main too.)"""
     client = InMemoryCatalogClient()
     _register(client, mutate=_with_primary("outputs/core_rows/"))
     fake = _FakeDvcOps()
     dest = tmp_path / "data_demo_map" / "outputs" / "core_rows"
     dest.mkdir(parents=True)
     (dest / "old.csv").write_text("the last import\n")
-    (dest.parent / "core_rows.dvc").write_text("preexisting")
+    _an_import_of(dest.parent / "core_rows.dvc", "outputs/core_rows/")
 
     import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path / "foo" / "..", force=True)
 
@@ -1000,7 +1102,7 @@ def test_import_product_force_overwrites(tmp_path: Path) -> None:
     _register(client, mutate=_with_primary("outputs/main.parquet"))
     fake = _FakeDvcOps()
     (tmp_path / "data_demo_map" / "outputs").mkdir(parents=True)
-    (tmp_path / "data_demo_map" / "outputs" / "main.parquet.dvc").write_text("preexisting")
+    _an_import_of(tmp_path / "data_demo_map" / "outputs" / "main.parquet.dvc", "outputs/main.parquet")
 
     produced = import_product(
         client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path, force=True
@@ -1069,7 +1171,7 @@ def test_import_product_force_clears_an_existing_directory_dest(
     dest = tmp_path / "data_demo_map" / "outputs" / "core_rows"
     dest.mkdir(parents=True)
     (dest / "stale.csv").write_text("old payload")
-    (dest.parent / "core_rows.dvc").write_text("preexisting")
+    _an_import_of(dest.parent / "core_rows.dvc", "outputs/core_rows/")
 
     produced = import_product(
         client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path, force=True
@@ -1128,7 +1230,7 @@ def test_a_failed_forced_import_restores_the_payload(
     dest = tmp_path / "data_demo_map" / "outputs" / "core_rows"
     dest.parent.mkdir(parents=True)
     # The pointer beside it is what makes this destination mintd's to move.
-    (dest.parent / "core_rows.dvc").write_text("preexisting")
+    _an_import_of(dest.parent / "core_rows.dvc", "outputs/core_rows/")
 
     if shape == "dir":
         dest.mkdir()
@@ -1204,7 +1306,7 @@ def test_a_forced_import_refuses_a_stale_backup_instead_of_destroying_it(
     dest = tmp_path / "data_demo_map" / "outputs" / "core_rows"
     dest.mkdir(parents=True)
     (dest / "partial.csv").write_text("half\n", encoding="utf-8")
-    (dest.parent / "core_rows.dvc").write_text("preexisting")
+    _an_import_of(dest.parent / "core_rows.dvc", "outputs/core_rows/")
     backup = dest.with_name(dest.name + ".mintd-bump-backup")
     backup.mkdir()
     (backup / "irreplaceable.csv").write_text("keep me\n", encoding="utf-8")
@@ -1424,6 +1526,200 @@ def test_import_refuses_a_namespace_that_is_not_one_folder(
 
     assert fake.calls == [], "refused before any dvc invocation"
 
+
+
+_PTR = "data/imports/data_demo_map/outputs/core_rows.dvc"
+_REMOVE = "rm -r -- data/imports/data_demo_map/outputs/core_rows data/imports/data_demo_map/outputs/core_rows.dvc"
+_ELSEWHERE = "or import somewhere else with --dest-root"
+_UNLISTED: dict[str, tuple[Callable[[Path], None], str, str]] = {
+    "another-product": (
+        lambda ptr: _an_import_of(ptr, "outputs/other/", "https://github.com/example-org/someone_else"),
+        f"{_PTR} imports https://github.com/example-org/someone_else, not https://github.com/example-org/demo_map: "
+        f"another product's import; nothing was imported there",
+        f"import somewhere else with --dest-root\nor remove that import first:\n{_REMOVE}",
+    ),
+    "this-product-another-output": (
+        lambda ptr: _an_import_of(ptr, "outputs/extra/"),
+        f"{_PTR} imports 'outputs/extra' of 'demo_map', not 'outputs/core_rows'; nothing was imported there",
+        f"to update that import:\nmintd import demo_map --bump --path outputs/extra\n{_ELSEWHERE}\n"
+        f"or remove it first, to import outputs/core_rows here:\n{_REMOVE}",
+    ),
+    "dvc-add": (
+        lambda ptr: ptr.write_text("outs:\n- md5: " + "e" * 32 + "\n  size: 3\n  path: core_rows\n"),
+        f"{_PTR} is not a `dvc import` pointer (`dvc add` or `dvc import-url` wrote it, or it isn't a pointer); "
+        f"nothing was imported there",
+        f"move it, and what it tracks, out of the way\n{_ELSEWHERE}",
+    ),
+    "not-a-pointer": (
+        lambda ptr: ptr.write_text("not a pointer\n"),
+        f"{_PTR} is not a `dvc import` pointer (`dvc add` or `dvc import-url` wrote it, or it isn't a pointer); "
+        f"nothing was imported there",
+        "move it, and what it tracks, out of the way",
+    ),
+}
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
+@pytest.mark.parametrize("case", list(_UNLISTED))
+def test_a_pointer_the_index_does_not_list_under_this_output_is_refused(
+    tmp_path: Path, case: str, force: bool
+) -> None:
+    """A pointer sits where this output's would, but the index doesn't list it under this output: another
+    product's import, this product's import of another output, a `dvc add` pointer, or not a pointer at all.
+    `--force` re-imports this output, so it replaced none of them: refused with or without it, before dvc runs,
+    with the pointer and its folder as they were. Each hint works as printed, `--dest-root` before removing
+    another product's import, and none says `--force`; a file with no `outs` gets only "move it", since dvc fails
+    an import anywhere until it is moved.
+    Mutations: drop the refusal -> imported over it (with --force) or refused as a stray folder, red; drop the
+    producer comparison -> the other product's import is named as this one's, red; let this product's other
+    output or a non-import through -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_with_primary("outputs/core_rows/"))
+    fake = _FakeDvcOps()
+    folder = tmp_path / "data" / "imports" / "data_demo_map" / "outputs" / "core_rows"
+    folder.mkdir(parents=True)
+    (folder / "theirs.csv").write_text("not this import's\n")
+    pointer = folder.parent / "core_rows.dvc"
+    write, message, hint = _UNLISTED[case]
+    write(pointer)
+    before = pointer.read_bytes()
+
+    with pytest.raises(ImportDestinationExists) as refused:
+        import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path / "data" / "imports", force=force)
+
+    assert (str(refused.value), refused.value.hint) == (message, hint)
+    assert fake.calls == []
+    assert pointer.read_bytes() == before
+    assert [p.name for p in folder.iterdir()] == ["theirs.csv"]
+
+
+def _snapshot(path: Path) -> tuple[str, Any]:
+    if path.is_symlink():
+        return "link", os.readlink(path)
+    if path.is_dir():
+        return "folder", sorted(p.name for p in path.iterdir())
+    return "file", path.read_bytes()
+
+
+_UNREADABLE: dict[str, Callable[[Path], Any]] = {
+    "invalid-yaml": lambda ptr: ptr.write_text("a: [unclosed\n"),
+    "a-folder": lambda ptr: ptr.mkdir(),
+    "a-link-to-nothing": lambda ptr: ptr.symlink_to(ptr.with_name("nowhere.dvc")),
+    "not-utf8": lambda ptr: ptr.write_bytes(b"outs:\n- path: \xff\n"),
+}
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
+@pytest.mark.parametrize("shape", [
+    pytest.param(s, marks=pytest.mark.skipif(os.name == "nt", reason="a symlink needs a privilege on Windows"))
+    if s == "a-link-to-nothing" else s
+    for s in _UNREADABLE
+])
+def test_a_pointer_that_cant_be_read_is_refused_as_not_a_pointer(tmp_path: Path, shape: str, force: bool) -> None:
+    """Where this output's pointer goes, a `.dvc` that doesn't parse, isn't UTF-8, is a folder or is a link to
+    nothing: refused as not a pointer, naming it, with the one "move it" line, before dvc runs and with it as it
+    was. Before, each ended in a traceback when the imports index read it, `--force` or not, or for a file that
+    isn't UTF-8 in one line naming no file. Mutations: the index or the refusal catching only `NotAnImportError`
+    -> the traceback, red; a link to nothing not counted as there -> dvc writes the pointer through it, red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_with_primary("outputs/core_rows/"))
+    fake = _FakeDvcOps()
+    pointer = tmp_path / "data" / "imports" / "data_demo_map" / "outputs" / "core_rows.dvc"
+    pointer.parent.mkdir(parents=True)
+    _UNREADABLE[shape](pointer)
+    before = _snapshot(pointer)
+    _, message, hint = _UNLISTED["not-a-pointer"]
+
+    with pytest.raises(ImportDestinationExists) as refused:
+        import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path / "data" / "imports", force=force)
+
+    assert (str(refused.value), refused.value.hint) == (message, hint)
+    assert fake.calls == [] and _snapshot(pointer) == before
+    assert [p.name for p in pointer.parent.iterdir()] == ["core_rows.dvc"]
+
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="no POSIX modes, or root reads anything")
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
+def test_an_import_pointer_the_user_cant_read_is_refused_saying_why(tmp_path: Path, force: bool) -> None:
+    """This output's own import pointer, mode 000: "can't read <it>: permission denied", before dvc runs and with
+    nothing touched. Not "not a `dvc import` pointer" with "move it" as its hint: it is one, and moving it loses
+    its pin, so the next import records whatever commit is newest. Mutation: the index folding it back into "not a
+    pointer" -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_with_primary("outputs/core_rows/"))
+    fake = _FakeDvcOps()
+    folder = tmp_path / "data" / "imports" / "data_demo_map" / "outputs"
+    folder.mkdir(parents=True)
+    pointer = folder / "core_rows.dvc"
+    _an_import_of(pointer, "outputs/core_rows/")
+    before = pointer.read_bytes()
+    pointer.chmod(0)
+    try:
+        with pytest.raises(UnreadablePointer) as refused:
+            import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path / "data" / "imports", force=force)
+    finally:
+        pointer.chmod(0o644)
+
+    assert (str(refused.value), refused.value.hint) == (
+        f"can't read {pointer}: permission denied; nothing was imported", None)
+    assert fake.calls == [] and pointer.read_bytes() == before
+    assert [p.name for p in folder.iterdir()] == ["core_rows.dvc"]
+
+
+def test_another_products_pointer_with_no_folder_is_refused_even_with_force(tmp_path: Path) -> None:
+    """Its folder is gone, so nothing else stands in the way: only this refusal keeps `--force` from replacing
+    the pointer. Its hint removes only what is there. Mutations: refuse only without --force -> dvc runs, red;
+    name the missing folder in the hint -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_with_primary("outputs/core_rows/"))
+    fake = _FakeDvcOps()
+    pointer = tmp_path / "data" / "imports" / "data_demo_map" / "outputs" / "core_rows.dvc"
+    pointer.parent.mkdir(parents=True)
+    _an_import_of(pointer, "outputs/other/", "https://github.com/example-org/someone_else")
+    before = pointer.read_bytes()
+
+    with pytest.raises(ImportDestinationExists) as refused:
+        import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path / "data" / "imports", force=True)
+
+    assert refused.value.hint == f"import somewhere else with --dest-root\nor remove that import first:\nrm -r -- {_PTR}"
+    assert fake.calls == [] and pointer.read_bytes() == before
+
+
+def test_the_bump_line_comes_only_for_an_import_under_data_imports(tmp_path: Path) -> None:
+    """`--bump` reads only `data/imports`, so under another `--dest-root` its line would fail as printed ("no
+    import for path"), or bump another import of that output. Mutation: print it whatever the root -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_with_primary("outputs/core_rows/"))
+    pointer = tmp_path / "elsewhere" / "data_demo_map" / "outputs" / "core_rows.dvc"
+    pointer.parent.mkdir(parents=True)
+    _an_import_of(pointer, "outputs/extra/")
+
+    with pytest.raises(ImportDestinationExists) as refused:
+        import_product(client, _FakeDvcOps(), "demo_map", cwd=tmp_path, dest_root=tmp_path / "elsewhere", force=True)
+
+    assert refused.value.hint == (
+        "import somewhere else with --dest-root\nor remove it first, to import outputs/core_rows here:\n"
+        "rm -r -- elsewhere/data_demo_map/outputs/core_rows.dvc"
+    )
+
+
+@pytest.mark.parametrize("spelling", ["./outputs/core_rows", "outputs//core_rows", "outputs/x/../core_rows"])
+def test_another_spelling_of_the_path_reimports_this_imports_own_pointer(tmp_path: Path, spelling: str) -> None:
+    """`--force --path ./outputs/core_rows` over this import's own pointer re-imported it on main, but the index
+    lists it as `outputs/core_rows`, so it was refused as another output's import. One spelling per output: it
+    re-imports in place, and dvc is given the plain path, so the pointer records what it always did.
+    Mutation: drop the normalisation -> refused, red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_with_primary("outputs/core_rows/"))
+    fake = _FakeDvcOps()
+    pointer = tmp_path / "data_demo_map" / "outputs" / "core_rows.dvc"
+    pointer.parent.mkdir(parents=True)
+    _an_import_of(pointer, "outputs/core_rows/")
+
+    import_product(client, fake, "demo_map", path=spelling, cwd=tmp_path, dest_root=tmp_path, force=True)
+
+    assert [(c.path, c.dest) for c in fake.calls] == [("outputs/core_rows", pointer.with_suffix(""))]
 
 def test_import_never_clobbers_another_products_import(tmp_path: Path) -> None:
     """The harm the namespace rules exist to prevent, via the vector the

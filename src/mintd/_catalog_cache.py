@@ -15,6 +15,7 @@ Layout in the cache mirrors the production registry repo:
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 from ._catalog_serializer import deserialize
@@ -73,9 +74,18 @@ class CatalogCache:
         Fix: always reset on main. Stale ``register/<name>`` branches
         are left in place — the ``-B`` flag in ``checkout_new_branch``
         force-resets them on next register.
+
+        The clone is its owner's alone (0700, one made wider narrowed here):
+        git keeps ``registry_url`` as given, a token included, in its
+        ``.git/config``. Only this folder: ``cache_dir`` may be one a user
+        shares. Another account's clone was never usable here, since git
+        refuses a repository someone else owns and each refresh writes to it.
         """
+        # Not allowed, or no modes on that disk: git's clone or refresh below says what's wrong, as before.
+        with contextlib.suppress(OSError):
+            self._work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._work_dir.chmod(0o700)
         if not (self._work_dir / ".git").exists():
-            self._work_dir.parent.mkdir(parents=True, exist_ok=True)
             self._git_ops.clone(self._registry_url, self._work_dir)
             return
         # ``-f``: discard any working-tree changes (e.g. an in-progress

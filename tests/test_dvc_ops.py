@@ -119,6 +119,42 @@ def test_subprocess_pull_appends_extra_args_after_typed_flags(
     ]
 
 
+def test_fetch_asks_the_remote_it_is_given(tmp_path: Path, real_dvc, caplog: pytest.LogCaptureFixture) -> None:
+    """``fetch(remote=...)`` reads that remote, not the project's default: a
+    folder pushed only to ``other`` comes back into the cache from it. Pull
+    passes its own ``--remote`` here, so a folder on the remote it names is
+    not refused as missing, and its ``--jobs``, as the fetch does the
+    download. Mutations: drop ``--remote`` from fetch's argv -> dvc asks the
+    empty default and the list stays missing, red; drop ``--jobs`` -> red."""
+    import logging
+    import os
+    import stat
+
+    import yaml
+
+    from mintd._config import Timeouts
+    from mintd._dvc_state import cache_path_for
+
+    ws = tmp_path / "ws"
+    (ws / "data" / "d").mkdir(parents=True)
+    (ws / "data" / "d" / "one.csv").write_text("1\n")
+    real_dvc(["init", "--no-scm", "-q"], cwd=ws, check=True)
+    for name in ("default", "other"):
+        (tmp_path / name).mkdir()
+        real_dvc(["remote", "add", *(["-d"] if name == "default" else []), name, str(tmp_path / name)], cwd=ws, check=True)
+    real_dvc(["add", "-q", "data/d"], cwd=ws, check=True)
+    real_dvc(["push", "-q", "-r", "other"], cwd=ws, check=True)
+    folder_list = cache_path_for(ws / ".dvc" / "cache", yaml.safe_load((ws / "data" / "d.dvc").read_text())["outs"][0]["md5"])
+    os.chmod(folder_list, stat.S_IWRITE)  # dvc leaves its cache read-only, and Windows won't delete a read-only file
+    folder_list.unlink()
+
+    caplog.set_level(logging.DEBUG, logger="mintd._subprocess")
+    SubprocessDvcOps(timeouts=Timeouts()).fetch(cwd=ws, targets=["data/d.dvc"], remote="other", jobs=3)
+
+    assert folder_list.is_file()
+    assert [r.getMessage() for r in caplog.records if " fetch " in r.getMessage() and "--jobs 3 -- data/d.dvc" in r.getMessage()]
+
+
 def test_subprocess_pull_extra_args_none_keeps_legacy_argv(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -893,21 +929,37 @@ def test_a_cwd_that_is_a_regular_file_does_not_escape_as_a_traceback(
 
 
 class _CannedStderrDvcOps(SubprocessDvcOps):
-    """`import_` with `_spawn` replaced by a canned failing result — the
-    stderr classifier is the unit under test, no subprocess involved."""
+    """`import_` or `fetch` with `_spawn` replaced by a canned failing result
+    — the stderr classifier is the unit under test, no subprocess involved.
+    A list is dvc's stderr as mintd reads it, one line per item."""
 
-    def __init__(self, stderr: str) -> None:
+    def __init__(self, stderr: str | list[str]) -> None:
         from mintd._config import Timeouts
 
         super().__init__(timeouts=Timeouts())
-        self._stderr = stderr
+        self._stderr = stderr if isinstance(stderr, list) else [stderr]
 
     def _spawn(self, cmd, **kwargs):  # type: ignore[override]
         from types import SimpleNamespace
 
         return SimpleNamespace(
-            returncode=1, stderr_lines=[self._stderr], stdout_lines=[]
+            returncode=1, stderr_lines=self._stderr, stdout_lines=[]
         )
+
+
+def test_a_failed_fetch_keeps_a_break_between_dvcs_wrapped_lines(tmp_path: Path) -> None:
+    """dvc wraps a long error over lines, which mintd reads one by one
+    without their newlines: the fetch's error keeps a break between them, so
+    the reason a pull quotes doesn't run two words together. Mutation: join
+    the lines with ``''`` -> ``following targets:data/d``, red."""
+    from mintd._dvc_ops import DvcFetchError
+
+    ops = _CannedStderrDvcOps(["ERROR: failed to fetch data from the cloud - Checkout failed for following", "targets:", "data/d"])
+
+    with pytest.raises(DvcFetchError) as raised:
+        ops.fetch(cwd=tmp_path, targets=["data/d.dvc"])
+
+    assert "for following targets: data/d" in " ".join(str(raised.value).split())
 
 
 GIT_IGNORED_STDERR = "ERROR: bad DVC file name 'final/final.dvc' is git-ignored."
@@ -1165,6 +1217,129 @@ def test_a_real_dvc_import_never_prints_the_catalog_urls_token(tmp_path: Path, c
     assert "s3cr3tTOKEN" not in out + err  # ...without the token
 
 
+#: A combining accent (e followed by U+0301) and CJK: none of it is in cp1252.
+_OUTSIDE_THE_CODE_PAGE = "café-日本"
+
+
+def _pipes_in_the_code_page(monkeypatch) -> None:
+    """A child Python on Windows encodes a pipe in the code page, cp1252 on an
+    English Windows; elsewhere PYTHONIOENCODING sets the same encoding."""
+    import sys
+
+    if sys.platform != "win32":
+        monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+
+
+def test_an_output_named_outside_the_code_page_imports_and_pulls_with_its_name_intact(
+    local_producer, real_dvc, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """dvc's logger crashed on the name (exit 255) when it wrote to mintd's
+    pipe in the code page. mintd runs dvc with its pipes in UTF-8, the
+    encoding it reads them in: the import and a pull land the bytes, and the
+    lines dvc prints show the name as written.
+
+    Mutations: drop PYTHONIOENCODING from dvc_env -> red; set PYTHONUTF8=1
+    there instead -> red off Windows, where the PYTHONIOENCODING this test
+    sets outranks it, as a user's would.
+    """
+    import shutil
+    import subprocess as sp
+
+    from mintd._config import Timeouts
+    from mintd._console import Reporter
+
+    name = _OUTSIDE_THE_CODE_PAGE
+    for key, value in real_dvc.env.items():  # the dvc that mintd spawns reads no real config
+        monkeypatch.setenv(key, value)
+    local_producer.publish({f"data/{name}": {"t.csv": b"x\n"}})
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    sp.run(["git", "init", "-q"], cwd=consumer, check=True)
+    SubprocessDvcOps(timeouts=Timeouts()).init(cwd=consumer)
+    _pipes_in_the_code_page(monkeypatch)
+    dvc = SubprocessDvcOps(timeouts=Timeouts(), reporter=Reporter(no_color=True))
+
+    dvc.import_(repo_url=local_producer.url, path=f"data/{name}", dest=consumer / name, cwd=consumer)
+    imported = capsys.readouterr()
+    shutil.rmtree(consumer / name)
+    dvc.pull(cwd=consumer, targets=[f"{name}.dvc"])
+    pulled = capsys.readouterr()
+
+    assert (consumer / name / "t.csv").read_bytes() == b"x\n"
+    assert name in imported.out + imported.err, imported
+    assert name in pulled.out + pulled.err, pulled
+
+
+def test_a_dvc_init_error_names_a_folder_outside_the_code_page_intact(real_dvc, tmp_path: Path, monkeypatch) -> None:
+    """init reads dvc's pipes itself, not through run_streaming. dvc init
+    outside a git repo fails, naming the folder, and the error names it as
+    written: dvc writes UTF-8, and init reads UTF-8, not the code page.
+
+    Mutations: drop PYTHONIOENCODING from dvc_env -> red; read init's pipes in
+    the locale's encoding -> red where that isn't UTF-8, as on Windows.
+    """
+    from mintd._init_ops import InitOpError, SubprocessInitOps
+
+    for key, value in real_dvc.env.items():  # the dvc that mintd spawns reads no real config
+        monkeypatch.setenv(key, value)
+    folder = tmp_path / _OUTSIDE_THE_CODE_PAGE
+    folder.mkdir()
+    _pipes_in_the_code_page(monkeypatch)
+
+    with pytest.raises(InitOpError, match="not tracked by any supported SCM tool") as raised:
+        SubprocessInitOps().dvc_init(folder)
+
+    assert folder.name in str(raised.value)
+
+
+@pytest.mark.parametrize("reader", ["remote url", "version probe"])
+def test_the_other_readers_of_dvcs_pipes_read_them_in_utf8(reader: str, tmp_path: Path, monkeypatch) -> None:
+    """init's remote lookup and the version probe read dvc's pipes too. Real
+    dvc prints only ASCII to them (it can't store a remote URL that isn't), so
+    a stand-in dvc prints a name outside the code page to both pipes, in UTF-8
+    as dvc_env sets it, and each reads it without a decode error.
+
+    Mutation: read either in the locale's encoding -> red where that isn't
+    UTF-8, as on Windows.
+    """
+    import sys
+
+    from mintd import _fast_sync_ops, _init_ops
+
+    said = f"s3://bucket/{_OUTSIDE_THE_CODE_PAGE}\n"
+    code = 0 if reader == "remote url" else 1
+    stand_in = [sys.executable, "-c", f"import sys; print({said!r}, end=''); print({said!r}, end='', file=sys.stderr); sys.exit({code})"]
+    monkeypatch.setattr(_init_ops if reader == "remote url" else _fast_sync_ops, "dvc_cmd", lambda: stand_in)
+
+    if reader == "remote url":
+        assert _init_ops.SubprocessInitOps().dvc_remote_url(tmp_path, "origin") == said.strip()
+    else:
+        assert _fast_sync_ops._check_dvc() == (False, "dvc version probe failed (exit 1)")
+
+
+def test_a_name_dvc_prints_with_a_byte_that_isnt_utf8_reaches_mintd_as_a_replacement() -> None:
+    """On Linux a file name may hold a byte that isn't UTF-8 (é in Latin-1),
+    which Python holds as a lone surrogate. Printed to stdout with the error
+    handler dvc_env sets, surrogateescape, the byte goes out as it came in,
+    as Python does in the plain C locale, and mintd reads it as U+FFFD.
+    Strict, the print raises and dvc fails. A stand-in dvc prints
+    'caf\\udce9', so the test runs the same on every OS.
+
+    Mutation: PYTHONIOENCODING=utf-8 with no error handler -> red.
+    """
+    import sys
+
+    from mintd._dvc_invoke import dvc_env
+    from mintd._subprocess import run_streaming
+
+    r = run_streaming(
+        [sys.executable, "-c", "print('caf\\udce9')"], env=dvc_env(),
+        on_stdout=lambda _: None, on_stderr=lambda _: None,
+    )
+
+    assert (r.returncode, r.stdout_lines) == (0, ["caf�"]), r.stderr_lines
+
+
 def test_strip_userinfo_stays_linear_on_long_tokens() -> None:
     """It runs over every printed line and every `--json` result, and a
     producer controls descriptions. Mutation: start a match at `\\b` -> slow, red."""
@@ -1177,3 +1352,52 @@ def test_strip_userinfo_stays_linear_on_long_tokens() -> None:
     start = time.perf_counter()
     assert strip_userinfo(text).endswith(" https://h/r a@b")
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("dvc_said, hint_names", [
+    ("ERROR: failed to transfer '401b30e3' - The specified bucket does not exist: An error occurred (NoSuchBucket) "
+     "when calling the PutObject operation: The specified bucket does not exist ERROR: failed to push data to the "
+     "cloud - 1 files failed to upload", "storage.bucket in metadata.json"),
+    ('ERROR: unexpected error - Could not connect to the endpoint URL: "http://127.0.0.1:9/b/p/files/md5/40/1b30"',
+     "storage.endpoint in metadata.json"),
+    ("ERROR: unexpected error - Unable to locate credentials", "AWS credentials"),
+    ("ERROR: unexpected error - Forbidden: An error occurred (403) when calling the HeadObject operation: Forbidden",
+     "AWS credentials"),
+    ("ERROR: unexpected error - [Errno 28] No space left on device", None),
+    ("ERROR: failed to transfer '401b30e3' - An error occurred (NoSuchBucket) when calling the PutObject operation: "
+     "The specified bucket does not exist ERROR: failed to transfer '9c1f' - An error occurred (403) when calling "
+     "the HeadObject operation: Forbidden", "storage.bucket in metadata.json"),
+], ids=["no-bucket", "unreachable-endpoint", "no-credentials", "access-denied", "another-cause",
+        "no-bucket-beside-a-403"])
+def test_a_failed_push_is_hinted_by_the_cause_dvc_names(dvc_said, hint_names):
+    """Every failed push was hinted "check AWS credentials", a missing bucket and an unreachable
+    endpoint included. Each message is what dvc 3.67 printed for that cause; the last joins two of
+    them, and the missing bucket wins. Mutation: drop a cause's markers, hint credentials for every
+    failure again, or read the causes in the other order -> red."""
+    from mintd._dvc_ops import DvcPushError
+
+    hint = DvcPushError(f"dvc push failed (exit 255): {dvc_said}").hint
+    if hint_names is None:
+        assert hint is None
+    else:
+        assert hint is not None and hint_names in hint
+        assert hint_names == "AWS credentials" or "credentials" not in hint
+
+
+def test_a_failed_pull_quotes_dvc_s_lines_apart(monkeypatch, tmp_path: Path) -> None:
+    """dvc's lines were joined with nothing, so pull quoted "targets:data/x.csvIs your cache up to
+    date?". These are the lines dvc 3.67 printed for a pull whose file is on no remote.
+    Mutation: join them with nothing again -> red."""
+    from mintd import _dvc_ops
+    from mintd._config import Timeouts
+
+    monkeypatch.setattr(_dvc_ops, "run_streaming", _stub_result_run_streaming({}, returncode=1, stderr_lines=[
+        "ERROR: failed to pull data from the cloud - Checkout failed for following targets:",
+        "data/x.csv",
+        "Is your cache up to date?",
+        "<https://error.dvc.org/missing-files>",
+    ]))
+    with pytest.raises(_dvc_ops.DvcPullError) as caught:
+        _dvc_ops.SubprocessDvcOps(timeouts=Timeouts()).pull(cwd=tmp_path, targets=["data/x.csv.dvc"])
+    assert str(caught.value).endswith(
+        "Checkout failed for following targets: data/x.csv Is your cache up to date? <https://error.dvc.org/missing-files>")

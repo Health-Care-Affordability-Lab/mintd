@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
+from ._dvc_invoke import refused_pull_arg
 from ._dvc_ops import (
     DvcOpError,
     DvcOps,
@@ -59,13 +60,17 @@ from ._dvc_state import (
     does_not_parse,
     dvc_cache_dir,
     judge_pointers,
+    outs_a_pull_reaches,
     outs_matching,
     push_targets,
+    read_cached_dir_manifest,
     require_default_remote,
+    spelled_whole,
     stages_behind,
     with_outputs,
+    workspace_path_for,
 )
-from ._pin_proof import unlisted_on_disk
+from ._pin_proof import record_again, unlisted_on_disk
 from ._import_rescue_ops import RescueResult, rescue_import_pull
 from ._registry_git_ops import GitOpError, GitPushRejected, RegistryGitOps, is_pointer_path, specific_hint
 from ._s3 import CredentialsUnavailable
@@ -328,6 +333,70 @@ def _dvc_failure_why(exc: Exception) -> str:
     return msg[i + len("ERROR: "):] if i >= 0 else msg
 
 
+def _would_empty_a_folder(
+    project_path: Path, targets: list[str], remote_name: str, *, dvc_ops: DvcOps, remote: str | None,
+    jobs: int | None, extra_dvc_args: list[str] | None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The targets ``dvc pull`` must not be given, as ``(why, hint)`` maps by
+    target: those reaching a folder out recorded by a folder hash (``….dir``)
+    whose list isn't in the cache, and, when there is one, every other target
+    too. dvc 3.67.1's checkout reads such a folder as empty and deletes each
+    file in it whose bytes the cache holds; on a
+    remote that isn't version-aware it then removes the folder. The lists are
+    fetched first, with the pull's remote and ``--jobs`` and none of its other
+    dvc args (a pull after a crash reaches here before anything was fetched),
+    so a folder is refused only when ``dvc fetch`` can't bring its list
+    either. Imports are left to their own lane."""
+    root = Path(os.path.normpath(project_path))
+    cache_dir = dvc_cache_dir(root)
+
+    def unlisted(o: DvcOut) -> bool:
+        return (o.md5.endswith(".dir") and o.use_cache and not o.is_import
+                and read_cached_dir_manifest(cache_dir, o.md5) is None)
+
+    # `mintd data pull` refuses any other dvc arg; `mintd clone` passes its own here unread.
+    widened = refused_pull_arg(extra_dvc_args or []) is not None
+    reached = {t: found for t, outs in outs_a_pull_reaches(root, targets, remote_name, widened=widened).items()
+               if (found := [o for o in outs if unlisted(o)])}
+    wholes = sorted({w for outs in reached.values() for o in outs if (w := spelled_whole(root, o)) is not None})
+    for group in _shape_groups(wholes):  # dvc's fetch skips a stage key after a .dvc in one argv
+        try:
+            dvc_ops.fetch(cwd=project_path, targets=group, remote=remote, jobs=jobs)
+        except DvcPullRefused:
+            # GitHub isn't ready for an import. Pull runs the same check before dvc and refuses
+            # each target with its own hint, so dvc never runs and nothing is refused here.
+            return {}, {}
+        except DvcOpError as exc:
+            logger.warning("dvc fetch of %s failed: %s", ", ".join(group), _dvc_failure_why(exc))
+    refused = {t: _would_empty_why(root, still) for t, outs in reached.items()
+               if (still := [o for o in outs if unlisted(o)])}
+    why = {t: why for t, (why, _) in refused.items()}
+    stopped = " and ".join(why)
+    for t in targets if why else ():
+        why.setdefault(t, f"not pulled: dvc pull didn't run, since pulling {stopped} would delete files")
+    return why, {t: hint for t, (_, hint) in refused.items()}
+
+
+def _would_empty_why(root: Path, outs: list[DvcOut]) -> tuple[str, str]:
+    """The why and hint for a target refused because dvc would empty ``outs``:
+    each folder named once, who to ask, and how to keep what's there."""
+    one = len(outs) == 1
+    folders: list[str] = []
+    records: dict[str, None] = {}
+    keep: list[str] = []
+    for o in outs:
+        folder = Path(os.path.relpath(workspace_path_for(root, o), root)).as_posix()
+        pointer = Path(os.path.relpath(root / (o.dvc_file or "dvc.lock"), root)).as_posix()
+        folders.append(folder)
+        records[pointer if o.stage is None else f"{pointer} (stage {o.stage})"] = None
+        keep.append(f"or, to keep {folder} as it is here: {record_again(pointer, o.stage, folder)}")
+    why = (f"dvc pull would delete what's in {' and '.join(folders)}: "
+           + ("its folder list (….dir) is" if one else "their folder lists (….dir) are")
+           + " not in this computer's cache, and dvc fetch could not bring "
+           + ("it from the remote; left as it is" if one else "them from the remote; left as they are"))
+    return why, "\n".join([f"ask whoever committed {' and '.join(records)} to push the data: mintd data push", *keep])
+
+
 def _pull_isolating_failures(
     project_path: Path,
     targets: list[str],
@@ -351,7 +420,11 @@ def _pull_isolating_failures(
     import rescue use): a zero-exit pull that left the out absent is a failure
     too; unresolvable targets (no ``.dvc``, no lock entry) stay unverifiable.
     Returns the failed targets, each already reported via
-    ``_report_pull_failure`` when a reporter exists."""
+    ``_report_pull_failure`` when a reporter exists. A target that would make
+    dvc empty a folder (``_would_empty_a_folder``) fails before any pull, and
+    then no target reaches dvc: a target the guard passes can still be one
+    dvc removes (a folder listed file by file whose new version wasn't
+    pushed), which a refused target beside it must not leave to dvc alone."""
     if not targets:
         return []
 
@@ -361,15 +434,16 @@ def _pull_isolating_failures(
             extra_args=extra_dvc_args,
         )
 
-    failed: dict[str, str] = {}
-    hints: dict[str, str] = {}  # a failure's own hint (a refused GitHub import's): retrying won't help
+    # A failure's own hint (a refused GitHub import's, a folder dvc would empty): retrying won't help.
+    failed, hints = _would_empty_a_folder(project_path, targets, remote_name, dvc_ops=dvc_ops, remote=remote,
+                                          jobs=jobs, extra_dvc_args=extra_dvc_args)
 
     def _fail(target: str, exc: DvcPullError) -> None:
         failed[target] = _dvc_failure_why(exc)
         if (hint := specific_hint(exc)) is not None:
             hints[target] = hint
 
-    for group in _shape_groups(targets):
+    for group in _shape_groups([t for t in targets if t not in failed]):
         try:
             _pull(group)
         except DvcPullError as exc:
@@ -1300,7 +1374,8 @@ def commit_pushed_pointers(
     from HEAD (a person mid-edit decides what goes in). The commit names its
     paths, so nothing else is swept in; the push goes to the branch's
     upstream of the same name, as git's own ``push.default=simple`` requires,
-    with an explicit refspec, and never pulls, rebases or forces.
+    or to origin under the branch's name when it has none (it then tracks
+    that), with an explicit refspec, and never pulls, rebases or forces.
 
     ``frozen`` (``pointer -> sha256``) is what the post-push check judged.
     A pointer whose bytes differ from it now is not committed; and after the
@@ -1402,13 +1477,10 @@ def commit_pushed_pointers(
                 "(a commit hook?); it stays local",
                 hint="inspect it (git show), then git push",
             )
-    if info.remote is None or info.merge_ref is None:
-        return PointerCommit(
-            "push_failed", pts, reason=f"{info.branch} has no upstream", commit=sha,
-            hint=f"git push -u origin {info.branch}",
-        )
+    # A branch with no upstream (one just made with git switch -c) goes to origin under its own name, and tracks it.
+    remote, ref = info.remote or "origin", info.merge_ref or f"refs/heads/{info.branch}"
     try:
-        git_ops.push_to(root, info.remote, info.merge_ref)
+        git_ops.push_to(root, remote, ref, set_upstream=info.merge_ref is None)
     except GitPushRejected:
         return PointerCommit(
             "push_failed", pts, reason="the remote branch has commits this clone does not",
@@ -1416,13 +1488,13 @@ def commit_pushed_pointers(
         )
     except GitOpError as exc:
         return PointerCommit("push_failed", pts, reason=_last_line(exc), commit=sha, hint=specific_hint(exc) or "git push")
-    upstream = info.merge_ref.removeprefix("refs/heads/")
+    upstream = ref.removeprefix("refs/heads/")
     note = None
-    reads = git_ops.remote_default_branch(root, info.remote)
+    reads = git_ops.remote_default_branch(root, remote)
     if reads and reads != upstream:
         note = f"importers read {reads}: they see this once {upstream} merges into {reads}"
     return PointerCommit(
-        "pushed", pts, commit=sha, pushed_to=f"{info.remote}/{upstream}",
+        "pushed", pts, commit=sha, pushed_to=f"{remote}/{upstream}",
         earlier=info.ahead or 0, note=note,
     )
 

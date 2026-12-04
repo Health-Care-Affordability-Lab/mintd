@@ -692,9 +692,10 @@ class ProofMemo:
 
 
 def prove_pins(
-    s3: Any, bucket: str, entries: list[Entry], cache: CacheHashes, memo: ProofMemo | None,
+    s3: Any, bucket: str, entries: list[Entry], cache: CacheHashes, memo: ProofMemo | None, *, per_pin: bool = False,
 ) -> dict[tuple, str]:
-    """``prove`` for each entry's own pin, by HEAD or from the memo.
+    """``prove`` for each entry's own pin, by HEAD or from the memo; ``per_pin``
+    as ``probe_versions`` takes it.
 
     Remembered entries skip the HEAD, apart from a random sample that must
     still prove; one that fails disables the memo and every entry is HEADed.
@@ -706,13 +707,13 @@ def prove_pins(
     sample = random.sample(remembered, min(MEMO_SAMPLE, len(remembered)))
     skipped = {(e.key, e.version_id) for e in remembered} - {(e.key, e.version_id) for e in sample}
     heads = probe_versions(s3, bucket, [(e.key, e.version_id) for e in entries
-                                        if (e.key, e.version_id) not in skipped])
+                                        if (e.key, e.version_id) not in skipped], per_pin=per_pin)
     verdicts = {(e.key, e.version_id): prove(e, heads[(e.key, e.version_id)], cache)
                 for e in entries if (e.key, e.version_id) in heads}
     if memo is not None and any(verdicts[(e.key, e.version_id)] != "ok" for e in sample):
         memo.disabled = True
         rest = [e for e in entries if (e.key, e.version_id) in skipped]
-        more = probe_versions(s3, bucket, [(e.key, e.version_id) for e in rest])
+        more = probe_versions(s3, bucket, [(e.key, e.version_id) for e in rest], per_pin=per_pin)
         heads.update(more)
         verdicts.update({(e.key, e.version_id): prove(e, more[(e.key, e.version_id)], cache) for e in rest})
         skipped = set()
@@ -725,6 +726,15 @@ def prove_pins(
             if pin in heads and verdicts[pin] == "ok":
                 memo.remember(bucket, e, heads[pin].size)
     return verdicts
+
+
+def record_again(pointer: str, stage: str | None, folder: str) -> str:
+    """The command that records ``folder`` again as it is on disk: ``mintd
+    data add`` for a ``.dvc`` pointer; for a ``dvc.lock`` stage, ``dvc
+    commit``, or running the stage again, each named by its ``dvc.yaml``."""
+    pipeline = Path(pointer).with_name("dvc.yaml").as_posix()
+    return (f"mintd data add {folder}" if stage is None
+            else f"dvc commit {pipeline}:{stage}\nor run the stage again: dvc repro {pipeline}:{stage}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -755,9 +765,7 @@ class Unlisted:
                 f"{len(self.unlisted)} it doesn't list ({shown}): {why}")
 
     def hint(self) -> str:
-        pipeline = Path(self.pointer).with_name("dvc.yaml").as_posix()
-        again = (f"mintd data add {self.folder}" if self.stage is None
-                 else f"dvc commit {pipeline}:{self.stage}\nor run the stage again: dvc repro {pipeline}:{self.stage}")
+        again = record_again(self.pointer, self.stage, self.folder)
         first = f"move the .dvc file or folder out of {self.folder}/\n" if self.holds_dvc else ""
         return (f"{first}to record the folder again: {again}\nto leave a file out instead, list it in .dvcignore"
                 + ("\nif the pointer was cut, restore it from git" if self.cut_possible else ""))

@@ -4,6 +4,8 @@ import os
 import sys
 from pathlib import Path
 
+from ._git_invoke import allowed_protocols
+
 
 def dvc_cmd() -> list[str]:
     """Return the subprocess argv prefix for invoking mintd's bundled dvc.
@@ -34,7 +36,7 @@ def refused_pull_arg(args: list[str]) -> str | None:
 
 def dvc_env() -> dict[str, str]:
     """Return the subprocess env for invoking dvc: the parent env plus
-    ``DVC_NO_ANALYTICS``.
+    ``DVC_NO_ANALYTICS`` and ``PYTHONIOENCODING``.
 
     dvc ships telemetry on by default. Left alone it writes a persistent
     machine id under ``$HOME`` and POSTs a report from a detached daemon on
@@ -63,7 +65,17 @@ def dvc_env() -> dict[str, str]:
     cannot be missed by adding a call site.
     """
     env = dict(os.environ)
+    # dvc's pipes in UTF-8, the encoding mintd reads them in. Left alone, a
+    # child Python on Windows encodes a pipe in the code page (cp1252 on an
+    # English Windows), and dvc's logger crashes, exit 255, on a name the code
+    # page lacks: a combining accent, CJK. Not PYTHONUTF8: this sets only the
+    # pipes, and outranks a PYTHONIOENCODING the user exported, which it doesn't.
+    # surrogateescape, as Python uses in the plain C locale: a name holding a
+    # byte that isn't UTF-8 goes out as that byte, where an encoding alone
+    # would make stdout strict and the print crash dvc.
+    env["PYTHONIOENCODING"] = "utf-8:surrogateescape"
     env["DVC_NO_ANALYTICS"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = allowed_protocols()  # for a dvc that hands a clone to git
     return env
 
 

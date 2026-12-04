@@ -279,7 +279,7 @@ class _Removed(argparse.Action):
 #: Verbs a release removed, by their words, and where their job went: one line in `_Removed`'s shape, exit 64.
 _RETIRED = {
     ("publish",): "the registry's catalog job updates each product's entry from its default branch: push the data, "
-                  "then the commits (mintd data push, then git push), and tag a version with mintd release",
+                  "then the commits (mintd data push, then git push), and set a version with mintd release",
     ("registry", "update"): "the registry's catalog job updates each product's entry from its default branch: push "
                             "the data, then the commits (mintd data push, then git push). The name, storage, "
                             "classification and schema stay as registered: a pull request to the registry changes them",
@@ -330,6 +330,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args._reporter.error(str(e), hint=e.hint)
         return e.exit_code
     finally:
+        args._reporter.show_held()  # dvc's error, when no line mintd printed quoted it
         args._reporter.uninstall_log_bridge()
 
 
@@ -649,19 +650,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_check = subs.add_parser("check", help="Validate a mintd project")
     p_check.add_argument("path", nargs="?", type=Path, default=Path("."))
     p_check.add_argument("--upgrades", action="store_true")
-    remote_or_staged = p_check.add_mutually_exclusive_group()
-    remote_or_staged.add_argument(
+    s3_mode = p_check.add_mutually_exclusive_group()
+    s3_mode.add_argument(
         "--remote", action="store_true",
-        help="also ask S3 whether every pinned file version the working tree and HEAD record is there",
+        help="fail when S3 can't be asked (no credentials, a missing profile, S3 refusing them); by default "
+             "check asks S3 whether every pinned file version is there, and only notes when it can't",
     )
-    remote_or_staged.add_argument(
+    s3_mode.add_argument("--local", action="store_true", help="don't ask S3")
+    s3_mode.add_argument(
         "--staged", action="store_true",
         help="only check the staged .dvc and dvc.lock files for version IDs dropped from unchanged files",
     )
-    p_check.add_argument(
-        "--all", action="store_true", dest="all_outs",
-        help="with --remote, check every output dvc pushes, not only the declared ones",
-    )
+    # v0.18's `--remote --all`: the S3 check covers every output dvc pushes now. Accepted until v0.20.
+    p_check.add_argument("--all", action="store_true", help=argparse.SUPPRESS)
     p_check.set_defaults(_handler=_handle_check)
 
     p_data = subs.add_parser("data", help="Data commands")
@@ -872,10 +873,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_register.set_defaults(_handler=_handle_register)
 
     p_release = subs.add_parser(
-        "release", help="Tag a version: raise mint.version, commit it, tag vX.Y.Z and push the commit with the tag",
+        "release", help="Set a version on a branch: commit mint.version, push the branch, print the pull request link",
     )
     p_release.add_argument("version", nargs="?",
-                           help="patch (the default), minor, major, or a version MAJOR.MINOR.PATCH")
+                           help="patch (the default, or the branch's version once release set it), minor, major, "
+                                "or a version MAJOR.MINOR.PATCH")
     p_release.add_argument("--dry-run", action="store_true", dest="dry_run",
                            help="Run every check and say what would happen; write nothing")
     p_release.add_argument("--path", type=Path, default=Path("."), help="Project root (default: current directory)")
@@ -1049,8 +1051,6 @@ def _resolve_git_ops(config: Config, reporter: Optional[Reporter] = None) -> Reg
 
 
 def _handle_check(args: argparse.Namespace) -> int:
-    if args.all_outs and not args.remote:
-        raise SystemExit("mintd check: --all goes with --remote")
     if args.staged:  # offline and fast: no catalog, no S3, no dvc
         if args.upgrades:  # a flag that did nothing would read as checked
             raise SystemExit("mintd check: --upgrades doesn't go with --staged")
@@ -1069,9 +1069,31 @@ def _handle_check(args: argparse.Namespace) -> int:
         # Let the manifest walker emit `catalog_unresolved` findings —
         # surface what's missing without pre-validating.
         client = None
-    findings = check_project(args.path, upgrades=args.upgrades, client=client, remote=args.remote,
-                             all_outs=args.all_outs, aws_profile=config.aws_profile_name)
+    # S3 by default, on every output dvc pushes, as release checks; only a version-aware S3 remote is asked. Without
+    # --remote, S3 that can't be asked (no credentials, a missing profile, every request refused, none answered, git
+    # unreadable) is a note; any other pin S3 refused or didn't answer stays an error.
+    def check(remote: bool) -> list[CheckFinding]:
+        return check_project(args.path, upgrades=args.upgrades, client=client, remote=remote, all_outs=True,
+                             aws_profile=config.aws_profile_name)
+
+    if args.remote or args.local:
+        return _render_findings(check(args.remote), json_out=args.json_out)
+    from ._registry_git_ops import GitOpError
+
+    try:
+        findings = [_s3_note(f.message, f.hint) if f.kind == "remote_unreadable" else f
+                    for f in check(True) if f.kind != "remote_not_checked"]
+    except GitOpError as exc:  # the S3 check reads HEAD
+        said = (exc.stderr or str(exc)).strip().splitlines()[-1:] or [""]
+        findings = [*check(False), _s3_note(f"git can't read the project ({said[0]})")]
     return _render_findings(findings, json_out=args.json_out)
+
+
+def _s3_note(why: str, hint: str | None = None) -> CheckFinding:
+    """Plain check's note when it can't ask S3, with the fix the error it stands for would give: the local result
+    stands."""
+    return CheckFinding(severity="info", section="producer", kind="remote_not_checked",
+                        message=f"{why}; S3 not checked (mintd check --remote requires it)", hint=hint)
 
 
 def _handle_init(args: argparse.Namespace) -> int:
@@ -2880,7 +2902,7 @@ def _handle_registry_rebuild(args: argparse.Namespace) -> int:
 
 
 def _handle_release(args: argparse.Namespace) -> int:
-    """Release the project: every check first, then the version commit, its tag and one push (`release.py`)."""
+    """Release the project on a branch: every check first, then the version commit and the push (`release.py`)."""
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
     metadata = _load_metadata_with_schema_hint(args.path / "metadata.json")
@@ -2904,27 +2926,25 @@ def _handle_release(args: argparse.Namespace) -> int:
     if done.multipart:
         reporter.warn("multipart files' checksums couldn't be compared without them in the cache; "
                       "their S3 version IDs fix the exact objects")
-    if done.state == "already" and done.version != done.previous:
-        # A tag made by hand: the catalog reads mint.version, so it would never show this one.
-        reporter.warn(f"metadata.json's mint.version is {done.previous}, not {done.version}, so the catalog keeps "
-                      f"showing {done.previous}: set it to {done.version}, commit, then git push")
-    tag, short = f"v{done.version}", done.commit[:7]
     if reporter.json_mode:
-        reporter.result({"project": done.name, "version": done.version, "tag": tag, "state": done.state,
-                         "branch": done.branch, "commit": done.commit, "dry_run": done.dry_run})
+        reporter.result({"project": done.name, "version": done.version, "state": done.state, "branch": done.branch,
+                         "pr_url": done.pr_url, "commit": done.commit})
         return 0
     data = "the data at HEAD is on S3 (mintd check --remote --all)" if done.tracks_data else "it tracks no data"
-    if done.state == "already":
-        reporter.info(f"already released: {tag} is on origin at HEAD")
-    elif done.dry_run and done.state == "tag_only":
-        reporter.info(f"release {done.name} {tag} at {short} on {done.branch}: tag only, no version commit; {data}")
+    if done.state == "dry_run":
+        reporter.info(f"release {done.name} {done.version} on {done.branch} ({done.default} holds "
+                      f"{done.previous or 'no version'}): {data}")
         reporter.info("(dry run: nothing written)")
-    elif done.dry_run:
-        reporter.info(f"release {done.name} {done.previous} -> {done.version} from {done.branch} at {short}: {data}")
-        reporter.info("(dry run: nothing written)")
-    else:
-        reporter.success(f"✓ released {done.name} {tag}: the commit and tag {tag} are on origin/{done.branch}; "
-                         f"the catalog shows {done.version} after its next run")
+        return 0
+    reporter.success(f"✓ {done.name} {done.version} {done.state} on {done.branch} and pushed to origin; {data}")
+    if done.ahead > 1:
+        reporter.warn(f"the pull request carries {done.ahead} commits, not only the version commit")
+    reporter.info(f"open the pull request: {done.pr_url}" if done.pr_url
+                  else f"open a PR from {done.branch} into {done.default}")
+    reporter.info("commits added after now aren't checked on S3: rerun mintd release before you merge")
+    reporter.info(f"the catalog shows {done.version} after the merge into {done.default}")
+    if done.reset:
+        reporter.info(f"{done.default} here is ahead of origin's, with its commits on {done.branch}: {done.reset}")
     return 0
 
 

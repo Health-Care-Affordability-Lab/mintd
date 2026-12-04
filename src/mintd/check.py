@@ -785,6 +785,10 @@ _REMOTE_VERDICTS: dict[str, tuple[Literal["error", "warning"], _RemoteKind, str]
     "wrong_bytes": ("error", "remote_pin_wrong_bytes", "its recorded S3 version holds other bytes"),
     "unpinned": ("error", "remote_pin_unpinned", "versioning is suspended, so its recorded version is null"),
     "inconclusive": ("error", "remote_unchecked", "S3 gave no clear answer for its recorded version"),
+    # `_ask_s3`: S3 answered for other pins. A 403 is how S3 answers a missing file to an identity that can't list.
+    "refused": ("error", "remote_unchecked", "S3 refused to show its recorded version (403, which is also how a "
+                "missing file looks to an identity that can't list the bucket)"),
+    "unanswered": ("error", "remote_unchecked", "S3 didn't answer for its recorded version"),
     # Only a pin is probed, so these two always carry a version ID, which fixes the object: their own kind lets
     # `release` pass them while a nested lock or an inconclusive answer, `remote_unchecked`, still stops it.
     "unproven": ("warning", "remote_multipart_unchecked", "its multipart upload can't be proven without the file in the cache"),
@@ -829,7 +833,7 @@ def _check_remote(
 
     from ._atomic import write_tree
     from ._dvc_state import dvc_cache_dir
-    from ._pin_proof import CacheHashes, prove_pins
+    from ._pin_proof import CacheHashes
     from ._push_verify import (
         PushRefused,
         default_for_pins,
@@ -893,20 +897,9 @@ def _check_remote(
             severity="warning", section="producer", kind="remote_unchecked",
             message=f"only the root dvc.lock is read, so the pins in {abbreviate(sorted(nested))} aren't checked",
         ))
-    # One proof per distinct pin and recorded file: the trees can name the
-    # same version with different bytes, and each is judged by its own md5.
-    # A pin with no verdict is unproven, never "ok".
-    verdicts: dict[tuple[str, str | None, str], str] = {}
     try:
-        s3 = None
-        for entries in trees.values():
-            todo = {(e.key, e.version_id, e.md5): e for e in entries
-                    if e.version_id and (e.key, e.version_id, e.md5) not in verdicts}
-            if todo:
-                s3 = s3 or _create_s3_client(remote.cfg, aws_profile, pool=16)
-                got = prove_pins(s3, remote.bucket, list(todo.values()), cache, None)
-                verdicts.update({pin: got.get((e.key, e.version_id), "inconclusive") for pin, e in todo.items()})
-    except (S3AccessDenied, MintdError) as exc:  # access denied, no credentials, a profile that isn't there
+        verdicts = _ask_s3(trees, remote, aws_profile, cache)
+    except (S3AccessDenied, MintdError) as exc:  # no credentials, a profile that isn't there, S3 answering nothing
         profile = resolve_profile(remote.cfg, aws_profile)[0]
         return [*findings, CheckFinding(
             severity="error", section="producer", kind="remote_unreadable",
@@ -940,10 +933,41 @@ def _check_remote(
             severity=severity, section="producer", kind=kind,
             source=project_path / pointer,
             message=f"{pointer} {label}: {len(paths)} file(s) where {why}: {abbreviate(sorted(paths))}",
-            hint=("check the network and the AWS profile, then run it again" if verdict == "inconclusive"
+            hint=("check the network and the AWS profile, then run it again"
+                  if verdict in ("inconclusive", "refused", "unanswered")
                   else _remote_hint(project_path, pointer, label, severity)),
         ))
     return findings
+
+
+def _ask_s3(trees: dict[str, list], remote: Any, aws_profile: str | None, cache: Any) -> dict[tuple, str]:
+    """Each pin's verdict from S3, one proof per distinct pin and recorded md5:
+    the trees can name the same version with different bytes, and each is
+    judged by its own. A pin with no verdict is unproven, never "ok". A 403 or
+    no answer is that pin's own verdict (``refused``, ``unanswered``), so what
+    S3 did answer is reported; only when S3 refused every pin, or answered
+    none, does this raise, as no credentials do. One try per pin, 5 s to
+    connect or for a reply."""
+    from ._pin_proof import prove_pins
+    from .errors import MintdError
+
+    verdicts: dict[tuple, str] = {}
+    s3 = None
+    for entries in trees.values():
+        todo = {(e.key, e.version_id, e.md5): e for e in entries
+                if e.version_id and (e.key, e.version_id, e.md5) not in verdicts}
+        if todo:
+            s3 = s3 or _create_s3_client(remote.cfg, aws_profile, pool=16, ask_once=True)
+            got = prove_pins(s3, remote.bucket, list(todo.values()), cache, None, per_pin=True)
+            verdicts.update({pin: got.get((e.key, e.version_id), "inconclusive") for pin, e in todo.items()})
+            if set(verdicts.values()) == {"unanswered"}:
+                break  # HEAD's pins would only wait again
+    said = set(verdicts.values())
+    if said == {"refused"}:
+        raise MintdError("S3 refused every request (403)", hint="check the AWS profile DVC uses for this remote")
+    if said == {"unanswered"}:  # a refused pin among them is S3 answering: it is named, per pin
+        raise MintdError("S3 didn't answer", hint="check the network and the remote's endpoint, then run it again")
+    return verdicts
 
 
 def _tree_pins(root: Path, listed: list[str], where: str, *, remote: str, prefix: str,

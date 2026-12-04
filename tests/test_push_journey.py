@@ -115,6 +115,55 @@ def _out(capsys) -> str:
     return " ".join(capsys.readouterr().err.split())
 
 
+def test_a_push_and_a_pull_dvc_fails_show_dvc_s_error_once(producer, s3_server, real_dvc, capsys):
+    """A plain run streamed dvc's error as it came, then mintd's error quoted it, so a push to a
+    bucket that doesn't exist said why twice, and so did each target of a pull. Mutation: drop
+    `dvc_error_held` from `_spawn` -> red."""
+    real_dvc(["remote", "add", "-d", "-f", "storage", "s3://no-such-bucket/p"], cwd=producer, check=True)
+    real_dvc(["remote", "modify", "storage", "endpointurl", s3_server.endpoint], cwd=producer, check=True)
+    assert cli.main(["data", "push"]) == 1
+    err = _out(capsys)
+    assert err.count("An error occurred (NoSuchBucket)") == 1, err
+    assert "error: dvc push failed (exit " in err
+    assert "hint: S3 has no such bucket: check storage.bucket in metadata.json" in err and "credentials" not in err
+    for cached in (producer / ".dvc" / "cache").rglob("*"):
+        if cached.is_file():
+            os.chmod(cached, stat.S_IWRITE)  # dvc leaves its cache read-only, and Windows won't delete a read-only file
+    shutil.rmtree(producer / ".dvc" / "cache")
+    shutil.rmtree(producer / "data" / "raw")  # the data, not its pointers: both targets fail
+    (producer / "data" / "final" / "a.csv").unlink()
+    assert cli.main(["data", "pull"]) == 1
+    err = _out(capsys)
+    assert err.count("error: cannot pull ") == 2, err
+    # dvc's own line never shows; its words do, inside mintd's error (a target mintd words itself quotes none)
+    assert "ERROR: failed to pull data from the cloud" not in err and "failed to pull data from the cloud" in err, err
+    assert "for following targets:" in err and "for following targets: " in err, err  # dvc's lines kept apart
+
+
+def test_an_import_mintd_words_its_own_way_still_shows_dvc_s_error(producer, tmp_path, capsys):
+    """mintd says "path ... not found" in its own words; dvc's error still shows, before it,
+    for users to search. Mutation: drop dvc's block whatever mintd prints next -> red."""
+    from mintd._config import Timeouts
+    from mintd._console import Reporter
+    from mintd._dvc_ops import DvcImportPathNotFound, SubprocessDvcOps
+
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    _git(["init", "-q", "-b", "main"], cwd=consumer)
+    reporter = Reporter(no_color=True)
+    ops = SubprocessDvcOps(timeouts=Timeouts(), reporter=reporter)
+    ops.init(cwd=consumer)
+    capsys.readouterr()
+    with pytest.raises(DvcImportPathNotFound) as caught:
+        ops.import_(repo_url=str(tmp_path / "origin.git"), path="data/nope.csv", dest=consumer / "nope.csv",
+                    cwd=consumer)
+    reporter.error(str(caught.value), hint=caught.value.hint)  # as main renders it
+    reporter.show_held()
+    err = capsys.readouterr().err
+    assert "ERROR: " in err and err.index("ERROR: ") < err.index("error: path 'data/nope.csv' not found"), err
+    assert err.count("ERROR: ") == 1, err
+
+
 def test_push_pins_verifies_commits_and_an_import_lands_everything(producer, s3_server, real_dvc, tmp_path, capsys):
     puts = s3_server.puts
     assert cli.main(["data", "push"]) == 0, _out(capsys)

@@ -704,10 +704,9 @@ def test_push_leaves_the_commit_to_you_when_anything_else_changed(
     assert _head(proj) == before
 
 
-@pytest.mark.parametrize("how", ["rejected", "no-upstream"])
 def test_push_says_the_commit_is_local_when_git_push_fails(
     push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str], how: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The data is on S3 and the pointer commit is local: exit 1, say both,
     give the command. mintd never pulls, rebases or forces.
@@ -717,15 +716,12 @@ def test_push_says_the_commit_is_local_when_git_push_fails(
     """
     proj = _producer(tmp_path)
     origin = tmp_path / "origin.git"
-    if how == "rejected":
-        rival = tmp_path / "rival"
-        _git(["clone", "-q", str(origin), str(rival)])
-        (rival / "rival.txt").write_text("r\n")
-        _git(["add", "rival.txt"], cwd=rival)
-        _git(["commit", "-q", "-m", "rival"], cwd=rival)
-        _git(["push", "-q", "origin", "main"], cwd=rival)
-    else:
-        _git(["branch", "--unset-upstream"], cwd=proj)
+    rival = tmp_path / "rival"
+    _git(["clone", "-q", str(origin), str(rival)])
+    (rival / "rival.txt").write_text("r\n")
+    _git(["add", "rival.txt"], cwd=rival)
+    _git(["commit", "-q", "-m", "rival"], cwd=rival)
+    _git(["push", "-q", "origin", "main"], cwd=rival)
     on_origin = _head(origin, "main")
     monkeypatch.chdir(proj)
     _rewrites_like_dvc(push_clients, monkeypatch)
@@ -733,7 +729,7 @@ def test_push_says_the_commit_is_local_when_git_push_fails(
     assert cli.main(["data", "push", "data/final"]) == 1
     err = _err(capsys)
     assert "on S3" in err and "committed locally" in err
-    assert ("git pull --rebase" if how == "rejected" else "git push -u origin main") in err
+    assert "git pull --rebase" in err
     assert _git(["show", "--name-only", "--format=", "HEAD"], cwd=proj).split() == ["data/final.dvc"]
     assert _head(origin, "main") == on_origin
 
@@ -1407,6 +1403,35 @@ def test_push_from_a_feature_branch_says_when_importers_see_it(
     assert "pushed it to origin/feature" in err and "once feature merges into main" in err
 
 
+def test_push_on_a_new_branch_pushes_it_to_origin_and_tracks_it(
+    push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A branch made with `git switch -c` has no upstream: the pointer commit
+    goes to origin under the branch's name, and the branch tracks it from then
+    on, as `git push -u` would. Main is untouched, and with push.followTags
+    the annotated tag here stays here.
+
+    Mutation: push without -u -> no upstream, red; refuse a branch with no
+    upstream -> exit 1, red; drop --no-follow-tags -> the tag on origin, red."""
+    proj = _producer(tmp_path)
+    origin = tmp_path / "origin.git"
+    on_main = _head(origin, "main")
+    _git(["config", "push.followTags", "true"], cwd=proj)
+    _git(["tag", "-a", "v0.0.2", "-m", "release v0.0.2"], cwd=proj)
+    _git(["switch", "-q", "-c", "feature"], cwd=proj)
+    monkeypatch.chdir(proj)
+    _rewrites_like_dvc(push_clients, monkeypatch)
+
+    assert cli.main(["data", "push", "data/final"]) == 0
+    err = _err(capsys)
+    assert "pushed it to origin/feature" in err and "once feature merges into main" in err
+    assert _head(origin, "feature") == _head(proj)
+    assert _git(["rev-parse", "--abbrev-ref", "feature@{upstream}"], cwd=proj).strip() == "origin/feature"
+    assert _head(origin, "main") == on_main
+    assert _git(["tag", "--list"], cwd=origin) == ""
+
+
 @pytest.mark.parametrize("upstream", [True, False], ids=["ahead-of-upstream", "no-upstream"])
 def test_a_rerun_after_a_failed_git_push_says_the_commit_is_still_local(
     push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -1490,7 +1515,7 @@ def test_a_gh_failed_push_keeps_its_own_hint(tmp_path: Path, refused_before_git:
     write_pointer(proj, "data/final", files={"x.csv": "v-1", "y.csv": "v-2"})
 
     class _Refused(SubprocessRegistryGitOps):
-        def push_to(self, work_dir: Path, remote: str, ref: str) -> None:
+        def push_to(self, work_dir: Path, remote: str, ref: str, *, set_upstream: bool = False) -> None:
             if refused_before_git:
                 raise GitHubAccessMissing("git@github.com:example-lab/proj.git", hint="THE GH FIX")
             raise GitOpError(["git", "push"], "fatal: unable to access ... 403", hint="THE GH FIX")

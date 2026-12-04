@@ -515,8 +515,8 @@ _NETWORK_SUBCOMMANDS = frozenset({"clone", "fetch", "pull", "push", "ls-remote"}
 _GLOBAL_WITH_VALUE = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"})
 #: Options of the network subcommands mintd uses that take no value.
 _NO_VALUE = frozenset({
-    "--atomic", "--follow-tags", "-u", "--set-upstream", "--heads", "--tags", "--symref", "-q", "--quiet",
-    "--prune", "--force", "-f", "--no-tags", "--refs", "--progress", "--all", "--rebase", "--ff-only",
+    "--atomic", "--follow-tags", "--no-follow-tags", "-u", "--set-upstream", "--heads", "--tags", "--symref",
+    "-q", "--quiet", "--prune", "--force", "-f", "--no-tags", "--refs", "--progress", "--all", "--rebase", "--ff-only",
 })
 
 
@@ -587,19 +587,6 @@ class GitPushRejected(GitOpError):
     clone does not (non-fast-forward)."""
 
 
-class GitTagError(GitOpError):
-    """`git tag` failed."""
-
-
-class GitTagAlreadyExists(GitTagError):
-    """The tag already exists."""
-
-    def __init__(self, name: str, work_dir: str) -> None:
-        super().__init__(["git", "tag", name], f"tag {name} already exists")
-        self.name = name
-        self.work_dir = work_dir
-
-
 class GhAuthError(Exception):
     """`gh` reports the user is not authenticated. Caller should prompt
     `gh auth login` and retry."""
@@ -667,8 +654,6 @@ class RegistryGitOps(Protocol):
     def commit_all(self, repo_dir: Path, message: str) -> None: ...
     def push_branch(self, repo_dir: Path, branch: str) -> None: ...
     def delete_remote_branch(self, repo_dir: Path, branch: str) -> None: ...
-    def push_with_tag(self, work_dir: Path, tag: str) -> None: ...
-    def tag(self, work_dir: Path, name: str, message: str) -> None: ...
     def uncommitted_pointers(self, work_dir: Path) -> list[str]: ...
     def uncommitted_files(self, work_dir: Path) -> list[str]: ...
     def current_commit(self, work_dir: Path) -> str: ...
@@ -676,6 +661,7 @@ class RegistryGitOps(Protocol):
     def repo_toplevel(self, work_dir: Path) -> Path: ...
     def tracked_changes(self, work_dir: Path) -> list[tuple[str, str]]: ...
     def head_text(self, work_dir: Path, path: str) -> str | None: ...
+    def commit_text(self, work_dir: Path, rev: str, path: str) -> str | None: ...
     def index_text(self, work_dir: Path, path: str) -> str | None: ...
     def staged_changes(self, work_dir: Path) -> list[tuple[str, str]]: ...
     def head_files(self, work_dir: Path) -> list[str]: ...
@@ -683,13 +669,15 @@ class RegistryGitOps(Protocol):
     def head_paths(self, work_dir: Path) -> list[str]: ...
     def commit_paths(self, work_dir: Path, paths: list[str], message: str) -> None: ...
     def branch_info(self, work_dir: Path) -> BranchInfo: ...
-    def push_to(self, work_dir: Path, remote: str, ref: str) -> None: ...
+    def push_to(self, work_dir: Path, remote: str, ref: str, *, set_upstream: bool = False) -> None: ...
     def remote_default_branch(self, work_dir: Path, remote: str) -> str | None: ...
     def remote_head(self, work_dir: Path, remote: str) -> tuple[str, str] | None: ...
     def remote_tag_target(self, work_dir: Path, *tags: str) -> dict[str, str | None]: ...
-    def local_tag_target(self, work_dir: Path, tag: str) -> str | None: ...
     def is_ancestor(self, work_dir: Path, sha: str) -> bool: ...
-    def head_subject(self, work_dir: Path) -> str: ...
+    def count_ahead(self, work_dir: Path, base: str, rev: str = "HEAD") -> int | None: ...
+    def switch_new_branch(self, work_dir: Path, branch: str) -> None: ...
+    def branch_exists(self, work_dir: Path, branch: str) -> str | None: ...
+    def remote_url(self, work_dir: Path, remote: str) -> str | None: ...
     def open_pr(
         self,
         repo_dir: Path,
@@ -880,7 +868,7 @@ class SubprocessRegistryGitOps:
 
     def push_branch(self, repo_dir: Path, branch: str) -> None:
         try:
-            self._git(["push", "-u", "origin", branch], cwd=repo_dir)
+            self._git(["push", "--no-follow-tags", "-u", "origin", branch], cwd=repo_dir)
         except GitOpError as e:
             # Two wordings for the same thing: full clones say
             # "(non-fast-forward)", shallow/single-branch clones (which the
@@ -891,31 +879,7 @@ class SubprocessRegistryGitOps:
             raise
 
     def delete_remote_branch(self, repo_dir: Path, branch: str) -> None:
-        self._git(["push", "origin", "--delete", branch], cwd=repo_dir)
-
-    def push_with_tag(self, work_dir: Path, tag: str) -> None:
-        """Push the current branch and ``tag``, and no other tag: origin takes both or neither.
-
-        Only the named tag goes: ``--follow-tags`` would also send any other
-        local annotated tag reachable from HEAD, such as one a refused push
-        left on an earlier commit. ``--atomic`` keeps the two together: git
-        updates each ref on its own, so without it a branch refused as behind
-        (a teammate pushed first) would still let the tag in, public on a
-        commit the remote branch never got. A remote without atomic push
-        support fails the push instead.
-
-        ``HEAD`` resolves to the checked-out branch: the caller is a project,
-        not the registry cache, and need not know its branch's name.
-        """
-        self._git(["push", "--atomic", "origin", "HEAD", f"refs/tags/{tag}"], cwd=work_dir)
-
-    def tag(self, work_dir: Path, name: str, message: str) -> None:
-        try:
-            self._git(["tag", "-a", name, "-m", message], cwd=work_dir)
-        except GitOpError as e:
-            if "already exists" in e.stderr:
-                raise GitTagAlreadyExists(name, str(work_dir)) from e
-            raise GitTagError(e.command, e.stderr) from e
+        self._git(["push", "--no-follow-tags", "origin", "--delete", branch], cwd=repo_dir)
 
     def uncommitted_pointers(self, work_dir: Path) -> list[str]:
         """The `.dvc` / `dvc.lock` files anywhere in the repo that differ
@@ -975,8 +939,13 @@ class SubprocessRegistryGitOps:
     def head_text(self, work_dir: Path, path: str) -> str | None:
         """``path`` (repo-relative) as committed at HEAD; None when HEAD does
         not hold it. Any other failure raises."""
+        return self.commit_text(work_dir, "HEAD", path)
+
+    def commit_text(self, work_dir: Path, rev: str, path: str) -> str | None:
+        """``path`` (repo-relative) as committed at ``rev``; None when that
+        commit does not hold it. Any other failure raises."""
         try:
-            return self._git(["show", f"HEAD:{path}"], cwd=work_dir)
+            return self._git(["show", f"{rev}:{path}"], cwd=work_dir)
         except GitOpError as e:
             if "does not exist in" in e.stderr or "but not in" in e.stderr:
                 return None
@@ -1071,17 +1040,20 @@ class SubprocessRegistryGitOps:
         except (GitOpError, ValueError):
             return None
 
-    def push_to(self, work_dir: Path, remote: str, ref: str) -> None:
+    def push_to(self, work_dir: Path, remote: str, ref: str, *, set_upstream: bool = False) -> None:
         """``git push <remote> HEAD:<ref>``. The explicit refspec means
         ``push.default``, ``pushRemote`` and ``remote.<n>.push`` cannot send it
         elsewhere. Never fetches, pulls, rebases or forces. A non-fast-forward
         rejection raises ``GitPushRejected``; hook and protected-branch
         rejections stay plain ``GitOpError`` (the same narrow test as
         ``push_branch``). ``GIT_TERMINAL_PROMPT=0``: an HTTPS credential prompt
-        fails at once instead of waiting on a terminal nobody is watching."""
+        fails at once instead of waiting on a terminal nobody is watching.
+        ``set_upstream`` adds ``-u``: the checked-out branch then tracks ``ref``. ``--no-follow-tags``: with
+        ``push.followTags`` git would also send every annotated tag the pushed commits reach."""
         _refuse_an_option(remote, "a remote", hint=_REMOTE_HINT)
         try:
-            self._git(["push", remote, f"HEAD:{ref}"], cwd=work_dir, slow=True, env={"GIT_TERMINAL_PROMPT": "0"})
+            self._git(["push", "--no-follow-tags", *(["-u"] if set_upstream else []), remote, f"HEAD:{ref}"],
+                      cwd=work_dir, slow=True, env={"GIT_TERMINAL_PROMPT": "0"})
         except GitOpError as e:
             if "non-fast-forward" in e.stderr or "fetch first" in e.stderr:
                 raise GitPushRejected(e.command, e.stderr) from e
@@ -1125,13 +1097,6 @@ class SubprocessRegistryGitOps:
         found = {ref: sha for sha, _, ref in (line.partition("\t") for line in out.splitlines())}
         return {tag: found.get(f"refs/tags/{tag}^{{}}") or found.get(f"refs/tags/{tag}") for tag in tags}
 
-    def local_tag_target(self, work_dir: Path, tag: str) -> str | None:
-        """The commit a local tag names, or None when there is no such tag."""
-        try:
-            return self._git(["rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], cwd=work_dir).strip() or None
-        except GitOpError:
-            return None
-
     def is_ancestor(self, work_dir: Path, sha: str) -> bool:
         """Whether ``sha`` is HEAD or an ancestor of it. A commit this clone
         doesn't have is not: origin moved past what was fetched."""
@@ -1141,9 +1106,34 @@ class SubprocessRegistryGitOps:
             return False
         return True
 
-    def head_subject(self, work_dir: Path) -> str:
-        """HEAD's commit subject."""
-        return self._git(["log", "-1", "--format=%s"], cwd=work_dir).strip()
+    def count_ahead(self, work_dir: Path, base: str, rev: str = "HEAD") -> int | None:
+        """How many commits ``rev`` has that ``base`` doesn't; None when git
+        can't say (``rev`` doesn't exist)."""
+        return self._count(work_dir, [f"{base}..{rev}"])
+
+    def switch_new_branch(self, work_dir: Path, branch: str) -> None:
+        """``git switch -c``: a branch of that name already here fails, never
+        resets (``checkout_new_branch``'s ``-B`` would)."""
+        self._git(["switch", "-c", branch], cwd=work_dir)
+
+    def branch_exists(self, work_dir: Path, branch: str) -> str | None:
+        """Where ``branch`` already exists: "here", "on origin", or None. A
+        failure to read origin raises ``GitOpError``, never reads as free."""
+        try:
+            self._git(["rev-parse", "-q", "--verify", f"refs/heads/{branch}"], cwd=work_dir)
+            return "here"
+        except GitOpError:
+            pass
+        out = self._git(["ls-remote", "--heads", "origin", f"refs/heads/{branch}"], cwd=work_dir,
+                        env={"GIT_TERMINAL_PROMPT": "0"})
+        return "on origin" if out.strip() else None
+
+    def remote_url(self, work_dir: Path, remote: str) -> str | None:
+        """``git remote get-url <remote>``; None when there is no such remote."""
+        try:
+            return self._git(["remote", "get-url", remote], cwd=work_dir).strip() or None
+        except GitOpError:
+            return None
 
     # ------------------------------------------------------------------
     # gh

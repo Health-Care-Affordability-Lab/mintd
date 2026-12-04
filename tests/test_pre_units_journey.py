@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -1165,6 +1166,163 @@ def test_forced_reimport_that_lands_nothing_keeps_the_previous_import(
     assert not list(_import_dir(consumer).glob("*.mintd-bump-backup"))
     assert _git(["status", "--porcelain"], cwd=consumer).strip() == ""
 
+
+
+def _remove_as_printed(out: str, cwd: Path) -> None:
+    """Run the hint's `rm -r -- …` line as a shell would, on any OS: each path it names, removed."""
+    line = next(line for line in out.splitlines() if "rm -r -- " in line)
+    argv = shlex.split(line.removeprefix("  hint: "))
+    assert argv[:3] == ["rm", "-r", "--"], line
+    for target in (cwd / a for a in argv[3:]):
+        shutil.rmtree(target) if target.is_dir() else target.unlink()
+
+
+def _dvc_import(consumer: Path, url: str, path: str, out: Path) -> bytes:
+    """`dvc import` run by hand, as mintd never would, to put an import at `out`: its pointer's bytes."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([*_dvc_cmd(), "import", url, path, "-o", str(out)], cwd=consumer, capture_output=True, check=True)
+    return out.with_suffix(".dvc").read_bytes()
+
+
+def test_a_forced_import_never_replaces_another_products_import(payload_journey, capsys, tmp_path) -> None:
+    """Another producer's import sits where this product's primary lands. `--force` replaced it (exit 0) and
+    its payload was gone. Now it is refused, naming both producers, and the hints work as printed: `--dest-root`
+    lands this one elsewhere and leaves theirs; removing theirs lets this one land.
+    Mutation: drop the refusal of a pointer the index doesn't list -> imported over it, red."""
+    from tests._harness.producer import build_local_producer
+
+    producer, consumer, register = payload_journey
+    producer.publish({PRIMARY_OUT: {"part.csv": b"ours\n"}})
+    register()
+    other = build_local_producer(tmp_path / "other")
+    other.publish({"data/other": {"part.csv": b"theirs\n"}})
+    theirs = _import_dir(consumer) / "final"
+    before = _dvc_import(consumer, other.url, "data/other", theirs)
+
+    rc = cli.main(["data", "import", PRODUCT, "--force"])
+    out = _drain(capsys)
+
+    assert rc == 1, out
+    assert f"imports {other.url}, not {producer.url}: another product's import" in " ".join(out.split()), out
+    assert theirs.with_suffix(".dvc").read_bytes() == before
+    assert (theirs / "part.csv").read_bytes() == b"theirs\n"
+
+    assert cli.main(["data", "import", PRODUCT, "--dest-root", "data/elsewhere"]) == 0, _drain(capsys)
+    assert (consumer / "data" / "elsewhere" / FULL_NAME / PRIMARY_OUT / "part.csv").read_bytes() == b"ours\n"
+    assert theirs.with_suffix(".dvc").read_bytes() == before
+
+    _remove_as_printed(out, consumer)
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"ours\n"
+
+
+def test_a_forced_import_never_replaces_this_products_import_of_another_output(payload_journey, capsys) -> None:
+    """This product's `data/extra`, imported by hand where its primary lands: `--force` replaced it with the
+    primary. Now it is refused, naming the output it holds, and the hints work as printed: `--bump --path`
+    updates that import; removing it lets the primary land.
+    Mutation: let this product's import of another output through -> imported over it, red."""
+    producer, consumer, register = payload_journey
+    producer.publish({PRIMARY_OUT: {"part.csv": b"final\n"}, "data/extra": {"part.csv": b"extra v1\n"}})
+    register()
+    there = _import_dir(consumer) / "final"
+    before = _dvc_import(consumer, producer.url, "data/extra", there)
+
+    rc = cli.main(["data", "import", PRODUCT, "--force"])
+    out = _drain(capsys)
+
+    assert rc == 1, out
+    assert f"imports 'data/extra' of {PRODUCT!r}, not 'data/final'" in " ".join(out.split()), out
+    assert there.with_suffix(".dvc").read_bytes() == before
+    assert (there / "part.csv").read_bytes() == b"extra v1\n"
+
+    producer.publish({"data/extra": {"part.csv": b"extra v2\n"}}, message="extra v2")
+    line = next(line for line in out.splitlines() if "--bump" in line)
+    bump = shlex.split(line.removeprefix("  hint: "))
+    assert bump[:2] == ["mintd", "import"], line
+    assert cli.main(bump[1:]) == 0, _drain(capsys)
+    assert (there / "part.csv").read_bytes() == b"extra v2\n"
+
+    _remove_as_printed(out, consumer)
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"final\n"
+
+
+def test_a_forced_import_never_replaces_a_dvc_add_pointer(payload_journey, capsys) -> None:
+    """Data the consumer tracked with `dvc add` where the primary lands: `--force` replaced it and the data was
+    gone. Now it is refused as not an import, the data kept, and both hints work as printed: `--dest-root` lands
+    the import elsewhere; moving the pointer and its folder out lets it land here.
+    Mutation: take a pointer that isn't an import as one to replace -> imported over it, red."""
+    producer, consumer, register = payload_journey
+    producer.publish({PRIMARY_OUT: {"part.csv": b"theirs\n"}})
+    register()
+    mine = _import_dir(consumer) / "final"
+    mine.mkdir(parents=True)
+    (mine / "part.csv").write_bytes(b"mine\n")
+    subprocess.run([*_dvc_cmd(), "add", str(mine)], cwd=consumer, capture_output=True, check=True)
+    before = mine.with_suffix(".dvc").read_bytes()
+
+    rc = cli.main(["data", "import", PRODUCT, "--force"])
+    out = _drain(capsys)
+
+    assert rc == 1, out
+    assert "final.dvc is not a `dvc import` pointer" in " ".join(out.split()), out
+    assert mine.with_suffix(".dvc").read_bytes() == before
+    assert (mine / "part.csv").read_bytes() == b"mine\n"
+    assert "hint: or import somewhere else with --dest-root" in out, out
+
+    assert cli.main(["data", "import", PRODUCT, "--dest-root", "data/elsewhere"]) == 0, _drain(capsys)
+    aside = consumer.parent / "aside"
+    aside.mkdir()
+    for moved in (mine, mine.with_suffix(".dvc")):
+        shutil.move(moved, aside / moved.name)
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"theirs\n"
+    assert (aside / "final" / "part.csv").read_bytes() == b"mine\n"
+
+
+def test_a_file_that_isnt_a_pointer_gets_only_the_move_hint(payload_journey, capsys) -> None:
+    """A `.dvc` file that isn't a pointer, where the primary lands. dvc reads every `.dvc` in the project, so an
+    import anywhere fails until it is moved: the one hint is to move it, and once moved the import lands.
+    Mutation: offer `--dest-root` for it too -> red."""
+    producer, consumer, register = payload_journey
+    producer.publish({PRIMARY_OUT: {"part.csv": b"theirs\n"}})
+    register()
+    odd = _import_dir(consumer) / "final.dvc"
+    odd.parent.mkdir(parents=True)
+    odd.write_text("not a pointer\n")
+
+    rc = cli.main(["data", "import", PRODUCT, "--force"])
+    out = _drain(capsys)
+
+    assert rc == 1, out
+    assert [line for line in out.splitlines() if "hint:" in line] == [
+        "  hint: move it, and what it tracks, out of the way"], out
+    assert odd.read_text() == "not a pointer\n"
+
+    shutil.move(odd, consumer.parent / "final.dvc")
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"theirs\n"
+
+
+def test_under_another_dest_root_the_hints_leave_out_bump_and_work_as_printed(payload_journey, capsys) -> None:
+    """This product's `data/extra`, imported by hand where its primary lands under `--dest-root 'my imports'`.
+    `--bump` reads only `data/imports`, so its line is left out; `--dest-root` and the `rm -r` line, quoted for
+    the space, work as printed. Mutation: print the bump line whatever the root -> red."""
+    producer, consumer, register = payload_journey
+    producer.publish({PRIMARY_OUT: {"part.csv": b"final\n"}, "data/extra": {"part.csv": b"extra\n"}})
+    register()
+    there = consumer / "my imports" / FULL_NAME / PRIMARY_OUT
+    _dvc_import(consumer, producer.url, "data/extra", there)
+
+    rc = cli.main(["data", "import", PRODUCT, "--force", "--dest-root", "my imports"])
+    out = _drain(capsys)
+
+    assert rc == 1, out
+    assert "--bump" not in out, out
+    assert cli.main(["data", "import", PRODUCT, "--dest-root", "data/elsewhere"]) == 0, _drain(capsys)
+    _remove_as_printed(out, consumer)
+    assert cli.main(["data", "import", PRODUCT, "--dest-root", "my imports"]) == 0, _drain(capsys)
+    assert (there / "part.csv").read_bytes() == b"final\n"
 
 def test_failed_import_keeps_a_gitignore_an_earlier_import_wrote(
     payload_journey, capsys

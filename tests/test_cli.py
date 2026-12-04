@@ -651,6 +651,53 @@ def test_data_import_all_with_no_outputs_exits_one(
     assert "tracks nothing with DVC at HEAD" in " ".join(capsys.readouterr().err.split())
 
 
+@pytest.mark.parametrize("pin", [False, True], ids=["head", "rev"])
+def test_each_command_a_plain_import_hints_at_runs_in_that_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], patched_clients, pin: bool,
+) -> None:
+    """After a plain import, each command it prints, pasted as printed, exits 0: `--path` and
+    `--all --force` in the same project, `clone --all` in a new folder (not hinted after `--rev`).
+    Real git: `--rev` and `--all` read the producer's tree.
+    Mutations: hint `--all` without `--force` -> it stops on the primary just imported; drop the user's
+    `--rev` from the commands -> red."""
+    import shlex
+
+    from tests._harness.git import _git
+
+    client, dvc_ops = patched_clients
+    project = Path.cwd()
+    producer = tmp_path / "producer"
+    producer.mkdir()
+    stage_dvc_project(producer, declared=("data/final/", "data/extra.csv", "data/more/"))
+    for out in ("data/final", "data/extra.csv", "data/more", "data/raw"):
+        folder = not out.endswith(".csv")
+        write_pointer(producer, out, is_dir=folder, files={"part.csv": "v-1"} if folder else None)
+    _git(["init", "-q", "-b", "main"], cwd=producer)
+    _git(["add", "-A"], cwd=producer)
+    _git(["commit", "-q", "-m", "producer"], cwd=producer)
+    sha = _git(["rev-parse", "HEAD"], cwd=producer).strip()
+    meta = json.loads((producer / "metadata.json").read_text(encoding="utf-8"))
+    meta["repository"]["github_url"] = str(producer)
+    client.register(Metadata.model_validate(meta))
+    name = meta["project"]["name"]
+
+    assert cli.main(["import", name, *(["--rev", sha] if pin else [])]) == 0
+    hinted = [shlex.split(line[line.index(": mintd ") + 2:])
+              for line in capsys.readouterr().err.splitlines() if ": mintd " in line]
+
+    assert [words[1] for words in hinted] == ["import", "import"] + ([] if pin else ["clone"])
+    for words in hinted:
+        if words[1] == "clone":
+            # clone builds its own dvc: the fake stands in at that constructor, as for import.
+            monkeypatch.setattr("mintd.cli.SubprocessDvcOps", lambda *a, **kw: dvc_ops)
+            (tmp_path / "fresh").mkdir()
+            monkeypatch.chdir(tmp_path / "fresh")
+        else:
+            assert (words[words.index("--rev") + 1] == sha) if pin else "--rev" not in words
+            monkeypatch.chdir(project)
+        assert cli.main(words[1:]) == 0, (words, capsys.readouterr().err)
+
+
 def test_data_import_jobs_reaches_the_dvc_argv(
     tmp_path: Path,
     patched_clients,
@@ -3427,7 +3474,8 @@ def test_cli_data_push_catches_dvc_push_error_with_hint(
     from mintd._dvc_ops import DvcPushError
     _, dvc_ops = patched_clients
     monkeypatch.chdir(tmp_path)  # `data push` commits from the cwd's project
-    dvc_ops.push_raises = DvcPushError("denied")
+    dvc_ops.push_raises = DvcPushError("dvc push failed (exit 255): ERROR: unexpected error - Forbidden: An error "
+                                       "occurred (403) when calling the HeadObject operation: Forbidden")
     rc = cli.main(["data", "push"])
     assert rc == 1
     errs = recording_reporter.events_of("error")
@@ -5135,7 +5183,7 @@ def test_data_import_all_refuses_before_any_output_lands_when_a_later_one_is_ref
     err = " ".join(capsys.readouterr().err.split())
 
     assert rc != 0, err
-    assert "final.dvc already exists" in err
+    assert "final.dvc is not a `dvc import` pointer" in err
     assert not (ns / "good").exists() and not (ns / "good.dvc").exists(), err
     assert (ns / "final.dvc").read_text() == "not a pointer\n"
 
@@ -5188,6 +5236,8 @@ _EXPECTED_HINTS: dict[str, str | None] = {
     # visible to a scan of data.py.
     "GitOpError": "check GitHub access with `gh auth status`",
     "ImportDestinationExists": None,
+    # A pointer in the product's folder that can't be read: named with why, and no hint to move it away.
+    "UnreadablePointer": None,
     # D16 made the stale-backup refusal reachable from the PLAIN import arm as
     # well as `--bump`. Its own type, and its own hint, because the general
     # arm's advice ("remove the existing directory") names the backup holding
