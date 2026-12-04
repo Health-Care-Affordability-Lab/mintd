@@ -1427,35 +1427,43 @@ def test_force_pull_cleans_only_the_folders_it_wrote(local_producer, real_dvc, t
     assert files(landed) == {"o1/t.csv": b"one\n"}
 
 
-def test_force_pull_keeps_a_copy_the_disk_lists_in_another_unicode_form(local_producer, real_dvc, tmp_path, monkeypatch):
-    """The row names `data/café` with é as one character (NFC). A disk may list
-    the folder as e followed by a combining accent (NFD): the same name to
-    anyone reading it. The clean-up after a --force pull that lands keeps the
-    copy. The folder is renamed to NFD just before the clean-up runs.
+@pytest.mark.parametrize("row_form, disk_form", [("NFC", "NFD"), ("NFD", "NFC")], ids=["row-nfc-disk-nfd", "row-nfd-disk-nfc"])
+def test_force_pull_keeps_a_copy_the_disk_lists_in_another_unicode_form(
+    row_form, disk_form, local_producer, real_dvc, tmp_path, monkeypatch
+):
+    """`café` has two spellings: é as one character (NFC), or e followed by a
+    combining accent (NFD). The row may name the output in either, as the
+    producer committed it, and the disk may list the folder in the other: the
+    same name to anyone reading it. The clean-up after a --force pull that
+    lands keeps the copy. The folder is renamed to `disk_form` just before the
+    clean-up runs.
 
-    Mutation: compare names exactly, without normalising -> red.
+    Mutations: compare names exactly -> both red; leave the row's name
+    unnormalised -> `row-nfd-disk-nfc` red; leave the disk's -> `row-nfc-disk-nfd` red.
     """
     import unicodedata
 
     import mintd.enclave as enclave
 
-    nfc, nfd = unicodedata.normalize("NFC", "café"), unicodedata.normalize("NFD", "café")
-    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, {f"data/{nfc}": {"t.csv": b"x\n"}})
+    row_name, disk_name = unicodedata.normalize(row_form, "café"), unicodedata.normalize(disk_form, "café")
+    assert row_name != disk_name  # two spellings, or this test proves nothing
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, {f"data/{row_name}": {"t.csv": b"x\n"}})
     clean_up, renamed = enclave._keep_only_what_rows_name, []
 
-    def listed_in_nfd(downloads_root, folders, rows):
+    def listed_in_disk_form(downloads_root, folders, rows):
         (folder,) = folders
-        (folder / nfc).rename(folder / nfd)
-        assert [p.name for p in folder.iterdir()] == [nfd]  # the disk now lists NFD, or this test proves nothing
+        (folder / row_name).rename(folder / disk_name)
+        assert [Path(d.output).name for d in rows] == [row_name]  # the row really is in `row_form`
+        assert [p.name for p in folder.iterdir()] == [disk_name]  # the disk really lists `disk_form`
         renamed.append(folder)
         clean_up(downloads_root, folders, rows)
 
-    monkeypatch.setattr(enclave, "_keep_only_what_rows_name", listed_in_nfd)
+    monkeypatch.setattr(enclave, "_keep_only_what_rows_name", listed_in_disk_form)
     enclave_pull(catalog, dvc, manifest_path=m_path, today=date(2026, 5, 20), force=True)
 
     (folder,) = renamed
-    assert [p.name for p in folder.iterdir()] == [nfd]
-    assert (folder / nfd / "t.csv").read_bytes() == b"x\n"
+    assert [p.name for p in folder.iterdir()] == [disk_name]
+    assert (folder / disk_name / "t.csv").read_bytes() == b"x\n"
 
 
 def test_plain_pull_leaves_what_no_row_names_in_the_folder_it_writes(tmp_path):
