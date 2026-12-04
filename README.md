@@ -230,6 +230,9 @@ These v0.18.0 commands are gone or do something else now. What to run instead:
   `mintd check` asks S3 already; `--remote` fails when S3 can't be asked.
 - `mintd data pull --dvc-arg`: only `-v`, `-j N` and `-r NAME` reach dvc, and
   anything else, `--force` included, is refused.
+- `mintd update metadata` and `mintd config setup --migrate-v1`: this mintd
+  doesn't migrate v1. Each prints the `uvx` line that runs mintd 0.18.0 once to
+  do it.
 
 ### `--json` output contract
 
