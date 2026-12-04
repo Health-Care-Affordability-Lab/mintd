@@ -465,6 +465,29 @@ def resolve_out(wdir: str, out_path: str) -> str:
     return posixpath.normpath(posixpath.join(wdir or ".", out_path))
 
 
+#: ``(dvc.lock, stage)`` already said in this process, which is one command: a command reads a lock many times.
+_SAID_STALE: set[tuple[str, str]] = set()
+
+
+def _skip_stale_stage(lock_path: Path, stage: str) -> None:
+    """Say once per run that ``lock_path`` holds ``stage``, which its dvc.yaml no longer declares, and how
+    to drop it. dvc 3.67.1 keeps such an entry through ``dvc repro`` and ``dvc commit -f``, and ``dvc remove``
+    refuses a stage dvc.yaml lacks; editing the lock drops it, and so does writing it again from the workspace, safe
+    only when ``dvc status`` finds nothing changed: an input changed since the last run, or an output missing, would
+    be written into the new lock as current."""
+    key = (os.path.abspath(lock_path), stage.rstrip())
+    if key in _SAID_STALE:
+        return
+    _SAID_STALE.add(key)
+    try:
+        lock = lock_path.relative_to(Path.cwd()).as_posix()
+    except ValueError:
+        lock = str(lock_path)
+    logger.info("%s stage %s is no longer in dvc.yaml, so mintd skips it; dvc keeps it: delete its entry from %s, "
+                "or, if dvc status says data and pipelines are up to date, delete %s and run dvc commit -f",
+                lock, stage, lock, lock)
+
+
 def parse_dvc_lock_outs(
     project_path: Path, remote_name: str, *, declared: Collection[str] | None = None,
     skipped: list[str] | None = None,
@@ -537,12 +560,12 @@ def parse_dvc_lock_outs(
     for key, stage_data in lock_data["stages"].items():
         stage = str(key)  # dvc writes a name like `on` bare; YAML 1.1 reads it as a boolean
         if listed is not None and stage.rstrip() not in listed:
-            logger.info("dvc.lock stage %s is not a stage dvc lists; skipping", stage)
+            _skip_stale_stage(lock_path, stage)
             if skipped is not None:
                 skipped.append(stage)
             continue
         if stage_wdirs and stage not in stage_wdirs and stage.split("@", 1)[0] not in stage_wdirs:
-            logger.info("dvc.lock stage %s no longer in dvc.yaml; skipping", stage)
+            _skip_stale_stage(lock_path, stage)
             continue
         wdir = stage_wdir(stage_wdirs, stage)
         if wdir is None:
