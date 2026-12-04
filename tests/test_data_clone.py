@@ -1532,7 +1532,8 @@ def test_the_list_says_nothing_more_about_a_stale_lock_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The clone's pull says once that it skips a `dvc.lock` stage `dvc.yaml` dropped; the list reads the
-    same files and says nothing more. Mutation: list without quieting that line -> it is said twice, red."""
+    same files and says nothing more. Two things keep it to once: that line is said once per run, and the list
+    reads quietly. Mutation: both dropped -> it is said twice, red; either alone keeps it to once."""
     import logging
 
     from mintd._console import Reporter
@@ -1551,7 +1552,9 @@ def test_the_list_says_nothing_more_about_a_stale_lock_entry(
         )
 
     assert [r.getMessage() for r in caplog.records if "stage gone" in r.getMessage()] == [
-        "dvc.lock stage gone no longer in dvc.yaml; skipping"
+        "data_demo-map/dvc.lock stage gone is no longer in dvc.yaml, so mintd skips it; dvc keeps it: delete its "
+        "entry from data_demo-map/dvc.lock, or, if dvc status says data and pipelines are up to date, delete "
+        "data_demo-map/dvc.lock and run dvc commit -f"
     ]
 
 
