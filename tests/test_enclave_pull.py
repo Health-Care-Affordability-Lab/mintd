@@ -222,10 +222,15 @@ def test_pull_force_does_not_duplicate_downloaded_entries(tmp_path):
     assert reloaded.downloaded[0].artifact_pin == "f" * 32
 
 
-def test_pull_handles_stale_destination_from_interrupted_run(tmp_path):
+@pytest.mark.parametrize("force", [False, True])
+def test_pull_handles_stale_destination_from_interrupted_run(tmp_path, force):
     """Regression: shutil.move into an existing directory nests it instead
     of overwriting. enclave_pull must clear the final destination before
-    move to recover from a previous interrupted run."""
+    move to recover from a previous interrupted run. Under --force too, where
+    this per-output clear is the only one: the version folder is never cleared
+    whole.
+
+    Mutation: drop the clear of the final destination -> red, in both cells."""
     m_path = tmp_path / "enclave_manifest.yaml"
     EnclaveManifest(
         enclave_name="test",
@@ -240,7 +245,7 @@ def test_pull_handles_stale_destination_from_interrupted_run(tmp_path):
     dvc = _FakeDvcOps()
     enclave_pull(
         _Client(), dvc, manifest_path=m_path,
-        downloads_root=tmp_path / "downloads", today=date(2026, 5, 20),
+        downloads_root=tmp_path / "downloads", today=date(2026, 5, 20), force=force,
     )
     final = tmp_path / "downloads" / "a" / f"{'f' * 7}-2026-05-20" / "out"
     assert final.exists()
@@ -1269,3 +1274,215 @@ def test_a_row_whose_clone_failed_on_this_computer_says_what_to_fix_not_retry(tm
 
     assert isinstance(raised.value.cause, _dvc_ops.DvcImportCloneFailedHere)
     assert raised.value.hint == "the disk holding /tmp is full\nfree space there, or set TMPDIR to a folder on a disk with room"
+
+
+def _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, outs):
+    """An enclave subscribed to each of `outs` of a producer they're published
+    by, through real dvc: (its manifest, a catalog client, dvc)."""
+    from types import SimpleNamespace
+
+    from mintd._config import Timeouts
+    from mintd._dvc_ops import SubprocessDvcOps
+    from tests._harness.git import _git
+
+    for key, value in real_dvc.env.items():  # the dvc that mintd spawns reads no real config
+        monkeypatch.setenv(key, value)
+    pin = local_producer.publish(outs)
+    enclave = tmp_path / "enclave"
+    enclave.mkdir()
+    _git(["init", "-b", "main", str(enclave)])
+    m_path = enclave / "enclave_manifest.yaml"
+    EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="acme", registry_entry="e", pin=pin, source_path=p) for p in outs
+    ]).save(m_path)
+
+    class Catalog:
+        def fetch(self, name):
+            return SimpleNamespace(repo_url=local_producer.url)
+
+    return m_path, Catalog(), SubprocessDvcOps(timeouts=Timeouts())
+
+
+class _SecondImportFails:
+    """Real dvc, but the run's second import fails, as a dropped network would."""
+
+    def __init__(self, real):
+        self.real, self.imports = real, 0
+
+    def init(self, *, cwd=None):
+        self.real.init(cwd=cwd)
+
+    def import_(self, **kwargs):
+        self.imports += 1
+        if self.imports == 2:
+            raise DvcPullError("network down")
+        return self.real.import_(**kwargs)
+
+
+_SAME = {"data/o1": {"t.csv": b"same\n"}, "data/o2": {"t.csv": b"same\n"}}
+
+
+@pytest.mark.parametrize("fails", [True, False], ids=["fails", "lands"])
+def test_force_pull_of_outputs_with_the_same_bytes_keeps_every_old_copy_until_it_lands(
+    fails, local_producer, real_dvc, tmp_path, monkeypatch
+):
+    """Two outputs with the same bytes share one version folder, named by their
+    md5 and the day. A --force pull that re-lands the first and then fails on
+    the second keeps the second's old copy, which its row still names, and a
+    file put in the folder by hand. One that lands every output leaves the
+    folder holding only what a row names, as clearing it up front did. Real
+    dvc: `_FakeDvcOps` gives every import one md5, so one folder, while real
+    dvc puts outputs whose bytes differ in folders of their own.
+
+    Mutations: clear the whole folder under --force again -> `fails` red; skip
+    the clean-up after a pull that lands -> `lands` red; clean up after a
+    failure too -> `fails` red.
+    """
+    from mintd.enclave import EnclavePullError
+
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, _SAME)
+    day = date(2026, 5, 20)
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=day)
+    folders = {Path(d.local_path).name for d in EnclaveManifest.load(m_path).downloaded}
+    assert len(folders) == 1, folders  # one folder for both, or this test proves nothing
+    folder = m_path.parent / "downloads" / "acme" / folders.pop()
+    (folder / "by-hand.txt").write_text("notes\n")
+
+    if fails:
+        with pytest.raises(EnclavePullError, match="network down"):
+            enclave_pull(catalog, _SecondImportFails(dvc), manifest_path=m_path, today=day, force=True)
+    else:
+        enclave_pull(catalog, dvc, manifest_path=m_path, today=day, force=True)
+
+    assert sorted(p.name for p in folder.iterdir()) == (["by-hand.txt", "o1", "o2"] if fails else ["o1", "o2"])
+    for name in ("o1", "o2"):
+        assert (folder / name / "t.csv").read_bytes() == b"same\n", f"{name}'s copy is gone"
+    rows = EnclaveManifest.load(m_path).downloaded
+    assert sorted((d.output, Path(d.local_path).name) for d in rows) == [("data/o1", folder.name), ("data/o2", folder.name)]
+
+
+def test_force_pull_after_a_bump_leaves_no_old_copy_for_package_to_ship(
+    local_producer, real_dvc, tmp_path, monkeypatch
+):
+    """o1 and o2 have the same bytes at the first pin, so one version folder;
+    o2 changes at the second. After the bump, a --force pull lands o1 in that
+    folder and o2 in a new one, and o2's old copy leaves the first folder: no
+    row names it, and package would ship it beside the new one.
+
+    Mutation: skip the clean-up after a pull that lands -> red.
+    """
+    import tarfile
+
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, _SAME)
+    day = date(2026, 5, 20)
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=day)
+    pin2 = local_producer.publish({"data/o2": {"t.csv": b"changed\n"}}, message="o2 changes")
+    EnclaveManifest.load(m_path).apply_pin_bump(repo="acme", new_pin=pin2).save(m_path)
+
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=day, force=True)
+
+    rows = {d.output: Path(d.local_path).name for d in EnclaveManifest.load(m_path).downloaded}
+    assert rows["data/o1"] != rows["data/o2"]
+    want = {f"{rows['data/o1']}/o1/t.csv": b"same\n", f"{rows['data/o2']}/o2/t.csv": b"changed\n"}
+    downloads = m_path.parent / "downloads" / "acme"
+    assert {p.relative_to(downloads).as_posix(): p.read_bytes() for p in downloads.rglob("*") if p.is_file()} == want
+    archive, _ = enclave_package(manifest_path=m_path, output_dir=tmp_path / "out", today=day)
+    with tarfile.open(archive) as tar:
+        shipped = {n.removeprefix("./") for n in tar.getnames() if n.endswith("t.csv")}
+    assert shipped == {f"acme/{k}" for k in want}
+
+
+def test_force_pull_cleans_only_the_folders_it_wrote(local_producer, real_dvc, tmp_path, monkeypatch):
+    """An earlier day's folder of the same repo, and another repo's folder,
+    each hold a file no row of a later pull names. A --force pull of one repo
+    that lands every output leaves both as they were: it cleans only the
+    folders it wrote.
+
+    Mutations: clean every folder of the repo, or every folder under
+    downloads/ -> red.
+    """
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, {"data/o1": {"t.csv": b"one\n"}})
+    manifest = EnclaveManifest.load(m_path)
+    pin = manifest.approved_products[0].pin
+    manifest.model_copy(update={"approved_products": [
+        *manifest.approved_products,
+        ApprovedProduct(repo="other", registry_entry="e", pin=pin, source_path="data/o1"),
+    ]}).save(m_path)
+    downloads = m_path.parent / "downloads"
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=date(2026, 5, 19))
+    left_alone = [next((downloads / repo).glob("*-2026-05-19")) for repo in ("acme", "other")]
+    for folder in left_alone:
+        (folder / "by-hand.txt").write_text("notes\n")
+
+    def files(folder):
+        return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    before = {folder: files(folder) for folder in left_alone}
+    assert all("o1/t.csv" in got and "by-hand.txt" in got for got in before.values()), before
+
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=date(2026, 5, 20), force=True, repo="acme")
+
+    assert {folder: files(folder) for folder in left_alone} == before
+    landed = next((downloads / "acme").glob("*-2026-05-20"))
+    assert files(landed) == {"o1/t.csv": b"one\n"}
+
+
+@pytest.mark.parametrize("row_form, disk_form", [("NFC", "NFD"), ("NFD", "NFC")], ids=["row-nfc-disk-nfd", "row-nfd-disk-nfc"])
+def test_force_pull_keeps_a_copy_the_disk_lists_in_another_unicode_form(
+    row_form, disk_form, local_producer, real_dvc, tmp_path, monkeypatch
+):
+    """`café` has two spellings: é as one character (NFC), or e followed by a
+    combining accent (NFD). The row may name the output in either, as the
+    producer committed it, and the disk may list the folder in the other: the
+    same name to anyone reading it. The clean-up after a --force pull that
+    lands keeps the copy. The folder is renamed to `disk_form` just before the
+    clean-up runs. dvc runs in UTF-8 mode: on Windows its logger can't encode
+    the combining accent through a pipe, and this test is about the clean-up.
+
+    Mutations: compare names exactly -> both red; leave the row's name
+    unnormalised -> `row-nfd-disk-nfc` red; leave the disk's -> `row-nfc-disk-nfd` red.
+    """
+    import unicodedata
+
+    import mintd.enclave as enclave
+
+    monkeypatch.setenv("PYTHONUTF8", "1")  # dvc_env passes it to the dvc that mintd spawns
+    row_name, disk_name = unicodedata.normalize(row_form, "café"), unicodedata.normalize(disk_form, "café")
+    assert row_name != disk_name  # two spellings, or this test proves nothing
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, {f"data/{row_name}": {"t.csv": b"x\n"}})
+    clean_up, renamed = enclave._keep_only_what_rows_name, []
+
+    def listed_in_disk_form(downloads_root, folders, rows):
+        (folder,) = folders
+        (folder / row_name).rename(folder / disk_name)
+        assert [Path(d.output).name for d in rows] == [row_name]  # the row really is in `row_form`
+        assert [p.name for p in folder.iterdir()] == [disk_name]  # the disk really lists `disk_form`
+        renamed.append(folder)
+        clean_up(downloads_root, folders, rows)
+
+    monkeypatch.setattr(enclave, "_keep_only_what_rows_name", listed_in_disk_form)
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=date(2026, 5, 20), force=True)
+
+    (folder,) = renamed
+    assert [p.name for p in folder.iterdir()] == [disk_name]
+    assert (folder / disk_name / "t.csv").read_bytes() == b"x\n"
+
+
+def test_plain_pull_leaves_what_no_row_names_in_the_folder_it_writes(tmp_path):
+    """A plain pull lands `out` in a version folder that already holds a file
+    put there by hand, and leaves that file: only --force cleans.
+
+    Mutation: run the clean-up after a plain pull too -> red.
+    """
+    m_path = tmp_path / "enclave_manifest.yaml"
+    EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="a", registry_entry="e", pin="1", source_path="out"),
+    ]).save(m_path)
+    folder = tmp_path / "downloads" / "a" / f"{'f' * 7}-2026-05-20"
+    folder.mkdir(parents=True)
+    (folder / "by-hand.txt").write_text("notes\n")
+
+    _, written = enclave_pull(_Client(), _FakeDvcOps(), manifest_path=m_path, today=date(2026, 5, 20))
+
+    assert [Path(d.local_path).name for d in written] == [folder.name]  # it wrote this folder
+    assert sorted(p.name for p in folder.iterdir()) == ["by-hand.txt", "out"]
