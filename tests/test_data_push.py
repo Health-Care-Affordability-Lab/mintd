@@ -1307,7 +1307,7 @@ def test_a_gh_failed_push_keeps_its_own_hint(tmp_path: Path, refused_before_git:
     write_pointer(proj, "data/final", files={"x.csv": "v-1", "y.csv": "v-2"})
 
     class _Refused(SubprocessRegistryGitOps):
-        def push_to(self, work_dir: Path, remote: str, ref: str) -> None:
+        def push_to(self, work_dir: Path, remote: str, ref: str, *, set_upstream: bool = False) -> None:
             if refused_before_git:
                 raise GitHubAccessMissing("git@github.com:example-lab/proj.git", hint="THE GH FIX")
             raise GitOpError(["git", "push"], "fatal: unable to access ... 403", hint="THE GH FIX")
