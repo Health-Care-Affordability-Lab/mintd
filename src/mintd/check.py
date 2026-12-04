@@ -1786,8 +1786,7 @@ def _summary_finding(dep: DataDependency) -> CheckFinding:
     return CheckFinding(
         severity="info",
         section="consumer",
-        message=f"imported {dep.local_path} from {_credentials_out(dep.producer_repo)}@{dep.contract_pin[:7]} "
-                f"(path: {dep.output_path})",
+        message=f"imported {dep.local_path} from {_credentials_out(dep.producer_repo)}@{dep.contract_pin[:7]} (path: {dep.output_path})",
         source=dep.source,
     )
 

@@ -1225,9 +1225,8 @@ def _refuse_unlisted_pointer(
         ) from None
     if https_remote(dep.producer_repo) != https_remote(repo_url):
         raise ImportDestinationExists(
-            f"{where} imports {_credentials_out(dep.producer_repo)}, not {_credentials_out(repo_url)}: another product's "
-            f"import; nothing was "
-            f"imported there",
+            f"{where} imports {_credentials_out(dep.producer_repo)}, not {_credentials_out(repo_url)}: another product's import; "
+            f"nothing was imported there",
             hint=f"{elsewhere}\nor remove that import first:\n{remove}",
         )
     theirs = dep.output_path.rstrip("/")
