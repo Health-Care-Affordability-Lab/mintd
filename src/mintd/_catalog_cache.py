@@ -81,8 +81,9 @@ class CatalogCache:
         shares. Another account's clone was never usable here, since git
         refuses a repository someone else owns and each refresh writes to it.
         """
-        self._work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with contextlib.suppress(PermissionError):  # another account's: git says so below
+        # Not allowed, or no modes on that disk: git's clone or refresh below says what's wrong, as before.
+        with contextlib.suppress(OSError):
+            self._work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             self._work_dir.chmod(0o700)
         if not (self._work_dir / ".git").exists():
             self._git_ops.clone(self._registry_url, self._work_dir)

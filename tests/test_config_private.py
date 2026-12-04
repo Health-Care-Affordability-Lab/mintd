@@ -122,3 +122,36 @@ def test_init_enclave_writes_the_registry_url_without_its_credentials(
     holding = [p.relative_to(project).as_posix() for p in project.rglob("*")
                if p.is_file() and (b"made-up-token" in p.read_bytes() or b"someone" in p.read_bytes())]
     assert holding == []
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="no POSIX modes, or root writes anywhere")
+@pytest.mark.parametrize("where", ["cache_dir-read-only", "registry-a-file"])
+def test_a_registry_clone_mintd_cant_make_ends_in_gits_error_not_a_traceback(
+    where: str, tmp_path: Path,
+) -> None:
+    """A `cache_dir` the user can't write to, or a file where the clone goes: making or narrowing the clone's folder
+    fails, and git's clone then says what's wrong in the one-line error mintd prints, as it did before the folder
+    was made here. Mutation: the mkdir outside the catch, or only `PermissionError` caught (a file there raises
+    `FileExistsError`)."""
+    from mintd._catalog_cache import CatalogCache
+    from mintd._registry_git_ops import GitOpError, SubprocessRegistryGitOps
+    from tests._harness.git import _git
+
+    source = tmp_path / "registry"
+    _git(["init", "-q", "-b", "main", str(source)])
+    _git(["commit", "-q", "--allow-empty", "-m", "seed"], cwd=source)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    work_dir = cache_dir / "registry"
+    if where == "registry-a-file":
+        work_dir.write_text("", encoding="utf-8")
+    else:
+        cache_dir.chmod(0o555)
+    try:
+        with pytest.raises(GitOpError) as excinfo:
+            cache = CatalogCache(work_dir=work_dir, registry_url=source.as_uri(), git_ops=SubprocessRegistryGitOps())
+            cache.ensure_fresh()
+    finally:
+        cache_dir.chmod(0o755)
+    said = "could not create work tree dir" if where == "cache_dir-read-only" else "already exists"
+    assert said in str(excinfo.value)
