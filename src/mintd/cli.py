@@ -530,7 +530,7 @@ def _add_import_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     p_import.add_argument("--jobs", type=int, help="DVC parallelism")
     p_import.add_argument(
         "--timeout", type=float, default=None,
-        help="Wall-clock cap in seconds for the import (default: unbounded)",
+        help="Seconds each slow git or dvc call (dvc import) may run, not the whole import; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)",
     )
     p_import.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
@@ -574,7 +574,7 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     )
     p_clone.add_argument("--jobs", type=int, help="DVC parallelism")
     p_clone.add_argument("--timeout", type=float, default=None,
-                         help="Wall-clock cap in seconds for the clone+pull (default: unbounded)")
+                         help="Seconds each slow git or dvc call (git clone, dvc pull or checkout) may run, not the whole clone; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)")
     p_clone.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
         help="Append an arg to the underlying `dvc` invocation. "

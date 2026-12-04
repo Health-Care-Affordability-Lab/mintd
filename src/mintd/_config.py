@@ -23,7 +23,7 @@ class ConfigError(MintdError):
 class Timeouts(BaseModel):
     model_config = ConfigDict(frozen=True)
     fast: float | None = Field(default=30.0, gt=0, allow_inf_nan=False, description="Seconds to wait on a quick git or dvc call. Optional; default 30.")
-    transfer: float | None = Field(default=None, gt=0, allow_inf_nan=False, description="Seconds a push, pull or clone may run. Optional; unset means no limit.")
+    transfer: float | None = Field(default=None, gt=0, allow_inf_nan=False, description="Seconds each slow git or dvc call may run (a clone, import, push, pull or checkout), not the whole command; mintd's own S3 transfers have no limit. Optional; unset means no limit.")
 
 
 class Config(BaseModel):
