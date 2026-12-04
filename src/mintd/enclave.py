@@ -638,7 +638,7 @@ def enclave_pull(
                 # package never ships it and the _staging clear never reaches it.
                 final_dest = target_dir / dest.name
                 aside = downloads_root / ap.repo / f"_replaced-{target_dir.name}-{dest.name}"
-                if final_dest.exists():
+                if os.path.lexists(final_dest):  # a broken link too: the move can't land on it
                     _remove_payload(aside)  # left by an earlier kill; final_dest holds a copy
                     final_dest.rename(aside)
                 shutil.move(str(dest), str(final_dest))
@@ -701,6 +701,7 @@ def enclave_pull(
     # Every output landed and every row is saved; a failure never gets here.
     if force:
         _keep_only_what_rows_name(downloads_root, landed_in, new_downloaded)
+        _remove_copies_aside(downloads_root, in_scope)
     # Name each in-scope row whose output is missing (a fresh clone has no
     # downloads/), but never fetch it unasked: the manifest records no prunes,
     # so the folder may have been removed after transfer on purpose. `--force`
@@ -712,10 +713,7 @@ def enclave_pull(
             manifest_path=manifest_path, repo=repo, downloads_root=downloads_root
         )
         for d in missing:
-            reporter.warn(
-                f"{d.repo}: {d.output} @ {d.contract_pin[:7]} is recorded as "
-                f"downloaded but missing on disk ({d.local_path})"
-            )
+            reporter.warn(_missing_warning(downloads_root, d))
         if missing:
             scope = f" {repo}" if repo is not None else ""
             reporter.warn(
@@ -724,6 +722,24 @@ def enclave_pull(
                 f"unasked. To re-fetch: mintd enclave pull --force{scope}"
             )
     return manifest_path, written
+
+def _remove_copies_aside(downloads_root: Path, repos: set[str]) -> None:
+    """Once a --force pull has every output in, each copy a kill left aside,
+    on any day, is a stale second copy of the product."""
+    for r in repos:
+        for stale in (downloads_root / r).glob("_replaced-*"):
+            _remove_payload(stale)
+
+
+def _missing_warning(downloads_root: Path, d: DownloadedItem) -> str:
+    """A missing row named by its output's own path, and where a pull that
+    didn't finish left the output's earlier copy, when one did."""
+    vf, name = _row_download_dir(downloads_root, d), Path(d.output.rstrip("/")).name
+    aside = downloads_root / d.repo / f"_replaced-{vf.name}-{name}"
+    left = f"; a pull that didn't finish left its earlier copy at {aside.as_posix()}" if os.path.lexists(aside) else ""
+    return (f"{d.repo}: {d.output} @ {d.contract_pin[:7]} is recorded as downloaded "
+            f"but missing on disk ({(vf / name).as_posix()}){left}")
+
 
 def _keep_only_what_rows_name(
     downloads_root: Path, folders: set[Path], rows: list[DownloadedItem]
@@ -765,10 +781,13 @@ def _output_name(d: DownloadedItem) -> str:
 
 
 def _row_output_present(downloads_root: Path, d: DownloadedItem) -> bool:
-    """Whether a row's own output is in its version folder: a name there that
-    `_output_name` matches, and that leads somewhere (not a broken link)."""
+    """Whether a row's own output is in its version folder, leading somewhere
+    (not a broken link): under its own name as the disk resolves it, which on
+    macOS and Windows ignores case, or under a name `_output_name` matches,
+    as where the disk keeps Unicode forms apart."""
     vf, name = _row_download_dir(downloads_root, d), _output_name(d)
-    return vf.is_dir() and any(unicodedata.normalize("NFC", e.name) == name and e.exists() for e in vf.iterdir())
+    return vf.is_dir() and ((vf / Path(d.output.rstrip("/")).name).exists() or any(
+        unicodedata.normalize("NFC", e.name) == name and e.exists() for e in vf.iterdir()))
 
 
 def missing_downloads(
@@ -940,7 +959,7 @@ def enclave_package(
     for d in fresh:
         if not _row_output_present(downloads_root, d):
             raise InvalidTransferManifest(
-                f"downloaded[] entry references missing dir: {_row_download_dir(downloads_root, d) / _output_name(d)}"
+                f"downloaded[] entry references missing output: {_row_download_dir(downloads_root, d) / _output_name(d)}"
             )
     today_iso = (today or date.today()).isoformat()
     transfer_id = _next_transfer_id(manifest, today_iso)
