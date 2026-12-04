@@ -945,8 +945,9 @@ def _ask_s3(trees: dict[str, list], remote: Any, aws_profile: str | None, cache:
     the trees can name the same version with different bytes, and each is
     judged by its own. A pin with no verdict is unproven, never "ok". A 403 or
     no answer is that pin's own verdict (``refused``, ``unanswered``), so what
-    S3 did answer is reported; only when S3 answered no pin at all does this
-    raise, as no credentials do. One try per pin, 5 s to connect."""
+    S3 did answer is reported; only when S3 refused every pin, or answered
+    none, does this raise, as no credentials do. One try per pin, 5 s to
+    connect or for a reply."""
     from ._pin_proof import prove_pins
     from .errors import MintdError
 
@@ -964,7 +965,7 @@ def _ask_s3(trees: dict[str, list], remote: Any, aws_profile: str | None, cache:
     said = set(verdicts.values())
     if said == {"refused"}:
         raise MintdError("S3 refused every request (403)", hint="check the AWS profile DVC uses for this remote")
-    if said and said <= {"refused", "unanswered"}:
+    if said == {"unanswered"}:  # a refused pin among them is S3 answering: it is named, per pin
         raise MintdError("S3 didn't answer", hint="check the network and the remote's endpoint, then run it again")
     return verdicts
 

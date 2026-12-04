@@ -393,7 +393,7 @@ def create_client(
     message and hint, when there are no credentials, the access key or secret is
     blank, the named profile is missing, or loading fails: the same checks
     ``mintd config validate`` reports. ``ask_once`` (``mintd check``): 5 s to
-    connect and no retry of botocore's own, so no network is known in seconds."""
+    connect or for a reply, and no retry of botocore's own, so no network is known in seconds."""
     if session is None:
         session, _ = load_credentials(remote_cfg, aws_profile_name)
 
@@ -407,7 +407,7 @@ def create_client(
     # pool too. Size it at ten per thread if large-file pulls show "Connection pool is full".
     opts: dict[str, Any] = {"max_pool_connections": max(pool, 10)} if pool else {}
     if ask_once:
-        opts.update(connect_timeout=5, retries={"total_max_attempts": 1})
+        opts.update(connect_timeout=5, read_timeout=5, retries={"total_max_attempts": 1})
     config = BotoConfig(**opts) if opts else None
     return session.client(
         "s3", endpoint_url=endpoint_url, region_name=remote_cfg.get("region"), config=config,

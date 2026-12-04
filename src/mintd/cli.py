@@ -1069,8 +1069,8 @@ def _handle_check(args: argparse.Namespace) -> int:
         # surface what's missing without pre-validating.
         client = None
     # S3 by default, on every output dvc pushes, as release checks; only a version-aware S3 remote is asked. Without
-    # --remote, S3 that can't be asked (no credentials, a missing profile, no pin answered: every request refused or
-    # unanswered, git unreadable) is a note; a pin S3 refused or didn't answer while others answered stays an error.
+    # --remote, S3 that can't be asked (no credentials, a missing profile, every request refused, none answered, git
+    # unreadable) is a note; any other pin S3 refused or didn't answer stays an error.
     def check(remote: bool) -> list[CheckFinding]:
         return check_project(args.path, upgrades=args.upgrades, client=client, remote=remote, all_outs=True,
                              aws_profile=config.aws_profile_name)
