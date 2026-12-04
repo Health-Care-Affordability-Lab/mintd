@@ -1,0 +1,1 @@
++1: init records the tier chosen at the prompt in metadata.json, on a resume too
