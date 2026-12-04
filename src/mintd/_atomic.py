@@ -66,7 +66,7 @@ _TMP_TAIL = ".tmp"
 
 def _atomic_write_text(
     path: Path, content: str, *, tmp_suffix: str | None = None, newline: str | None = None,
-    errors: str | None = None,
+    errors: str | None = None, mode: int = 0o666,
 ) -> None:
     """Write ``content`` to ``path`` atomically, destroying no neighbour.
 
@@ -97,6 +97,8 @@ def _atomic_write_text(
     umask). ``os.replace`` carries the temp's mode onto ``path``, so this is
     the only place it can be set; ``tempfile.mkstemp`` is not an option here
     either, as its 0600 would narrow files the lab reads across accounts.
+    ``mode`` narrows one that can hold a credential: ``os.replace`` puts the
+    temp in the old file's place, so a file that was wider is narrowed too.
 
     ``tmp_suffix`` pins the temp name. No production caller passes it: it
     exists so the ``O_EXCL`` guard is reachable at all — with an unguessable
@@ -128,7 +130,7 @@ def _atomic_write_text(
     """
     suffix = tmp_suffix if tmp_suffix is not None else f".{uuid4().hex}{_TMP_TAIL}"
     tmp = path.with_name(path.name + suffix)
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline=newline, errors=errors) as f:
             f.write(content)

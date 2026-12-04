@@ -383,6 +383,8 @@ Why checkout is a transfer: it materializes cache blobs, which can mean minutes 
 
 Why add, status and remove are transfers: add hashes every byte, status hashes every file it has not hashed yet, and remove copies hardlinked or symlinked files out of the cache, so on a large folder each can outlast the 30 s fast cap.
 
+**The config file is private**: every write (`setup`, `--set`, `--from`, `--migrate-v1`) leaves `config.yaml` 0600, one an older mintd left 644 included, and makes its folder 0700 when it makes it, as a `registry_url` can carry a token. A folder that was there keeps its mode. Windows has no such modes: there the file takes its folder's access rules.
+
 ### Update check (`mintd --version`) ([src/mintd/_release_check.py](src/mintd/_release_check.py))
 
 `mintd --version` and bare `mintd` say on stderr when a newer release is out, with the line that updates. A version newer than the newest release says whether it is a prerelease not yet promoted, withdrawn or not released, and only a withdrawn one gets the line, back to the newest release. They look it up at most once a day (every 10 minutes on a version newer than the newest release), give up after 2 seconds, and say nothing offline, under `--json` or `-q`. `MINTD_NO_UPDATE_CHECK=1` turns the lookup off, and so does a CI run (any value in `CI`).

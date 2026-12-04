@@ -248,14 +248,16 @@ def test_atomic_write_text_refuses_a_symlink_at_its_own_temp_path(tmp_path: Path
     assert link.is_symlink()
 
 
-@pytest.mark.parametrize("writer", list(_WRITERS))
+@pytest.mark.parametrize("writer", [name for name in _WRITERS if name != "yaml"])
 def test_atomic_write_keeps_write_text_permissions(writer: str, tmp_path: Path) -> None:
     """The temp's creation mode is what lands on the target.
 
     ``os.open`` defaults to ``0o777``, not ``Path.write_text``'s ``0o666``, so
     an explicit mode is the only thing standing between this helper and an
     executable ``metadata.json``. Compared against a ``write_text`` reference
-    rather than a hardcoded octal, because the umask does the rest.
+    rather than a hardcoded octal, because the umask does the rest. The config
+    writer asks for 0600 instead, as the config can hold a token
+    (``tests/test_config_private.py``).
     """
     write, name, content = _WRITERS[writer]
     reference = tmp_path / f"reference-{name}"
