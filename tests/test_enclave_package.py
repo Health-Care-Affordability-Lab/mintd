@@ -615,9 +615,9 @@ def test_unsubscribed_product_is_not_packaged(tmp_path: Path) -> None:
     m_path = tmp_path / "enclave_manifest.yaml"
     keep_dir = tmp_path / "downloads" / "ds-alpha" / "aaaaaaa-2026-05-15"
     drop_dir = tmp_path / "downloads" / "ds-alpha" / "bbbbbbb-2026-05-15"
-    for d, payload in ((keep_dir, "kept"), (drop_dir, "revoked")):
-        d.mkdir(parents=True)
-        (d / "data.csv").write_text(payload)
+    for d, out, payload in ((keep_dir, "primary", "kept"), (drop_dir, "restricted", "revoked")):
+        (d / out).mkdir(parents=True)  # each row's output, inside its version folder
+        (d / out / "data.csv").write_text(payload)
 
     def _item(output: str, pin: str, local: Path) -> DownloadedItem:
         return DownloadedItem(
