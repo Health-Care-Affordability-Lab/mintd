@@ -17,6 +17,7 @@ from pathlib import Path
 import shutil
 import tempfile
 from typing import TYPE_CHECKING, Literal
+import unicodedata
 
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -726,15 +727,17 @@ def _keep_only_what_rows_name(
 ) -> None:
     """Remove from each of `folders` what no row's output lands at: the old
     copy of an output that once had the folder's bytes, or a file put there by
-    hand. A --force pull ends as clearing each folder up front left it."""
+    hand. A --force pull ends as clearing each folder up front left it.
+    Names compare as NFC: a disk may list an accented name in a different
+    Unicode form from the row's."""
     named: dict[Path, set[str]] = {}
     for d in rows:
         named.setdefault(_row_download_dir(downloads_root, d), set()).add(
-            Path(d.output.rstrip("/")).name
+            unicodedata.normalize("NFC", Path(d.output.rstrip("/")).name)
         )
     for folder in folders:
         for entry in folder.iterdir():
-            if entry.name in named.get(folder, set()):
+            if unicodedata.normalize("NFC", entry.name) in named.get(folder, set()):
                 continue
             if entry.is_dir() and not entry.is_symlink():
                 shutil.rmtree(entry)
