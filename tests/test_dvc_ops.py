@@ -1165,6 +1165,129 @@ def test_a_real_dvc_import_never_prints_the_catalog_urls_token(tmp_path: Path, c
     assert "s3cr3tTOKEN" not in out + err  # ...without the token
 
 
+#: A combining accent (e followed by U+0301) and CJK: none of it is in cp1252.
+_OUTSIDE_THE_CODE_PAGE = "café-日本"
+
+
+def _pipes_in_the_code_page(monkeypatch) -> None:
+    """A child Python on Windows encodes a pipe in the code page, cp1252 on an
+    English Windows; elsewhere PYTHONIOENCODING sets the same encoding."""
+    import sys
+
+    if sys.platform != "win32":
+        monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+
+
+def test_an_output_named_outside_the_code_page_imports_and_pulls_with_its_name_intact(
+    local_producer, real_dvc, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """dvc's logger crashed on the name (exit 255) when it wrote to mintd's
+    pipe in the code page. mintd runs dvc with its pipes in UTF-8, the
+    encoding it reads them in: the import and a pull land the bytes, and the
+    lines dvc prints show the name as written.
+
+    Mutations: drop PYTHONIOENCODING from dvc_env -> red; set PYTHONUTF8=1
+    there instead -> red off Windows, where the PYTHONIOENCODING this test
+    sets outranks it, as a user's would.
+    """
+    import shutil
+    import subprocess as sp
+
+    from mintd._config import Timeouts
+    from mintd._console import Reporter
+
+    name = _OUTSIDE_THE_CODE_PAGE
+    for key, value in real_dvc.env.items():  # the dvc that mintd spawns reads no real config
+        monkeypatch.setenv(key, value)
+    local_producer.publish({f"data/{name}": {"t.csv": b"x\n"}})
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    sp.run(["git", "init", "-q"], cwd=consumer, check=True)
+    SubprocessDvcOps(timeouts=Timeouts()).init(cwd=consumer)
+    _pipes_in_the_code_page(monkeypatch)
+    dvc = SubprocessDvcOps(timeouts=Timeouts(), reporter=Reporter(no_color=True))
+
+    dvc.import_(repo_url=local_producer.url, path=f"data/{name}", dest=consumer / name, cwd=consumer)
+    imported = capsys.readouterr()
+    shutil.rmtree(consumer / name)
+    dvc.pull(cwd=consumer, targets=[f"{name}.dvc"])
+    pulled = capsys.readouterr()
+
+    assert (consumer / name / "t.csv").read_bytes() == b"x\n"
+    assert name in imported.out + imported.err, imported
+    assert name in pulled.out + pulled.err, pulled
+
+
+def test_a_dvc_init_error_names_a_folder_outside_the_code_page_intact(real_dvc, tmp_path: Path, monkeypatch) -> None:
+    """init reads dvc's pipes itself, not through run_streaming. dvc init
+    outside a git repo fails, naming the folder, and the error names it as
+    written: dvc writes UTF-8, and init reads UTF-8, not the code page.
+
+    Mutations: drop PYTHONIOENCODING from dvc_env -> red; read init's pipes in
+    the locale's encoding -> red where that isn't UTF-8, as on Windows.
+    """
+    from mintd._init_ops import InitOpError, SubprocessInitOps
+
+    for key, value in real_dvc.env.items():  # the dvc that mintd spawns reads no real config
+        monkeypatch.setenv(key, value)
+    folder = tmp_path / _OUTSIDE_THE_CODE_PAGE
+    folder.mkdir()
+    _pipes_in_the_code_page(monkeypatch)
+
+    with pytest.raises(InitOpError, match="not tracked by any supported SCM tool") as raised:
+        SubprocessInitOps().dvc_init(folder)
+
+    assert folder.name in str(raised.value)
+
+
+@pytest.mark.parametrize("reader", ["remote url", "version probe"])
+def test_the_other_readers_of_dvcs_pipes_read_them_in_utf8(reader: str, tmp_path: Path, monkeypatch) -> None:
+    """init's remote lookup and the version probe read dvc's pipes too. Real
+    dvc prints only ASCII to them (it can't store a remote URL that isn't), so
+    a stand-in dvc prints a name outside the code page to both pipes, in UTF-8
+    as dvc_env sets it, and each reads it without a decode error.
+
+    Mutation: read either in the locale's encoding -> red where that isn't
+    UTF-8, as on Windows.
+    """
+    import sys
+
+    from mintd import _fast_sync_ops, _init_ops
+
+    said = f"s3://bucket/{_OUTSIDE_THE_CODE_PAGE}\n"
+    code = 0 if reader == "remote url" else 1
+    stand_in = [sys.executable, "-c", f"import sys; print({said!r}, end=''); print({said!r}, end='', file=sys.stderr); sys.exit({code})"]
+    monkeypatch.setattr(_init_ops if reader == "remote url" else _fast_sync_ops, "dvc_cmd", lambda: stand_in)
+
+    if reader == "remote url":
+        assert _init_ops.SubprocessInitOps().dvc_remote_url(tmp_path, "origin") == said.strip()
+    else:
+        assert _fast_sync_ops._check_dvc() == (False, "dvc version probe failed (exit 1)")
+
+
+def test_a_name_dvc_prints_with_a_byte_that_isnt_utf8_reaches_mintd_as_a_replacement() -> None:
+    """On Linux a file name may hold a byte that isn't UTF-8 (é in Latin-1),
+    which Python holds as a lone surrogate. Printed to stdout with the error
+    handler dvc_env sets, surrogateescape, the byte goes out as it came in,
+    as Python does in the plain C locale, and mintd reads it as U+FFFD.
+    Strict, the print raises and dvc fails. A stand-in dvc prints
+    'caf\\udce9', so the test runs the same on every OS.
+
+    Mutation: PYTHONIOENCODING=utf-8 with no error handler -> red.
+    """
+    import sys
+
+    from mintd._dvc_invoke import dvc_env
+    from mintd._subprocess import run_streaming
+
+    r = run_streaming(
+        [sys.executable, "-c", "print('caf\\udce9')"], env=dvc_env(),
+        on_stdout=lambda _: None, on_stderr=lambda _: None,
+    )
+
+    assert (r.returncode, r.stdout_lines) == (0, ["caf�"]), r.stderr_lines
+
+
 def test_strip_userinfo_stays_linear_on_long_tokens() -> None:
     """It runs over every printed line and every `--json` result, and a
     producer controls descriptions. Mutation: start a match at `\\b` -> slow, red."""

@@ -1,0 +1,1 @@
++5: dvc writes its pipes in UTF-8, and every reader of them reads UTF-8, so a name outside the Windows code page doesn't crash dvc
