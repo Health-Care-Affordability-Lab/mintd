@@ -645,19 +645,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_check = subs.add_parser("check", help="Validate a mintd project")
     p_check.add_argument("path", nargs="?", type=Path, default=Path("."))
     p_check.add_argument("--upgrades", action="store_true")
-    remote_or_staged = p_check.add_mutually_exclusive_group()
-    remote_or_staged.add_argument(
+    s3_mode = p_check.add_mutually_exclusive_group()
+    s3_mode.add_argument(
         "--remote", action="store_true",
-        help="also ask S3 whether every pinned file version the working tree and HEAD record is there",
+        help="fail when S3 can't be asked (no credentials, a missing profile, S3 refusing them); by default "
+             "check asks S3 whether every pinned file version is there, and only notes when it can't",
     )
-    remote_or_staged.add_argument(
+    s3_mode.add_argument("--local", action="store_true", help="don't ask S3")
+    s3_mode.add_argument(
         "--staged", action="store_true",
         help="only check the staged .dvc and dvc.lock files for version IDs dropped from unchanged files",
     )
-    p_check.add_argument(
-        "--all", action="store_true", dest="all_outs",
-        help="with --remote, check every output dvc pushes, not only the declared ones",
-    )
+    # v0.18's `--remote --all`: the S3 check covers every output dvc pushes now. Accepted until v0.20.
+    p_check.add_argument("--all", action="store_true", help=argparse.SUPPRESS)
     p_check.set_defaults(_handler=_handle_check)
 
     p_data = subs.add_parser("data", help="Data commands")
@@ -1054,8 +1054,6 @@ def _resolve_git_ops(config: Config, reporter: Optional[Reporter] = None) -> Reg
 
 
 def _handle_check(args: argparse.Namespace) -> int:
-    if args.all_outs and not args.remote:
-        raise SystemExit("mintd check: --all goes with --remote")
     if args.staged:  # offline and fast: no catalog, no S3, no dvc
         if args.upgrades:  # a flag that did nothing would read as checked
             raise SystemExit("mintd check: --upgrades doesn't go with --staged")
@@ -1074,9 +1072,31 @@ def _handle_check(args: argparse.Namespace) -> int:
         # Let the manifest walker emit `catalog_unresolved` findings —
         # surface what's missing without pre-validating.
         client = None
-    findings = check_project(args.path, upgrades=args.upgrades, client=client, remote=args.remote,
-                             all_outs=args.all_outs, aws_profile=config.aws_profile_name)
+    # S3 by default, on every output dvc pushes, as release checks; only a version-aware S3 remote is asked. Without
+    # --remote, S3 that can't be asked (no credentials, a missing profile, every request refused, none answered, git
+    # unreadable) is a note; any other pin S3 refused or didn't answer stays an error.
+    def check(remote: bool) -> list[CheckFinding]:
+        return check_project(args.path, upgrades=args.upgrades, client=client, remote=remote, all_outs=True,
+                             aws_profile=config.aws_profile_name)
+
+    if args.remote or args.local:
+        return _render_findings(check(args.remote), json_out=args.json_out)
+    from ._registry_git_ops import GitOpError
+
+    try:
+        findings = [_s3_note(f.message, f.hint) if f.kind == "remote_unreadable" else f
+                    for f in check(True) if f.kind != "remote_not_checked"]
+    except GitOpError as exc:  # the S3 check reads HEAD
+        said = (exc.stderr or str(exc)).strip().splitlines()[-1:] or [""]
+        findings = [*check(False), _s3_note(f"git can't read the project ({said[0]})")]
     return _render_findings(findings, json_out=args.json_out)
+
+
+def _s3_note(why: str, hint: str | None = None) -> CheckFinding:
+    """Plain check's note when it can't ask S3, with the fix the error it stands for would give: the local result
+    stands."""
+    return CheckFinding(severity="info", section="producer", kind="remote_not_checked",
+                        message=f"{why}; S3 not checked (mintd check --remote requires it)", hint=hint)
 
 
 def _handle_init(args: argparse.Namespace) -> int:

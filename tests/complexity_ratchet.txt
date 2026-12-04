@@ -12,7 +12,7 @@ _pin_proof.py::publishable_scope 21
 _pin_proof.py::write_repair 20
 _s3_listing_ops.py::list_product_objects 17
 _subprocess.py::run_streaming 25
-check.py::_check_remote 21
+check.py::_check_remote 19
 check.py::_match_out_md5 18
 check.py::_unreadable_dvc_files 27
 check.py::_untracked_pipeline_inputs 37

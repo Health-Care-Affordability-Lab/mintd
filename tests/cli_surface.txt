@@ -34,10 +34,11 @@ mintd clone  --jobs  store type=int
 mintd clone  --timeout  store type=float
 mintd clone  --dvc-arg  append default=[]
 mintd check
-mintd check  one of: --remote | --staged
+mintd check  one of: --remote | --local | --staged
 mintd check  <path>  store type=Path nargs=? default=Path('.')
 mintd check  --upgrades  storetrue nargs=0 default=False
 mintd check  --remote  storetrue nargs=0 default=False
+mintd check  --local  storetrue nargs=0 default=False
 mintd check  --staged  storetrue nargs=0 default=False
 mintd check  --all  storetrue nargs=0 default=False
 mintd data

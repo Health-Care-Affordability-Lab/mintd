@@ -1,0 +1,1 @@
++38: plain check asks S3 and makes S3 it can't ask one note; when S3 refuses or skips some pins, what it answered stands, per pin; check's S3 client asks once and stops when nothing answers; --local; --all kept hidden

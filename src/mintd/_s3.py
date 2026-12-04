@@ -160,20 +160,21 @@ def is_transient_s3_error(exc: BaseException) -> bool:
     return isinstance(exc, _TRANSIENT_NETWORK_ERRORS)
 
 
-def retry_transient(fn: Callable[[], _T], *, attempts: int = _RETRY_ATTEMPTS) -> _T:
+def retry_transient(fn: Callable[[], _T], *, attempts: int = _RETRY_ATTEMPTS, network: bool = True) -> _T:
     """Run ``fn()``; retry transient S3/network errors with capped exponential backoff.
 
     3 attempts total, sleeping ``min(8s, 0.5s * 2**attempt)`` between tries.
     Deliberately no config knob — this is shared retry *policy*, not a
     tuning surface; share/cache can import it as-is.
     Non-transient errors (see :func:`is_transient_s3_error`) and the final
-    attempt's error propagate unchanged.
+    attempt's error propagate unchanged, and so does a network error at once
+    with ``network=False``.
     """
     for attempt in range(attempts):
         try:
             return fn()
         except Exception as exc:
-            if attempt >= attempts - 1 or not is_transient_s3_error(exc):
+            if attempt >= attempts - 1 or not is_transient_s3_error(exc) or (not network and isinstance(exc, NETWORK_ERRORS)):
                 raise
             time.sleep(min(_RETRY_BACKOFF_CAP_S, _RETRY_BACKOFF_BASE_S * (2 ** attempt)))
     raise AssertionError("unreachable: retry_transient loop returns or raises")
@@ -209,19 +210,21 @@ class HeadVerdict:
     quotes, ``size``). ``unpinned``: the object exists but its version is
     ``null`` (versioning suspended), so nothing can pin it. ``missing``: no
     such key or version, or a delete marker. ``inconclusive``: transient
-    errors outlasted the retries, or an error nothing maps.
+    errors outlasted the retries, or an error nothing maps. With
+    ``probe_versions(per_pin=True)`` only: ``refused``, a 403; ``unanswered``,
+    no answer at all (a network error, or not sent once nothing answered).
     """
 
-    kind: str  # "found" | "unpinned" | "missing" | "inconclusive"
+    kind: str  # "found" | "unpinned" | "missing" | "inconclusive" | "refused" | "unanswered"
     version_id: str | None = None
     etag: str | None = None
     size: int | None = None
     reason: str | None = None
 
 
-def _classify_head(head: Callable[[], Any]) -> HeadVerdict:
+def _classify_head(head: Callable[[], Any], *, per_pin: bool = False) -> HeadVerdict:
     try:
-        resp = retry_transient(head)
+        resp = retry_transient(head, network=not per_pin)
     except NoCredentialsError as exc:
         raise S3AccessDenied("no AWS credentials were found") from exc
     except ClientError as exc:
@@ -231,6 +234,8 @@ def _classify_head(head: Callable[[], Any]) -> HeadVerdict:
         status = meta.get("HTTPStatusCode")
         headers = meta.get("HTTPHeaders", {}) or {}
         if code in ("403", "AccessDenied") or status == 403:
+            if per_pin:
+                return HeadVerdict("refused", reason=str(exc))
             raise S3AccessDenied(str(exc)) from exc
         if code in _DRIFT_404_CODES or status == 404:
             return HeadVerdict("missing", reason=f"{code or status}")
@@ -247,7 +252,7 @@ def _classify_head(head: Callable[[], Any]) -> HeadVerdict:
 
 
 def probe_versions(
-    s3: Any, bucket: str, requests: "list[tuple[str, str | None]]", *, jobs: int = 16,
+    s3: Any, bucket: str, requests: "list[tuple[str, str | None]]", *, jobs: int = 16, per_pin: bool = False,
 ) -> "dict[tuple[str, str | None], HeadVerdict]":
     """HEAD each ``(key, version_id)`` in a thread pool; ``version_id=None``
     HEADs the key's current object. Each HEAD retries transient errors.
@@ -258,6 +263,13 @@ def probe_versions(
     other exception a worker raises becomes ``inconclusive`` for that
     request alone: taken bare, one worker's exception would escape the
     ``as_completed`` loop and lose every other outcome.
+
+    With ``per_pin`` (``mintd check``, which reports what S3 did answer), a
+    403 is that request's own ``refused``, and a network error its own
+    ``unanswered``, not retried. The first round of requests (``jobs`` of
+    them) goes out alone, and when none of it had an answer the rest aren't
+    sent: on a computer with no network each would only wait out its
+    timeout. Missing credentials still raise.
     """
     out: dict[tuple[str, str | None], HeadVerdict] = {}
     if not requests:
@@ -267,19 +279,25 @@ def probe_versions(
         kwargs: dict[str, Any] = {"Bucket": bucket, "Key": key}
         if vid:
             kwargs["VersionId"] = vid
-        return _classify_head(lambda: s3.head_object(**kwargs))
+        return _classify_head(lambda: s3.head_object(**kwargs), per_pin=per_pin)
 
+    unique = list(dict.fromkeys(requests))
+    first = max(1, jobs) if per_pin else len(unique)
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
-        futures = {ex.submit(_one, key, vid): (key, vid) for key, vid in dict.fromkeys(requests)}
-        for fut in as_completed(futures):
-            try:
-                out[futures[fut]] = fut.result()
-            except S3AccessDenied:
-                raise
-            except Exception as exc:
-                out[futures[fut]] = HeadVerdict(
-                    "inconclusive", reason=f"unexpected error: {type(exc).__name__}: {exc}"
-                )
+        for batch in (unique[:first], unique[first:]):
+            if {v.kind for v in out.values()} == {"unanswered"}:  # the first round had no answer: the rest would wait
+                out.update({req: HeadVerdict("unanswered", reason="not sent: no request had an answer") for req in batch})
+                break
+            futures = {ex.submit(_one, key, vid): (key, vid) for key, vid in batch}
+            for fut in as_completed(futures):
+                try:
+                    verdict = fut.result()
+                except S3AccessDenied:
+                    raise
+                except Exception as exc:
+                    kind = "unanswered" if per_pin and isinstance(exc, NETWORK_ERRORS) else "inconclusive"
+                    verdict = HeadVerdict(kind, reason=f"unexpected error: {type(exc).__name__}: {exc}")
+                out[futures[fut]] = verdict
     return out
 
 
@@ -366,6 +384,7 @@ def load_credentials(remote_cfg: dict[str, str], aws_profile_name: str | None) -
 
 def create_client(
     remote_cfg: dict[str, str], aws_profile_name: str | None, *, pool: int | None = None, session: Any = None,
+    ask_once: bool = False,
 ) -> Any:
     """An S3 client for a DVC remote section (``endpointurl``/``endpoint``, ``region``,
     ``profile``), on ``session`` when given (one :func:`load_credentials` returned),
@@ -373,7 +392,8 @@ def create_client(
     command connects through here, so each stops before any work, with that one
     message and hint, when there are no credentials, the access key or secret is
     blank, the named profile is missing, or loading fails: the same checks
-    ``mintd config validate`` reports."""
+    ``mintd config validate`` reports. ``ask_once`` (``mintd check``): 5 s to
+    connect or for a reply, and no retry of botocore's own, so no network is known in seconds."""
     if session is None:
         session, _ = load_credentials(remote_cfg, aws_profile_name)
 
@@ -385,7 +405,10 @@ def create_client(
     # drops once the pool already holds its maximum idle. Never below boto3's 10.
     # ponytail: counts the caller's threads only; boto3's multipart transfer threads (up to ten per file) share this
     # pool too. Size it at ten per thread if large-file pulls show "Connection pool is full".
-    config = BotoConfig(max_pool_connections=max(pool, 10)) if pool else None
+    opts: dict[str, Any] = {"max_pool_connections": max(pool, 10)} if pool else {}
+    if ask_once:
+        opts.update(connect_timeout=5, read_timeout=5, retries={"total_max_attempts": 1})
+    config = BotoConfig(**opts) if opts else None
     return session.client(
         "s3", endpoint_url=endpoint_url, region_name=remote_cfg.get("region"), config=config,
     )
