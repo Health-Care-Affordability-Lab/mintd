@@ -370,6 +370,39 @@ def test_dvc_s_error_shows_before_a_mintd_error_in_its_own_words(capsys, eol):
     ]
 
 
+def test_a_dvc_error_shows_before_the_next_dvc_call_holds_its_own(capsys):
+    """Two failed dvc calls with no mintd line between: the first one's error shows when the second
+    starts, rather than being replaced by the second's. Mutations: drop the earlier block, or skip
+    the `show_held` that starts `dvc_error_held` -> red."""
+    reporter = Reporter(no_color=True)
+    _dvc_failed(reporter)
+    with reporter.dvc_error_held():
+        reporter.passthrough_stderr("ERROR: failed to transfer 'cd34'\n")
+    reporter.show_held()  # as main does at exit
+    assert capsys.readouterr().err.splitlines() == [
+        "Collecting",
+        "ERROR: failed to transfer 'ab12' - The specified",
+        "bucket does not exist",
+        "ERROR: failed to transfer 'cd34'",
+    ]
+
+
+def test_another_child_s_line_after_a_failed_dvc_call_prints_after_its_error(capsys):
+    """A line another child writes after a failed dvc call, outside any hold, prints after dvc's
+    error, in the order they came. Mutation: print the line without showing the held block
+    first -> red."""
+    reporter = Reporter(no_color=True)
+    _dvc_failed(reporter)
+    reporter.passthrough_stderr("fatal: repository not found\n")
+    reporter.show_held()  # as main does at exit
+    assert capsys.readouterr().err.splitlines() == [
+        "Collecting",
+        "ERROR: failed to transfer 'ab12' - The specified",
+        "bucket does not exist",
+        "fatal: repository not found",
+    ]
+
+
 def test_dvc_s_error_no_line_quoted_shows_when_mintd_exits(capsys, monkeypatch):
     """A dvc failure mintd lets pass, with nothing printed after it, still shows dvc's words.
     Mutation: drop `show_held` from main's exit -> red."""
