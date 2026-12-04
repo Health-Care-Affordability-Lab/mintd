@@ -208,6 +208,28 @@ Global flags worth knowing:
 
 Every subcommand has `--help`.
 
+### Coming from mintd v0.18.0
+
+These v0.18.0 commands are gone or do something else now. What to run instead:
+
+- `mintd clone NAME --primary` (or `mintd data clone`): run `mintd clone NAME`. A
+  plain clone now brings the primary output, and `--all` brings what a plain
+  v0.18.0 clone did, every tracked output.
+- `mintd import NAME --all` now brings everything the product's DVC tracks, raw
+  and intermediate data included. For declared outputs only, name each with
+  `--path`; `--all` and `--path` can't be combined.
+- `mintd publish` and `mintd registry update`: push the data with
+  `mintd data push` and merge to the default branch, and the registry's catalog
+  job updates the entry. `mintd release` sets a numbered version on a branch you
+  merge.
+- `mintd registry register [path]`: run `mintd register [path]`.
+- A version's `v<version>` tag: `mintd release` makes none, so pin a version by
+  its commit (`--rev`). Tags from older releases still work.
+- `mintd check --remote --all`: still runs, and `--all` changes nothing. Plain
+  `mintd check` asks S3 already; `--remote` fails when S3 can't be asked.
+- `mintd data pull --dvc-arg`: only `-v`, `-j N` and `-r NAME` reach dvc, and
+  anything else, `--force` included, is refused.
+
 ### `--json` output contract
 
 Unversioned — payloads carry no `schema_version`, and a breaking change needs
