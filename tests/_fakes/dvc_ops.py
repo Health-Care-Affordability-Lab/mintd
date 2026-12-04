@@ -131,6 +131,9 @@ class _FakeDvcOps:
         # A successful real `dvc pull` writes the target's workspace path(s);
         # False models the zero-exit pull that materializes nothing.
         self.pull_materializes: bool = True
+        # Called as on_pull(cwd, targets) before the pull checks anything out:
+        # a test's stand-in for what dvc's pull brings into the cache.
+        self.on_pull: Any = None
         self.fetch_calls: list[DvcFetchCall] = []
         self.fetch_raises: Exception | None = None
         # Called as on_fetch(cwd, targets) before fetch returns: a test's
@@ -307,6 +310,8 @@ class _FakeDvcOps:
                 extra_args=extra_args,
             )
         )
+        if self.on_pull is not None:
+            self.on_pull(cwd, targets)
         if self.pull_materializes:
             for t in targets or []:
                 self._materialize_target(t, root=cwd, as_pull=True)

@@ -1328,9 +1328,9 @@ def test_a_refused_folder_names_who_to_ask_and_how_to_keep_it_by_kind_of_out(tmp
 
 def test_an_imports_folder_goes_to_its_own_lane_unfetched(tmp_path: Path) -> None:
     """An import's list is normally not in the consumer's cache before its
-    pull, and the import rescue brings it, so an import is not guarded: it
-    goes to dvc pull, with no fetch first. Mutation: guard imports too ->
-    refused, red."""
+    pull, and dvc's pull of the import (or the import rescue) brings it, so an
+    import is not guarded: it goes to dvc pull, with no fetch first. Mutation:
+    guard imports too -> refused, red."""
     md5 = dir_manifest_md5(_LISTED)
     (tmp_path / "data" / "imp").mkdir(parents=True)
     (tmp_path / "data" / "imp" / "one.csv").write_text("1\n")
@@ -1338,6 +1338,7 @@ def test_an_imports_folder_goes_to_its_own_lane_unfetched(tmp_path: Path) -> Non
         f"deps:\n- path: data\n  repo:\n    url: https://github.com/example-lab/demo.git\n    rev_lock: {'a' * 40}\n"
         f"outs:\n- md5: {md5}\n  size: 2\n  nfiles: 1\n  hash: md5\n  path: imp\n")
     fake = _FakeDvcOps()
+    fake.on_pull = lambda cwd, _targets: ensure_dir_manifest(dvc_cache_dir(cwd), _LISTED)
     rep = RecordingReporter()
 
     failed = _pull_isolating_failures(
