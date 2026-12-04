@@ -1069,7 +1069,8 @@ def _handle_check(args: argparse.Namespace) -> int:
         # surface what's missing without pre-validating.
         client = None
     # S3 by default, on every output dvc pushes, as release checks; only a version-aware S3 remote is asked. Without
-    # --remote, S3 that can't be asked (no credentials, a missing profile, S3 refusing them, git unreadable) is a note.
+    # --remote, S3 that can't be asked (no credentials, a missing profile, no pin answered: every request refused or
+    # unanswered, git unreadable) is a note; a pin S3 refused or didn't answer while others answered stays an error.
     def check(remote: bool) -> list[CheckFinding]:
         return check_project(args.path, upgrades=args.upgrades, client=client, remote=remote, all_outs=True,
                              aws_profile=config.aws_profile_name)
@@ -1079,7 +1080,7 @@ def _handle_check(args: argparse.Namespace) -> int:
     from ._registry_git_ops import GitOpError
 
     try:
-        findings = [_s3_note(f.message) if f.kind == "remote_unreadable" else f
+        findings = [_s3_note(f.message, f.hint) if f.kind == "remote_unreadable" else f
                     for f in check(True) if f.kind != "remote_not_checked"]
     except GitOpError as exc:  # the S3 check reads HEAD
         said = (exc.stderr or str(exc)).strip().splitlines()[-1:] or [""]
@@ -1087,10 +1088,11 @@ def _handle_check(args: argparse.Namespace) -> int:
     return _render_findings(findings, json_out=args.json_out)
 
 
-def _s3_note(why: str) -> CheckFinding:
-    """Plain check's one line when it can't ask S3: the local result stands."""
+def _s3_note(why: str, hint: str | None = None) -> CheckFinding:
+    """Plain check's note when it can't ask S3, with the fix the error it stands for would give: the local result
+    stands."""
     return CheckFinding(severity="info", section="producer", kind="remote_not_checked",
-                        message=f"{why}; S3 not checked (mintd check --remote requires it)")
+                        message=f"{why}; S3 not checked (mintd check --remote requires it)", hint=hint)
 
 
 def _handle_init(args: argparse.Namespace) -> int:

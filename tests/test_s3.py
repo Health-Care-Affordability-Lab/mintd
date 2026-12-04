@@ -66,6 +66,23 @@ def test_a_client_pools_as_many_connections_as_its_threads_and_never_fewer_than_
     assert pools == [want]
 
 
+def test_checks_client_tries_once_and_connects_within_5_s(s3_versioned, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``ask_once``, the client ``mintd check`` asks S3 with: botocore doesn't
+    retry, and gives up connecting after 5 s, so a computer with no network is
+    told in seconds. Every other client keeps botocore's own settings.
+
+    Mutation: drop either setting -> red."""
+    from mintd import _s3
+
+    for key in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", "/mintd-tests-no-config-file")
+    once = _s3.create_client({"region": "us-east-1"}, None, pool=16, ask_once=True).meta.config
+    usual = _s3.create_client({"region": "us-east-1"}, None, pool=16).meta.config
+    assert (once.connect_timeout, once.retries.get("total_max_attempts")) == (5, 1)
+    assert usual.connect_timeout == 60 and (usual.retries or {}).get("total_max_attempts") != 1
+
+
 @pytest.mark.parametrize("jobs", [4, 32])
 def test_fast_sync_pools_one_connection_per_job(client_pools, tmp_path: Path, jobs: int) -> None:
     """Mutation that must redden this: drop ``pool=jobs`` in ``try_fast_pull``."""

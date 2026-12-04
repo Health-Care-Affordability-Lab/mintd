@@ -139,3 +139,63 @@ def test_an_unmapped_error_is_inconclusive_never_found(s3_versioned, status: int
     vid = s3.put_object(Bucket=bucket, Key="p/a.csv", Body=b"x")["VersionId"]
     _respond(s3, status)
     assert probe_versions(s3, bucket, [("p/a.csv", vid)])[("p/a.csv", vid)].kind == "inconclusive"
+
+
+def test_per_pin_a_403_is_that_pins_verdict_and_the_rest_are_answered(s3_versioned) -> None:
+    """`mintd check`'s mode: a 403 is that pin's own `refused`, and every
+    other pin still gets its answer; the default mode raises (above), as
+    push needs.
+
+    Mutation: per-pin mode raising on a 403 -> red."""
+    s3, bucket = s3_versioned
+    vid = s3.put_object(Bucket=bucket, Key="p/a.csv", Body=b"x")["VersionId"]
+    s3.put_object(Bucket=bucket, Key="p/b.csv", Body=b"y")
+    _respond(s3, 403, key="p/a.csv")
+    got = probe_versions(s3, bucket, [("p/a.csv", vid), ("p/b.csv", None)], per_pin=True)
+    assert (got[("p/a.csv", vid)].kind, got[("p/b.csv", None)].kind) == ("refused", "found")
+
+
+class _Down:
+    """A client whose every HEAD waits a moment, then can't connect."""
+
+    def __init__(self, error: Exception) -> None:
+        import threading
+
+        self.keys: list[str] = []
+        self._error, self._lock = error, threading.Lock()
+
+    def head_object(self, **kw):
+        import threading
+
+        with self._lock:
+            self.keys.append(kw["Key"])
+        threading.Event().wait(0.05)
+        raise self._error
+
+
+def test_per_pin_no_answer_is_unanswered_asked_once_and_stops_after_a_round() -> None:
+    """A connection error is that pin's `unanswered`, not retried; the first
+    round of requests goes out alone, and when none of it had an answer the
+    rest aren't sent, so no network costs one connect timeout.
+
+    Mutations: retry a connection error -> a key asked three times, red;
+    no early stop -> all 48 asked, red; the rest queued behind the first
+    round -> workers start them as the first round fails, red."""
+    from botocore.exceptions import EndpointConnectionError
+
+    down = _Down(EndpointConnectionError(endpoint_url="https://s3.example"))
+    requests = [(f"p/{i}.csv", "v") for i in range(48)]
+    got = probe_versions(down, "b", requests, jobs=16, per_pin=True)
+    assert {v.kind for v in got.values()} == {"unanswered"} and len(got) == 48
+    assert len(down.keys) == len(set(down.keys)), "a key asked twice"
+    assert sorted(down.keys) == sorted(k for k, _ in requests[:16]), "more than the first round sent"
+
+
+def test_per_pin_missing_credentials_still_raise() -> None:
+    """No credentials can't be one pin's verdict: the whole call raises.
+
+    Mutation: per-pin mode taking it as a verdict -> red."""
+    from botocore.exceptions import NoCredentialsError
+
+    with pytest.raises(S3AccessDenied):
+        probe_versions(_Down(NoCredentialsError()), "b", [("p/a.csv", "v")], per_pin=True)

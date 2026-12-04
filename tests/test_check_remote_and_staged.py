@@ -141,6 +141,7 @@ class _S3:
         self.moto = self.client = moto
         self.make = None
         self.profiles: list[str | None] = []
+        self.options: list[dict] = []  # each call's keyword arguments
 
 
 class _Heads:
@@ -165,6 +166,7 @@ def s3(s3_versioned, monkeypatch: pytest.MonkeyPatch):
 
     def create(cfg, profile, **kw):
         seam.profiles.append(profile)
+        seam.options.append(kw)
         return seam.make(cfg, profile, **kw) if seam.make else seam.client
 
     monkeypatch.setattr("mintd.check._create_s3_client", create)
@@ -271,12 +273,15 @@ def test_remote_names_a_pin_s3_cant_settle(pushed, answer, why: str) -> None:
     assert cli.main(["check", "--remote", str(proj)]) == (1 if severity == "error" else 0)
 
 
-def test_remote_fails_when_s3_cant_be_reached(pushed) -> None:
-    """Every HEAD fails to connect, past the retries: no pin is proven, so
-    the check fails rather than pass with a warning.
+def test_s3_that_answers_nothing_fails_remote_and_is_a_note_in_plain_check(pushed, capsys) -> None:
+    """Every HEAD fails to connect: no pin is proven, so `--remote` fails,
+    with one finding; plain check, as with no credentials, gives one note and
+    the local result. Each pin is asked once: a connection error isn't
+    retried, so no network is known in seconds.
 
-    Mutation: map inconclusive to a warning -> exit 0, red.
-    """
+    Mutations: retry a connection error -> a key asked again, red; count an
+    unanswered pin as an answer -> one error per pointer, red; check's client
+    without `ask_once` -> red."""
     from botocore.exceptions import EndpointConnectionError
 
     proj, seam, *_ = pushed
@@ -286,9 +291,91 @@ def test_remote_fails_when_s3_cant_be_reached(pushed) -> None:
 
     seam.client = _Heads(seam.moto, down)
     (finding,) = _remote(check_project(proj, remote=True))
-    assert finding[:2] == ("error", "remote_unchecked")
-    assert "S3 gave no clear answer" in finding[2] and "data/final/a.csv, data/final/b.csv" in finding[2]
+    assert finding == ("error", "remote_unreadable", f"can't check the remote {REMOTE} as the default AWS credentials: "
+                       "S3 didn't answer")
+    assert seam.client.keys and len(seam.client.keys) == len(set(seam.client.keys)), seam.client.keys
+    assert [o.get("ask_once") for o in seam.options] == [True], "check's client: one try, 5 s to connect"
     assert cli.main(["check", "--remote", str(proj)]) == 1
+    capsys.readouterr()
+    assert cli.main(["check", str(proj)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == (f"· [info] <project>: can't check the remote {REMOTE} as the default AWS credentials: "
+                      "S3 didn't answer; S3 not checked (mintd check --remote requires it)")
+    assert out[1] == "    💡 check the network and the remote's endpoint, then run it again"
+
+
+def _refused(kw, head):
+    raise ClientError({"Error": {"Code": "403", "Message": "Forbidden"},
+                       "ResponseMetadata": {"HTTPStatusCode": 403}}, "HeadObject")
+
+
+@pytest.mark.parametrize("case", ["one-refused-one-missing", "missing-reads-as-403", "some-unanswered"])
+def test_check_reports_what_s3_answered_when_it_refuses_or_skips_some_pins(pushed, capsys, case: str) -> None:
+    """S3 answers for some pins and refuses (403) or doesn't answer others:
+    every finding S3 gave stands, and each pin it refused or didn't answer is
+    an unchecked error, in plain check as under `--remote`. An identity that
+    can't list the bucket gets 403 for a missing file, so that file is named.
+
+    Mutations: a 403 raising for the whole check again -> plain check's note,
+    exit 0, red; any refused or unanswered pin read as S3 answering nothing ->
+    the note, red."""
+    from botocore.exceptions import EndpointConnectionError
+
+    proj, seam, _, files = pushed
+    if case == "one-refused-one-missing":  # data/other/a.csv isn't at its key: S3 says so; final/b.csv refused
+        _folder_pointer(proj, "other", _broken(files))
+        _commit(proj)
+        skip, why, missing = "final/b.csv", "S3 refused to show its recorded version", True
+    else:
+        skip, missing = "final/a.csv", False
+        why = "S3 didn't answer" if case == "some-unanswered" else "S3 refused to show its recorded version"
+
+    def answer(kw, head):
+        if not kw["Key"].endswith(skip):
+            return head()
+        if case == "some-unanswered":
+            raise EndpointConnectionError(endpoint_url="https://s3.example")
+        return _refused(kw, head)
+
+    seam.client = _Heads(seam.moto, answer)
+    found = _remote(check_project(proj, remote=True, all_outs=True))
+    assert ("error", "remote_unchecked") in [f[:2] for f in found], found
+    assert any(why in f[2] and f"data/{skip}" in f[2] for f in found), found
+    assert any(f[1] == "remote_pin_missing" and "data/other/a.csv" in f[2] for f in found) == missing, found
+    assert "remote_unreadable" not in [f[1] for f in found]
+    capsys.readouterr()
+    assert cli.main(["check", str(proj)]) == 1
+    out = capsys.readouterr().out
+    assert "S3 not checked" not in out and f"data/{skip}" in out
+    assert cli.main(["check", "--remote", str(proj)]) == 1
+
+
+def test_check_offline_with_a_real_client_is_a_note_within_seconds(tmp_path: Path, monkeypatch, capsys) -> None:
+    """A real S3 client and an endpoint nothing listens on: plain check gives
+    the note in seconds, not after botocore's retries times mintd's (about
+    18 s a request, as measured before the one-try client).
+
+    Mutation: check's client without `ask_once` -> botocore retries, red."""
+    import socket
+    import time
+
+    with socket.socket() as sock:  # a port nothing listens on
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    proj = _repo(tmp_path)
+    config = proj / ".dvc" / "config"
+    config.write_text(config.read_text().replace("version_aware = true",
+                                                 f"version_aware = true\n    endpointurl = http://127.0.0.1:{port}"))
+    _folder_pointer(proj, "final", {"a.csv": (_md5(b"a\n"), "v1"), "b.csv": (_md5(b"b\n"), "v2")})
+    _commit(proj)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    capsys.readouterr()
+    started = time.monotonic()
+    assert cli.main(["check", str(proj)]) == 0
+    took = time.monotonic() - started
+    assert "S3 didn't answer; S3 not checked" in capsys.readouterr().out
+    assert took < 8, f"{took:.1f} s"
 
 
 @pytest.mark.parametrize("all_outs", [False, True], ids=["declared", "all"])
@@ -418,11 +505,11 @@ def test_remote_fails_when_git_cant_read_the_repository(pushed, tmp_path: Path, 
 def test_remote_reports_access_denied_as_one_finding_naming_the_profile(
     pushed, monkeypatch: pytest.MonkeyPatch, env: str | None, named: str,
 ) -> None:
-    """A 403 on HEAD is one finding naming the profile tried; an empty name
-    is a name (`resolve_profile`: dvc names profile '' then).
+    """S3 refusing every HEAD (403) is one finding naming the profile tried;
+    an empty name is a name (`resolve_profile`: dvc names profile '' then).
 
-    Mutations: let S3AccessDenied out -> a traceback, red; read an empty
-    name as none -> empty-name red.
+    Mutations: report each refused pin instead -> two findings, red; read an
+    empty name as none -> empty-name red.
     """
     def denied(kw, head):
         raise ClientError({"Error": {"Code": "403", "Message": "Forbidden"},
@@ -437,7 +524,7 @@ def test_remote_reports_access_denied_as_one_finding_naming_the_profile(
     seam.client = _Heads(seam.moto, denied)
     (finding,) = _remote(check_project(proj, remote=True))
     assert finding[:2] == ("error", "remote_unreadable")
-    assert finding[2].startswith(f"can't check the remote {REMOTE} as {named}: ") and "HeadObject" in finding[2]
+    assert finding[2] == f"can't check the remote {REMOTE} as {named}: S3 refused every request (403)"
 
 
 def test_remote_on_an_md5_layout_remote_checks_nothing(tmp_path: Path) -> None:
@@ -637,7 +724,7 @@ def _s3_cant_be_asked(why: str, seam) -> str:
                                "ResponseMetadata": {"HTTPStatusCode": 403}}, "HeadObject")
 
         seam.client = _Heads(seam.moto, denied)
-        return "Access Denied"
+        return "S3 refused every request (403)"
     from unittest import mock
 
     from mintd._s3 import create_client
@@ -666,7 +753,8 @@ def test_check_notes_s3_it_cant_ask_and_keeps_the_local_result(
     `--remote` requires S3, so it fails.
 
     Mutations: keep the error in plain check -> exit 1, red; make it a note
-    under `--remote` too -> exit 0, red."""
+    under `--remote` too -> exit 0, red; drop the error's hint from the
+    note -> red."""
     proj, seam, *_ = pushed
     seam.proj = proj
     said = _s3_cant_be_asked(why, seam)
@@ -675,12 +763,13 @@ def test_check_notes_s3_it_cant_ask_and_keeps_the_local_result(
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith(f"· [info] <project>: can't check the remote {REMOTE} as ") and said in out[0], out
     assert out[0].endswith("; S3 not checked (mintd check --remote requires it)")
-    assert out[1:] == ["0 error(s), 0 warning(s) across producer"]
     assert cli.main(["--json", "check", str(proj)]) == 0
     (note,) = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert (note["severity"], note["kind"], note["message"], note["hint"]) == ("info", "remote_not_checked",
-                                                                               out[0].split(": ", 1)[1], None)
-    assert cli.main(["check", "--remote", str(proj)]) == 1
+    assert (note["severity"], note["kind"], note["message"]) == ("info", "remote_not_checked", out[0].split(": ", 1)[1])
+    assert cli.main(["--json", "check", "--remote", str(proj)]) == 1
+    (error,) = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert note["hint"] and note["hint"] == error["hint"], "the note keeps the fix --remote's error gives"
+    assert out[1] == f"    💡 {note['hint'].splitlines()[0]}" and out[-1] == "0 error(s), 0 warning(s) across producer"
 
 
 def test_check_without_a_version_aware_remote_says_nothing_of_s3(tmp_path: Path, capsys) -> None:
