@@ -261,6 +261,51 @@ def test_cli_data_pull_threads_dvc_args(
     assert call.extra_args == ["--verbose", "--jobs", "16"]
 
 
+@pytest.mark.parametrize(("dvc_args", "named"), [
+    (["--force"], "--force"), (["-f"], "-f"), (["--fo"], "--fo"), (["-vf"], "-vf"),
+    (["--verbose", "-Rf"], "-Rf"), (["-r", "-f"], "-f"), (["--allow-missing"], "--allow-missing"),
+    (["--force=1"], "--force=1"),
+    (["data/raw.csv"], "data/raw.csv"),
+])
+def test_cli_data_pull_refuses_a_dvc_arg_it_doesnt_list(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    patched_clients,
+    dvc_args: list[str],
+    named: str,
+) -> None:
+    """dvc pull refuses to delete a changed file no cache holds, unless it has
+    --force, which dvc also takes as --fo or inside -vf. So --dvc-arg passes only
+    what pull lists, and the refusal names the first arg it doesn't.
+    Mutations: drop the refusal -> every case red; take any arg after -r as its
+    value -> `-r -f` red; let the `=` form through for any name -> `--force=1` red."""
+    _, dvc_ops = patched_clients
+    (tmp_path / ".dvc").mkdir()
+    _with_default_remote(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["data", "pull", "--path", str(tmp_path), *(f"--dvc-arg={a}" for a in dvc_args)])
+    assert exc.value.code == 64
+    assert f"--dvc-arg={named} isn't passed to dvc pull" in capsys.readouterr().err
+    assert dvc_ops.pull_calls == []
+
+
+@pytest.mark.parametrize("dvc_args", [
+    ["-v"], ["--verbose", "--jobs", "16"], ["-j", "4"], ["--jobs=4"], ["-r", "f"], ["--remote=f"],
+])
+def test_cli_data_pull_passes_the_dvc_args_it_lists(
+    tmp_path: Path,
+    patched_clients,
+    dvc_args: list[str],
+) -> None:
+    """Mutation: drop the `--jobs=`/`--remote=` form -> those two cases red."""
+    _, dvc_ops = patched_clients
+    (tmp_path / ".dvc").mkdir()
+    _with_default_remote(tmp_path)
+    rc = cli.main(["data", "pull", "data/raw.csv", "--path", str(tmp_path), *(f"--dvc-arg={a}" for a in dvc_args)])
+    assert rc == 0
+    assert [c.extra_args for c in dvc_ops.pull_calls] == [dvc_args]
+
+
 def test_cli_data_push_calls_data_push(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -317,6 +362,46 @@ def test_cli_data_add_prints_dvc_path(
     rc = cli.main(["data", "add", str(path)])
     assert rc == 0
     assert "raw.csv.dvc" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("dvc_project", "run_from", "path", "hint"), [
+    (True, "", "results/table.csv", ["results/ is committed with git, not DVC", "to commit it: git add results/table.csv"]),
+    (True, "", "results/a b.csv", ["results/ is committed with git, not DVC", "to commit it: git add 'results/a b.csv'"]),
+    (True, "results", "table.csv", ["results/ is committed with git, not DVC", "to commit it: git add table.csv"]),
+    (True, "data", "../results/table.csv", ["results/ is committed with git, not DVC",
+                                            "to commit it: git add ../results/table.csv"]),
+    (True, "", "scratch/x.csv", ["git ignores this path's pointer, so DVC won't write it",
+                             "put data under data/, where git keeps the pointers"]),
+    (True, "", "scratch/results/x.csv", ["git ignores this path's pointer, so DVC won't write it",
+                                         "put data under data/, where git keeps the pointers"]),
+    (False, "", "raw/x.csv", ["check the path exists inside a DVC project; 'mintd init' scaffolds one"]),
+], ids=["results", "results-a-name-with-a-space", "from-inside-results", "from-a-sibling-folder",
+        "another-ignored-folder", "a-results-folder-inside-another-ignored-one", "outside-a-dvc-project"])
+def test_data_add_that_dvc_refuses_says_why(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+                                            monkeypatch: pytest.MonkeyPatch, real_dvc, dvc_project: bool,
+                                            run_from: str, path: str, hint: list[str]) -> None:
+    """Real dvc won't write a pointer git ignores. Under results/, which the scaffold's .gitignore commits with git,
+    the hint says so and gives the git command, from any folder of the project; under another ignored folder it
+    says why and where data goes; outside a DVC project the hint is the generic one. Mutations: the generic hint
+    for every failure; the results/ hint for any ignored path; results/ read from the current folder, not the
+    project's root; results/ matched anywhere in the path; the path unquoted -> red."""
+    from tests._harness.git import _git
+
+    for key, value in real_dvc.env.items():
+        monkeypatch.setenv(key, value)
+    _git(["init", "-q", "-b", "main", str(tmp_path)])
+    if dvc_project:
+        real_dvc(["init", "-q"], cwd=tmp_path, check=True)
+        scaffold = (Path(cli.__file__).parent / "files" / "gitignore.txt").read_text(encoding="utf-8")
+        (tmp_path / ".gitignore").write_text(scaffold + "/scratch/\n", encoding="utf-8")
+    here = tmp_path / run_from
+    here.mkdir(exist_ok=True)
+    (here / path).parent.mkdir(parents=True, exist_ok=True)
+    (here / path).write_text("x\n", encoding="utf-8")
+    monkeypatch.chdir(here)
+    assert cli.main(["data", "add", path]) == 1
+    err = capsys.readouterr().err
+    assert [line.removeprefix("  hint: ") for line in err.splitlines() if line.startswith("  hint: ")] == hint
 
 
 def test_cli_data_verify_dirty_exits_one(
@@ -970,6 +1055,13 @@ def test_data_import_bump_with_rev_exits_64(
 # ---------------------------------------------------------------------------
 
 
+def _an_enclave(manifest: Path) -> None:
+    """The manifest an enclave project holds: the enclave verbs but `add` refuse to run without one."""
+    from mintd.enclave import EnclaveManifest
+
+    EnclaveManifest(enclave_name="e").save(manifest)
+
+
 def test_enclave_bump_up_to_date_prints_message(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -977,6 +1069,7 @@ def test_enclave_bump_up_to_date_prints_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("mintd.cli.enclave_bump", lambda *a, **kw: None)
+    _an_enclave(Path.cwd() / "enclave_manifest.yaml")
     rc = cli.main(["enclave", "bump", "demo-map"])
     out = capsys.readouterr().out
     assert rc == 0
@@ -991,6 +1084,7 @@ def test_enclave_bump_drift_rewrites_manifest(
 ) -> None:
     manifest = tmp_path / "enclave_manifest.yaml"
     monkeypatch.setattr("mintd.cli.enclave_bump", lambda *a, **kw: manifest)
+    _an_enclave(manifest)
     rc = cli.main(["enclave", "bump", "demo-map", "--manifest", str(manifest)])
     out = capsys.readouterr().out
     assert rc == 0
@@ -1376,6 +1470,8 @@ def test_releases_version_argument_is_not_the_version_flag() -> None:
     (["-v", "publish", "1.2.3", "--yes"], "publish", "mintd release"),
     (["registry", "update", "."], "registry update", "a pull request to the registry"),
     (["--json", "registry", "update", "--dry-run"], "registry update", "a pull request to the registry"),
+    (["registry", "register", "."], "registry register", "it is now mintd register [path]"),
+    (["-q", "registry", "register"], "registry register", "it is now mintd register [path]"),
 ])
 def test_a_removed_verb_says_what_replaced_it_and_exits_64(
     argv: list[str], verb: str, names: str, capsys: pytest.CaptureFixture[str],
@@ -1395,7 +1491,7 @@ def test_retired_reads_only_the_leading_words() -> None:
     path named like a removed verb is not one, and neither is `update metadata`."""
     assert (cli._retired(["--no-color", "registry", "update"]) or "").startswith("mintd registry update was removed;")
     for argv in (["registry", "status", "publish"], ["data", "push", "publish"], ["update", "metadata"],
-                 ["release"], ["registry", "register"], []):
+                 ["release"], []):
         assert cli._retired(argv) is None, argv
 
 
@@ -1408,16 +1504,6 @@ def test_no_text_in_mintd_names_a_removed_verb() -> None:
              if path.is_file() and path.suffix in {".py", ".j2", ".md", ".txt"}
              for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if removed.search(line)]
     assert found == []
-
-
-def test_registry_register_is_gone_with_no_pointer(capsys: pytest.CaptureFixture[str]) -> None:
-    """`register` moved to the top level outright: the old spelling is argparse's
-    unknown choice, with no line pointing at the new one."""
-    with pytest.raises(SystemExit) as exc:
-        cli.main(["registry", "register", "."])
-    assert exc.value.code == 64
-    err = capsys.readouterr().err
-    assert "invalid choice" in err and "was removed" not in err
 
 
 def test_python_m_mintd_version_smoke(release_cache) -> None:
@@ -1478,6 +1564,52 @@ def test_data_list_imported_populated(patched_clients, capsys, tmp_path, monkeyp
     out, _ = capsys.readouterr()
     assert "demo-map" in out
     assert "4f7c2a1" in out
+
+def test_data_list_imported_names_each_import_and_where_it_landed(patched_clients, capsys, tmp_path, monkeypatch):
+    """After `mintd data import demo-map`, `data list --imported` leads with the name typed, then the pin and the
+    folder that landed, and `--json` carries both. Mutation: list the pointer's own `outs` path (`final`) -> red."""
+    client, _ = patched_clients
+    _register_demo_map(client, primary="data/final/")
+    (tmp_path / ".dvc").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["data", "import", "demo-map"]) == 0
+    capsys.readouterr()
+    landed = Path("data/imports/data_demo-map/data/final")
+    cli.main(["data", "list", "--imported"])
+    assert capsys.readouterr().out.strip() == f"demo-map @ fake0pi → {landed}/"
+    cli.main(["--json", "data", "list", "--imported"])
+    [entry] = json.loads(capsys.readouterr().out)
+    assert (entry["name"], entry["landed"]) == ("demo-map", str(landed))
+
+
+@pytest.mark.parametrize(("pointer", "url", "name"), [
+    ("data/imports/data_demo-map/data/final.dvc", "https://github.com/example-org/demo-map", "demo-map"),
+    ("data/imports/prj_atlas/out.csv.dvc", "https://github.com/example-org/atlas", "atlas"),
+    ("data/imports/demo_map/data/final.dvc", "https://github.com/example-org/demo-map", "demo_map"),
+    ("data/imports/core_rows.dvc", "https://github.com/example-org/other-src.git/", "other-src"),
+    ("dvc.lock", "https://github.com/example-org/other-src", "other-src"),
+    ("dvc.lock", "https://github.com/example-org/data_demo-map", "demo-map"),
+    ("data/imports/core_rows.dvc", "git@github.com:data_demo-map.git", "demo-map"),
+    ("data/imports/deep/data_demo-map/data/final.dvc", "https://github.com/example-org/data_map-src", "map-src"),
+], ids=["a-data-product", "a-project", "a-folder-with-no-type-prefix", "a-pointer-outside-any-folder",
+        "a-pipeline-stage", "a-repository-with-a-type-prefix", "an-ssh-url-with-no-slash",
+        "a-dest-root-inside-data-imports"])
+def test_an_import_is_named_for_its_folder_under_data_imports_or_else_its_repository(
+        pointer: str, url: str, name: str) -> None:
+    """Import puts each product in a folder of its own under `data/imports/`, named `data_<name>` (`prj_<name>`
+    for a project), so the name comes from there, less that prefix. A pointer in no such folder, a pipeline
+    stage's import, or a folder with no prefix holding one that has (`--dest-root data/imports/deep`), is named
+    for its producer's repository, less the same prefix. Mutations: keep the prefix, on the folder or on the
+    repository; take the folder of a pointer directly under `data/imports/`; keep `.git`; split the URL only at
+    `/`; take a prefix-less folder above a prefixed one; take the first prefixed folder however deep -> red."""
+    from mintd.cli import _import_name
+    from mintd.imports import DataDependency
+
+    dep = DataDependency(source=Path(pointer), kind="dvc_lock_stage" if pointer == "dvc.lock" else "dvc_file",
+                         producer_repo=url, contract_pin="4f7c2a1", output_path="",
+                         local_path="data/raw/x.csv" if pointer == "dvc.lock" else Path(pointer).stem)
+    assert _import_name(dep) == name
+
 
 def test_data_list_imported_with_type_exits_64(patched_clients, capsys):
     # Slice 25: handler now uses reporter.error + return 2 (architectural
@@ -1928,11 +2060,30 @@ transferred: []
     assert "demo-map" in out
     assert "other-provider" not in out
 
-def test_enclave_list_missing_manifest_exits_one(patched_clients, capsys, tmp_path):
-    rc = cli.main(["enclave", "list", "--manifest", str(tmp_path / "nope.yaml")])
-    assert rc == 1
-    _, err = capsys.readouterr()
-    assert "not found" in err
+@pytest.mark.parametrize("argv", [
+    ["list"], ["bump", "demo-map"], ["remove", "demo-map"], ["pull"], ["package"], ["verify", "incoming"],
+], ids=lambda argv: argv[0])
+def test_every_enclave_verb_but_add_refuses_outside_an_enclave_in_one_line(patched_clients, capsys, tmp_path,
+                                                                         monkeypatch, argv):
+    """Run where there is no enclave_manifest.yaml, `remove`, `bump` and `package` ended in a
+    FileNotFoundError traceback, and `list`, `pull` and `verify` each worded it their own way,
+    `pull` only after it had asked for the catalog. Each now stops first, as the mintd-project
+    verbs do: one line, the same hint, exit 1. `add` writes the manifest, so it runs anywhere.
+    Mutation: drop `_require_enclave` from any verb -> its case red."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "incoming").mkdir()
+    assert cli.main(["enclave", *argv]) == 1
+    err = capsys.readouterr().err
+    assert f"error: not inside an enclave project (no enclave_manifest.yaml at {tmp_path.resolve()})\n" in err
+    assert ("hint: run this in the enclave's folder, or pass --manifest <path>\n"
+            "  hint: to start an enclave: mintd init enclave <name>") in err
+    assert "Traceback" not in err
+
+
+def test_an_enclave_verb_given_a_missing_manifest_names_it(patched_clients, capsys, tmp_path):
+    """`--manifest` naming a file that isn't there is the same refusal, naming that file."""
+    assert cli.main(["enclave", "list", "--manifest", str(tmp_path / "nope.yaml")]) == 1
+    assert f"not inside an enclave project (no nope.yaml at {tmp_path.resolve()})" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -3000,7 +3151,7 @@ def test_cli_config_show_prints_yaml(
 def test_cli_config_show_prints_no_credentials(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], json_out: bool,
 ) -> None:
-    """Mutation: print the rendered config without `strip_userinfo` -> red."""
+    """Mutation: render the config without `for_display` -> red."""
     p = tmp_path / "cfg.yaml"
     p.write_text("registry_url: https://x-access-token:s3cr3tTOKEN@e.com/r.git\n")
     assert cli.main([*(["--json"] if json_out else []), "config", "show", "--path", str(p)]) == 0
@@ -3123,7 +3274,9 @@ def test_cli_config_setup_from_unreadable_input_exits_1_and_keeps_the_config(
 # ---------------------------------------------------------------------------
 
 
-def _register_with_storage(client: InMemoryCatalogClient, name: str = "demo-map") -> None:
+def _register_with_storage(
+    client: InMemoryCatalogClient, name: str = "demo-map", endpoint: str = "https://s3.example.com",
+) -> None:
     """Register an entry with a versioned storage block so `data ls` reaches
     the S3 listing path."""
     data = json.loads(MINIMAL.read_text(encoding="utf-8"))
@@ -3134,7 +3287,7 @@ def _register_with_storage(client: InMemoryCatalogClient, name: str = "demo-map"
         "provider": "s3",
         "bucket": "test-bucket",
         "prefix": "products/example",
-        "endpoint": "https://s3.example.com",
+        "endpoint": endpoint,
         "versioning": True,
         "dvc": {"remote_name": name},
     }
@@ -3241,10 +3394,40 @@ def test_cli_data_ls_shows_status_during_listing(
     assert any("Listing demo-map on S3" in s for s in statuses)
 
 
+def test_cli_data_ls_names_an_endpoint_it_cant_reach(
+    monkeypatch: pytest.MonkeyPatch, patched_clients, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The entry's storage.endpoint answers nothing: here a port nothing
+    listens on, as for a typo in the host or no network, and a credential in
+    the URL. Real boto3 raised botocore's EndpointConnectionError, which the
+    listing didn't catch, and `data ls` ended in a traceback that printed the
+    credential. It is one error naming the endpoint without it, and where to
+    fix it. Mutation: drop the new catch in `list_product_objects` -> the
+    traceback, red."""
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    client, _ = patched_clients
+    _register_with_storage(client, endpoint=f"http://user:s3cret@127.0.0.1:{port}")
+    for var, value in {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test",
+                       "AWS_DEFAULT_REGION": "us-east-1", "AWS_MAX_ATTEMPTS": "1"}.items():
+        monkeypatch.setenv(var, value)
+
+    assert cli.main(["data", "ls", "demo-map"]) == 1
+    err = capsys.readouterr().err
+    assert (f"error: the S3 endpoint http://127.0.0.1:{port} did not answer when listing bucket 'test-bucket' "
+            "(EndpointConnectionError)\n") in err
+    assert "hint: check storage.endpoint in the producer's metadata.json, and your network" in err
+    assert "s3cret" not in err and "Traceback" not in err
+
+
 def test_cli_enclave_bump_shows_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_clients, recording_reporter,
 ) -> None:
     monkeypatch.setattr("mintd.cli.enclave_bump", lambda *a, **k: None)
+    _an_enclave(tmp_path / "m.yaml")
     cli.main(["enclave", "bump", "demo-map", "--manifest", str(tmp_path / "m.yaml")])
     assert any(
         "Bumping demo-map" in e[1] for e in recording_reporter.events_of("status")
@@ -3275,6 +3458,7 @@ def test_cli_enclave_pull_dvc_op_error_names_producer(
         _raises(EnclavePullError("repo-b", DvcPullError("x"))),
     )
     monkeypatch.chdir(tmp_path)
+    _an_enclave(tmp_path / "m.yaml")
     rc = cli.main(["enclave", "pull", "--manifest", str(tmp_path / "m.yaml")])
     assert rc == 1
     errs = recording_reporter.events_of("error")
@@ -3299,6 +3483,7 @@ def test_cli_enclave_pull_not_in_repo_hint_is_not_pin_repo(
         _raises(EnclavePullError("repo-b", DvcNotInRepoError("nope"))),
     )
     monkeypatch.chdir(tmp_path)
+    _an_enclave(tmp_path / "m.yaml")
     rc = cli.main(["enclave", "pull", "--manifest", str(tmp_path / "m.yaml")])
     assert rc == 1
     hint = recording_reporter.events_of("error")[0][2] or ""
@@ -3318,6 +3503,7 @@ def test_cli_enclave_pull_path_not_found_keeps_pin_repo_hint(
         _raises(EnclavePullError("repo-b", DvcImportPathNotFound("missing"))),
     )
     monkeypatch.chdir(tmp_path)
+    _an_enclave(tmp_path / "m.yaml")
     rc = cli.main(["enclave", "pull", "--manifest", str(tmp_path / "m.yaml")])
     assert rc == 1
     hint = recording_reporter.events_of("error")[0][2] or ""
@@ -3362,6 +3548,8 @@ def test_enclave_add_and_bump_force_give_an_unreachable_producer_the_shared_hint
 
     url = "git@github.com:example-lab/demo.git"
     monkeypatch.setattr(cli, verb, _raises(ProducerError.unreachable(url, "a" * 40)))
+    if verb == "enclave_bump":  # add writes the manifest; bump needs one there
+        _an_enclave(tmp_path / "m.yaml")
     assert cli.main([*argv, "--manifest", str(tmp_path / "m.yaml")]) == 1
     assert recording_reporter.events_of("error")[0][2] == unreachable_repo_hint(url)
 
@@ -3601,6 +3789,7 @@ def test_import_summary_parses_import_dvc(tmp_path: Path) -> None:
     assert summary["total_bytes"] == 2048
     assert summary["file_count"] == 3
     assert summary["dest"] == str(tmp_path)
+    assert summary["landed"] == str(tmp_path / "final.parquet")
 
 
 def test_import_summary_falls_back_on_non_import_dvc(tmp_path: Path) -> None:
@@ -4319,7 +4508,7 @@ def test_enclave_pull_missing_manifest_is_an_error_not_a_traceback(
 
     assert rc == 1
     errors = [e for e in recording_reporter.events if e[0] == "error"]
-    assert any("not found" in e[1] for e in errors), errors
+    assert any(e[1].startswith("not inside an enclave project (no enclave_manifest.yaml at ") for e in errors), errors
     assert any(e[2] and "--manifest" in e[2] for e in errors), errors
 
 
@@ -5289,6 +5478,33 @@ def test_a_missing_dvc_exits_2_with_the_install_hint(
     assert "hint: install DVC: pip install 'dvc[s3]'" in err
 
 
+def test_a_missing_dvc_beside_a_pipeline_exits_2_from_push_and_pull(
+    patched_clients, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Push lists each pipeline's stages before writing anything, and pull lists them to skip stale lock entries.
+    With dvc missing, push said "dvc can't read dvc.yaml … fix dvc.yaml" at exit 1; both now say to install dvc.
+    Mutation: push catches DvcOpError around the stage list again -> rc 1, red."""
+    import yaml
+
+    from mintd._dvc_ops import DvcNotInstalled
+
+    _, dvc_ops = patched_clients
+    missing = DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.")
+    dvc_ops.stage_names_raises = dvc_ops.pull_raises = dvc_ops.push_raises = missing
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".dvc").mkdir()
+    (tmp_path / ".dvc" / "config").write_text('[core]\n    remote = origin\n[remote "origin"]\n    url = s3://b/p\n')
+    (tmp_path / "dvc.yaml").write_text("stages:\n  build:\n    cmd: echo b > b.csv\n    outs: [b.csv]\n")
+    (tmp_path / "dvc.lock").write_text(yaml.safe_dump({"schema": "2.0", "stages": {"build": {
+        "cmd": "echo b > b.csv", "outs": [{"path": "b.csv", "hash": "md5", "md5": "0" * 32, "size": 2}]}}}))
+
+    for argv in (["data", "push"], ["data", "pull"]):
+        assert cli.main(argv) == 2, argv
+        err = " ".join(capsys.readouterr().err.split())
+        assert "error: mintd's bundled dvc is missing" in err and "hint: install DVC: pip install 'dvc[s3]'" in err
+        assert "fix dvc.yaml" not in err
+
+
 @pytest.mark.parametrize("how", ["rev-metadata-read", "dvc-clone"])
 def test_a_token_in_the_catalog_url_is_never_printed(
     how: str, patched_clients, tmp_path: Path, capsys: pytest.CaptureFixture[str],
@@ -5561,6 +5777,44 @@ def test_cli_data_import_through_a_dest_root_linked_inside_the_project_names_the
     assert rc == 0, printed
     assert "→ real_imports/data_demo-map/data/" in printed, printed
     assert str(Path.cwd()) not in printed and os.path.realpath(Path.cwd()) not in printed, printed
+
+
+@pytest.mark.parametrize(("primary", "landed"), [
+    ("data/final/", f"{Path('data/imports/data_demo-map/data/final')}/"),
+    ("outputs/main.parquet", str(Path("data/imports/data_demo-map/outputs/main.parquet"))),
+], ids=["a-folder", "a-file"])
+def test_the_import_line_names_the_folder_or_file_that_landed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_clients, capsys: pytest.CaptureFixture[str],
+    primary: str, landed: str,
+) -> None:
+    """`✓ imported demo-map … → <where>` names what the import wrote, not the folder its pointer sits in.
+    Mutations: name the pointer's folder -> both red (`data/`, `outputs/`); end every path in `/` -> the file
+    case is red."""
+    client, _ = patched_clients
+    _register_demo_map(client, primary=primary)
+    (tmp_path / ".dvc").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["data", "import", "demo-map"]) == 0
+    out = capsys.readouterr()
+    assert f"→ {landed} " in " ".join((out.out + out.err).split()) + " "
+
+
+def test_the_import_line_names_the_folder_several_outputs_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_clients, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Two outputs imported at once land side by side, and the line names the folder they share.
+    Mutation: name the first output's folder -> red."""
+    client, _ = patched_clients
+    data = json.loads(MINIMAL.read_text(encoding="utf-8"))
+    data["project"]["name"], data["project"]["full_name"] = "demo-map", "data_demo-map"
+    data["data_products"]["outputs"].append(
+        {"path": "data/extra/", "description": "more", "primary": False, "last_published": ""})
+    client.register(Metadata.model_validate(data))
+    (tmp_path / ".dvc").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["data", "import", "demo-map", "--path", "data/final/", "--path", "data/extra/"]) == 0
+    out = capsys.readouterr()
+    assert f"→ {Path('data/imports/data_demo-map/data')}/ " in " ".join((out.out + out.err).split()) + " "
 
 
 def test_cli_data_import_to_a_dest_root_outside_the_project_stays_absolute(

@@ -26,13 +26,20 @@ try:
     from botocore.exceptions import (
         ClientError,
         ConnectionClosedError,
+        ConnectionError as _BotocoreConnectionError,
         EndpointConnectionError,
+        HTTPClientError,
         NoCredentialsError,
         ProfileNotFound,
         ReadTimeoutError,
         SSLError,
     )
+    #: Every way an endpoint fails to answer, as botocore's two network bases
+    #: hold them: refused, a host DNS can't find, a connect or read timeout, a
+    #: TLS failure, a closed connection, a proxy that is down.
+    NETWORK_ERRORS: tuple[type[Exception], ...] = (_BotocoreConnectionError, HTTPClientError)
 except ImportError:
+    NETWORK_ERRORS = ()
     boto3 = None  # type: ignore[assignment]
     BotoConfig = None  # type: ignore[assignment,misc]
 

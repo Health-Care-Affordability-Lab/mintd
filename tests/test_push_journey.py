@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -122,6 +123,37 @@ def test_push_pins_verifies_commits_and_an_import_lands_everything(producer, s3_
     assert set(_ids(producer)) == {"data/raw/x.csv", "data/raw/y.csv", "data/final/a.csv"}
     assert len(puts) == 3
     _imports_everything(tmp_path, real_dvc, "consumer")
+
+
+@pytest.mark.parametrize("level", ["local", "repo", "global", "system"])
+def test_a_cache_set_at_any_dvc_config_level_is_where_push_and_pull_read_and_write(
+    producer, s3_server, real_dvc, tmp_path, capsys, monkeypatch, level,
+):
+    """`dvc cache dir`, at any of dvc's four config levels, moves the cache: push proves the
+    files from it and commits, and a clone's pull downloads into it, so dvc's checkout finds
+    every file. Before, push read `.dvc/cache` unless the repo's own config moved it, and pull
+    always downloaded into `.dvc/cache`, where checkout found nothing.
+    Mutations: skip the global or system config in `dvc_cache_dir` -> those cases red;
+    fast-sync's download back into `.dvc/cache` -> every pull red."""
+    flag = {"local": ["--local"], "repo": [], "global": ["--global"], "system": ["--system"]}[level]
+    shared = tmp_path / "shared-cache"
+    real_dvc(["config", *flag, "cache.dir", str(shared)], cwd=producer, check=True)
+    if level == "repo":  # as one commits `dvc cache dir`: push commits nothing over an uncommitted config
+        _git(["commit", "-q", "-am", "the cache dir"], cwd=producer)
+    shutil.move(producer / ".dvc" / "cache", shared)  # the objects, where dvc now keeps them
+    assert cli.main(["data", "push"]) == 0, _out(capsys)
+    assert "✓ 3 file(s) verified on s3://journey-bucket/lab/a" in _out(capsys)
+
+    consumer = tmp_path / "consumer"
+    _git(["clone", "-q", str(tmp_path / "origin.git"), str(consumer)])
+    mine = tmp_path / "consumer-cache"
+    real_dvc(["config", *flag, "cache.dir", str(mine)], cwd=consumer, check=True)
+    monkeypatch.chdir(consumer)
+    assert cli.main(["data", "pull"]) == 0, _out(capsys)
+    assert (consumer / "data" / "raw" / "x.csv").read_text() == "x\n"
+    assert (consumer / "data" / "raw" / "y.csv").read_text() == "y\n"
+    assert (consumer / "data" / "final" / "a.csv").read_text() == "a\n"
+    assert any(p.is_file() for p in mine.rglob("*")) and not (consumer / ".dvc" / "cache").exists()
 
 
 def _drop_ids(proj: Path) -> None:
@@ -395,6 +427,40 @@ def _the_folder_grew(producer: Path, real_dvc) -> None:
     (producer / "data" / "raw" / "z.csv").write_text("z\n")
     real_dvc(["add", "-q", "data/raw"], cwd=producer, check=True)
     _git(["commit", "-q", "-am", "z"], cwd=producer)
+
+
+@pytest.mark.parametrize("pushed_before", [False, True])
+def test_a_folder_whose_tree_left_the_cache_is_pushed_after_adding_it_again(
+    producer, s3_server, real_dvc, capsys, pushed_before: bool,
+) -> None:
+    """A folder pointer records a tree (`<md5>.dir`) that a version-aware remote never stores, so with the tree
+    gone from the cache only adding the folder again remakes it. Pushed before: S3 holds the old files at their
+    paths, then one file changed, one is new, and the pointer was made again from scratch (removed and added, as
+    a fresh add records the tree); there a pull checking the folder out removes it from the workspace. The refusal names `mintd data add` alone, and following it as printed, the push goes through
+    with the new bytes. Mutation: offer `mintd data pull <folder>` for a folder again -> red."""
+    folder = producer / "data" / "raw"
+    if pushed_before:
+        assert cli.main(["data", "push"]) == 0, _out(capsys)
+        (folder / "x.csv").write_text("NEW WORK\n")
+        (folder / "w.csv").write_text("new file\n")
+        (producer / "data" / "raw.dvc").unlink()
+    real_dvc(["add", "-q", "data/raw"], cwd=producer, check=True)
+    tree = yaml.safe_load((producer / "data" / "raw.dvc").read_text())["outs"][0]["md5"]
+    assert tree.endswith(".dir")
+    cached = producer / ".dvc" / "cache" / "files" / "md5" / tree[:2] / tree[2:]
+    os.chmod(cached, stat.S_IWRITE)  # dvc leaves its cache read-only, and Windows won't delete a read-only file
+    cached.unlink()
+    capsys.readouterr()
+
+    assert cli.main(["data", "push"]) == 1
+    err = capsys.readouterr().err
+    assert "data/raw (its folder tree isn't in the local cache)" in " ".join(err.split())
+    assert "mintd data add data/raw" in err and "mintd data pull" not in err
+
+    assert cli.main(["data", "add", "data/raw"]) == 0, _out(capsys)
+    assert cli.main(["data", "push"]) == 0, _out(capsys)
+    assert (folder / "x.csv").read_text() == ("NEW WORK\n" if pushed_before else "x\n")
+    assert set(_ids(producer)) >= {"data/raw/x.csv", "data/raw/y.csv", *(["data/raw/w.csv"] if pushed_before else [])}
 
 
 @pytest.mark.parametrize("case", ["tree-never-saved", "sibling-folder", "uncommitted-add", "grew", "committed",

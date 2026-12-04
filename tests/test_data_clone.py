@@ -23,6 +23,7 @@ from mintd.model import Metadata
 from mintd.producer import ProducerError
 
 from tests._fakes.dvc_ops import _FakeDvcOps
+from tests._harness.failed_here import GIT_DISK_FULL, GIT_REMOTE_DISK_FULL, producer_holding
 from tests._fakes.fast_sync_ops import _FakeFastSyncOps
 from tests._fakes.registry_git_ops import CloneCall, _FakeRegistryGitOps
 
@@ -1162,6 +1163,142 @@ def test_a_clone_of_a_producer_that_refuses_connections_is_unreachable(tmp_path:
 
     assert _clone_failure(ei.value, repo_url=url, rev="main", dest=tmp_path / "dst").reason \
         == ProducerError.Reason.UNREACHABLE
+
+
+
+_INVALID = "from the producer's repo:\nits name isn't valid on this computer\nask the producer to rename it"
+_TOO_LONG = "from the producer's repo:\nits name is too long for this computer\nask the producer to rename it"
+_ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses this name")
+
+
+@pytest.mark.parametrize(("name", "leaf", "hint"), [
+    pytest.param("git~1", "x", f"git won't write 'git~1/x' {_INVALID}", id="invalid-path"),
+    pytest.param("n" * 300, "x", f"git won't write '{'n' * 300}' {_TOO_LONG}", id="name-too-long",
+                 marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows' answer turns on core.longpaths")),
+    pytest.param("git~1", "caf\udce9.csv", f"git won't write 'git~1/caf\ufffd.csv' {_INVALID}", id="not-utf-8"),
+    pytest.param("a:b.docx", "x", f"git won't write 'a:b.docx/x' {_INVALID}", id="windows-colon", marks=_ON_WINDOWS),
+    pytest.param("a\\b.docx", "x", f"git won't write 'a\\b.docx/x' {_INVALID}", id="windows-backslash", marks=_ON_WINDOWS),
+])
+def test_a_clone_whose_checkout_fails_here_is_a_checkout_failure_not_an_unreachable_producer(
+    tmp_path: Path, name: str, leaf: str, hint: str
+) -> None:
+    """Real git: a producer's tree holds a name that can't be checked out here
+    (a colon or a backslash in a file name, on Windows; `git~1`, which git
+    refuses on every OS; a name too long for any file system). The clone
+    downloads everything, then "Clone succeeded, but checkout failed". That
+    was an unreachable producer, with the hint to check the network and
+    switch gh accounts. It says the checkout failed here, and names the path
+    git refused, as git wrote it: a byte that isn't UTF-8 as U+FFFD, a
+    backslash once. Mutations: drop the `failed_here_hint` check in
+    `_clone_failure`, or the "too long" pattern -> red; decode git's output
+    strictly in `run_streaming` -> not-utf-8 unreachable, red; show the path
+    with repr -> windows-backslash red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+    from mintd.data import _clone_failure
+    from mintd.errors import CloneFailedHere
+
+    src, _ = producer_holding(tmp_path, name, leaf)
+    url, dest = f"file://{src.as_posix()}", tmp_path / "dst"
+    with pytest.raises(GitOpError) as ei:
+        SubprocessRegistryGitOps().clone(url, dest, shallow=False)
+    assert "Clone succeeded, but checkout failed" in ei.value.stderr  # git's own words, not a stand-in
+
+    err = _clone_failure(ei.value, repo_url=url, rev=None, dest=dest)
+    assert isinstance(err, CloneFailedHere), err
+    assert str(err).startswith(f"clone to {dest} failed on this computer; partial clone left in place")
+    assert err.hint == hint
+
+
+def test_a_checkout_a_filter_failed_says_only_that_the_checkout_failed(tmp_path: Path) -> None:
+    """Real git: the producer's files go through a smudge filter that fails,
+    in git-lfs's words for a download it was refused. git downloaded the
+    repo, then "Clone succeeded, but checkout failed", and nothing on this
+    computer is at fault. That read "failed on this computer" / "couldn't
+    write its files here". It says the checkout failed, and points at git's
+    message. Mutation: read any failed checkout as this computer's -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+    from mintd.data import _clone_failure
+
+    src = tmp_path / "src"
+    src.mkdir()
+    _git("init", "-q", cwd=src)
+    (src / ".gitattributes").write_text("*.csv filter=broken\n")
+    (src / "a.csv").write_text("a\n")
+    _git("add", ".", cwd=src)
+    _git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init", cwd=src)
+    broken = {  # the clone's own config, as `git -c` gives it
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "filter.broken.smudge",
+        "GIT_CONFIG_VALUE_0": "echo 'Smudge error: batch response: Authentication required' >&2; false",
+        "GIT_CONFIG_KEY_1": "filter.broken.required",
+        "GIT_CONFIG_VALUE_1": "true",
+    }
+    url, dest = f"file://{src.as_posix()}", tmp_path / "dst"
+    with pytest.raises(GitOpError) as ei:
+        SubprocessRegistryGitOps().clone(url, dest, shallow=False, env=broken)
+    assert "smudge filter broken failed" in ei.value.stderr  # git's own words, not a stand-in
+
+    err = _clone_failure(ei.value, repo_url=url, rev=None, dest=dest)
+    assert str(err).startswith(f"clone to {dest} failed; partial clone left in place")
+    assert err.hint == "git downloaded the repo, and its checkout failed\ngit's message above says why"
+
+
+@pytest.mark.parametrize(("path", "end"), [
+    ("docs/it's: v2.docx", "\n"), ("docs/it's: v2.docx", "\r\n"), ("docs\\a.csv", "\n"),
+])
+def test_the_path_git_refused_is_named_whole(path: str, end: str) -> None:
+    """git prints the refused path raw between quotes, so a Windows file name
+    holding an apostrophe is cut short if the match stops at the first quote
+    after it; a line may end in CRLF; a backslash, which Windows refuses, is
+    one character. Mutations: match up to the first quote -> 'docs/it', red;
+    show the path with repr -> its quotes change, or the backslash doubles, red."""
+    from mintd.errors import failed_here_hint
+
+    stderr = f"error: invalid path '{path}'{end}fatal: unable to checkout working tree{end}"
+    assert (failed_here_hint(stderr, "/tmp", tmp=False) or "").startswith(f"git won't write '{path}' from the producer's repo:")
+
+
+@pytest.mark.parametrize(("line", "path"), [
+    ("error: unable to create file docs/a b/c.csv: Filename too long", "docs/a b/c.csv"),
+    ("fatal: cannot create directory at 'docs/a b': Filename too long", "docs/a b"),
+    ("error: cannot stat 'docs/a b': File name too long", "docs/a b"),
+])
+def test_a_name_too_long_here_is_named_in_each_of_gits_words(line: str, path: str) -> None:
+    """git's three lines for a path the OS calls too long (its formats for a
+    file, a folder and a stat), in Windows' words ("Filename too long") and
+    the C library's elsewhere. Mutation: drop any one of the three -> that
+    row reads as the producer's, red."""
+    from mintd.errors import failed_here_hint
+
+    hint = failed_here_hint(f"{line}\nfatal: unable to checkout working tree\n", "/tmp", tmp=False)
+    assert hint == f"git won't write '{path}' {_TOO_LONG}"
+
+
+def test_a_clone_onto_a_full_disk_names_the_folder_not_the_network(tmp_path: Path) -> None:
+    """git's real words for a full disk. That was an unreachable producer. It
+    names the folder the clone went into and how to clone elsewhere.
+    Mutation: drop the `failed_here_hint` check in `_clone_failure` -> red."""
+    from mintd.data import _clone_failure
+    from mintd.errors import CloneFailedHere
+
+    dest = tmp_path / "data_demo"
+    failed = GitOpError(["git", "clone", "https://github.com/example-lab/demo", str(dest)], GIT_DISK_FULL)
+    err = _clone_failure(failed, repo_url="https://github.com/example-lab/demo", rev=None, dest=dest)
+    assert isinstance(err, CloneFailedHere), err
+    assert err.hint == f"the disk holding {tmp_path} is full\nfree space there, or clone to a disk with room: --dest <dir>"
+
+
+def test_a_full_disk_at_the_producer_is_not_this_computers(tmp_path: Path) -> None:
+    """git's real words when the producer's own disk is full, which it passes
+    on as `remote:` lines. That read as this computer's full disk, with the
+    advice to free space here. It reads as an unreachable producer, as it did
+    before. Mutation: match "No space left on device" on a `remote:` line -> red."""
+    from mintd.data import _clone_failure
+
+    dest = tmp_path / "data_demo"
+    failed = GitOpError(["git", "clone", "https://github.com/example-lab/demo", str(dest)], GIT_REMOTE_DISK_FULL)
+    err = _clone_failure(failed, repo_url="https://github.com/example-lab/demo", rev=None, dest=dest)
+    assert isinstance(err, ProducerError) and err.reason == ProducerError.Reason.UNREACHABLE, err
 
 
 def test_clone_all_with_path_is_a_usage_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

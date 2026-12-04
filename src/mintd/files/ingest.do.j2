@@ -77,10 +77,19 @@ program define main
             log_message "Processing: `file'"
             * ------------------------------------------------------------------
             * CUSTOMIZE: read each raw format, normalize, write to intermediate.
-            *   import delimited "$RAW_DIR/`file'", clear
+            *   import delimited "$RAW_DIR/`file'", clear stringcols(_all)
             *   use "$RAW_DIR/file.dta", clear
             * ------------------------------------------------------------------
-            import delimited "$RAW_DIR/`file'", clear
+            import delimited "$RAW_DIR/`file'", clear stringcols(_all)
+            * Read as text, then typed: a column stays text if any value has a
+            * leading zero (09001) or 16 or more digits (a long ID a double would
+            * round), and becomes numbers otherwise. The type follows the data, so
+            * it can change between releases; to keep a column as text in every
+            * release, skip it in this loop: if "`v'" == "zip" continue
+            foreach v of varlist _all {
+                quietly count if ustrregexm(`v', "^\s*[+-]?(0[0-9]|[0-9]{16})")
+                if r(N) == 0 quietly destring `v', replace
+            }
             log_message "  Loaded `c(N)' rows, `c(k)' columns"
 
             parse_and_clean

@@ -253,19 +253,24 @@ def test_single_part_object_etag_equals_md5(producer_bucket):
 # Step 2 — end-to-end researcher journey.
 # --------------------------------------------------------------------------
 
-def test_rescue_end_to_end_materializes_import(producer_bucket, tmp_path):
+@pytest.mark.parametrize("cache_at", ["the-default", "a-configured-dir"])
+def test_rescue_end_to_end_materializes_import(producer_bucket, tmp_path, cache_at):
+    """The rescue seeds the cache dvc checks out from, `cache.dir` when one is set.
+    Mutation: seed `.dvc/cache` whatever the config says -> a-configured-dir, red."""
     s3, bucket = producer_bucket
     objs = _seed_objects(s3, bucket)
     producer = tmp_path / "producer"
     sha = _git_repo(producer, {".dvc/config": PRODUCER_CONFIG})
     consumer = tmp_path / "consumer"
     entries = _entries(objs)
-    cache = consumer / ".dvc" / "cache"
+    cache = consumer / ".dvc" / "cache" if cache_at == "the-default" else tmp_path / "elsewhere"
     # Field state: a failed dvc pull left the .dir manifest cached (source c),
     # but none of the blobs.
     dir_md5 = ensure_dir_manifest(cache, entries)
     total = len(objs["big"][0]) + len(objs["small"][0])
     _consumer(consumer, str(producer), sha, dir_md5, total)
+    if cache_at == "a-configured-dir":
+        (consumer / ".dvc" / "config.local").write_text(f"[cache]\n    dir = {cache.as_posix()}\n")
 
     fake = _FakeDvcOps()
     fake.workspace = consumer
@@ -796,3 +801,32 @@ def test_a_producer_pointer_naming_a_path_twice_is_refused_naming_the_producer_f
     with pytest.raises(PointerCutShort, match=r"data/final\.dvc in https://h/r at 1234567 is cut short or damaged: "
                                               r"the file list of data/final lists a path twice, which dvc never writes"):
         _entries_from_producer_pointer(_dep(repo="https://h/r", pin="1234567abc"), producer, fetcher=_F())
+
+
+def test_a_full_disk_reading_the_producer_is_this_computers_failure_not_an_unreachable_repo(monkeypatch):
+    """GitHub turns `git archive` away, so reading the producer's `.dvc/config`
+    clones into a temporary folder, and the disk is full. The rescue said
+    "could not reach the producer repo", with the network and account hint;
+    it says the disk is full, as a result, not a raise. Mutation: drop the
+    `except CloneFailedHere` in `_resolve_producer` -> it raises, red."""
+    import tempfile
+
+    from mintd._producer_git_ops import GitArchiveFetcher
+    from tests._harness.access import answer_access_check, is_access_check
+    from tests._harness.failed_here import GIT_DISK_FULL, GITHUB_NO_ARCHIVE
+
+    def git(argv, **kwargs):
+        if is_access_check(argv):  # answered, not run: a slow gh on the runner read as "didn't answer in time"
+            return answer_access_check(argv)
+        stderr = GITHUB_NO_ARCHIVE if "archive" in argv else GIT_DISK_FULL
+        return subprocess.CompletedProcess(argv, 128, stdout="" if kwargs.get("text") else b"",
+                                           stderr=stderr if kwargs.get("text") else stderr.encode())
+
+    monkeypatch.setattr("mintd._producer_git_ops.subprocess.run", git)
+    dep = _dep(repo="https://github.com/example-lab/demo", pin="a" * 40)
+    producer, failed = _resolve_producer(dep, fetcher=GitArchiveFetcher(), aws_profile_name=None, cache={})
+
+    assert producer is None and failed is not None and not failed.ok
+    assert "No space left on device" in failed.reason and "could not reach" not in failed.reason
+    assert failed.hint == (f"the disk holding {tempfile.gettempdir()} is full\n"
+                           "free space there, or set TMPDIR to a folder on a disk with room")
