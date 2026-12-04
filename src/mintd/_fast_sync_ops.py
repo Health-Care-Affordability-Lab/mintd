@@ -69,6 +69,8 @@ def _check_dvc() -> tuple[bool, str | None]:
             env=dvc_env(),
             capture_output=True,
             text=True,
+            encoding="utf-8",  # as dvc_env has dvc write it
+            errors="replace",
             timeout=5,
             check=False,
         )
