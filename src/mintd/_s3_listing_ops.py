@@ -45,6 +45,19 @@ class NoS3Listing(S3ListingError):
 
 _NOT_S3 = "sign in to the network if it asks, or check the endpoint"
 
+#: How S3's own XML opens, with or without its declaration.
+_S3_XML = (b"<?xml", b"<Error", b"<ListBucketResult", b"<ListVersionsResult")
+
+def _not_a_listing(headers: Any, *, bucket: str, endpoint: str) -> NoS3Listing:
+    kind = (headers.get("content-type") or "").strip() or "no content type"
+    return NoS3Listing(f"the S3 endpoint {endpoint} answered the listing of bucket {bucket!r} with something "
+                       f"that isn't an S3 listing ({kind})", hint=_NOT_S3)
+
+def _redirected(headers: Any, *, bucket: str, endpoint: str) -> NoS3Listing:
+    where = headers.get("location") or "an address it didn't give"
+    return NoS3Listing(f"the S3 endpoint {endpoint} redirected the listing of bucket {bucket!r} to {where}",
+                       hint=_NOT_S3)
+
 def _normalise_sub_path(sub_path: Optional[str]) -> str:
     if sub_path is None:
         return ""
@@ -65,8 +78,10 @@ def _listing_error(e: Exception, *, bucket: str, endpoint: str) -> S3ListingErro
             f"the S3 endpoint {endpoint} did not answer when listing bucket {bucket!r} ({type(e).__name__})")
     code = e.response["Error"]["Code"]
     status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+    if 300 <= status < 400:  # one botocore didn't follow, as it follows S3's region redirect
+        return _redirected(e.response["ResponseMetadata"].get("HTTPHeaders", {}), bucket=bucket, endpoint=endpoint)
     if status >= 500:
-        said = f"HTTP {status}" + ("" if code == str(status) else f" {code}")
+        said = f"HTTP {status}" + ("" if not code or code == str(status) else f" {code}")
         return NoS3Listing(f"the S3 endpoint {endpoint} answered the listing of bucket {bucket!r} with an error ({said})",
                            hint="the fault is on storage's side: try again later, or ask who runs it")
     if code in ("NoSuchBucket", "404"):
@@ -81,10 +96,21 @@ def _pages(paginator: Any, kwargs: dict[str, Any], *, bucket: str, endpoint: str
     a wrong host's) as an empty listing."""
     for page in paginator.paginate(**kwargs):
         if "Name" not in page:
-            kind = page.get("ResponseMetadata", {}).get("HTTPHeaders", {}).get("content-type", "no content type")
-            raise NoS3Listing(f"the S3 endpoint {endpoint} answered the listing of bucket {bucket!r} with something "
-                              f"that isn't an S3 listing ({kind})", hint=_NOT_S3)
+            raise _not_a_listing(page.get("ResponseMetadata", {}).get("HTTPHeaders", {}), bucket=bucket,
+                                 endpoint=endpoint)
         yield page
+
+def _refuse_a_page(*, bucket: str, endpoint: str) -> Callable[..., None]:
+    """A ``needs-retry`` handler for the listing calls. botocore turns a 200
+    it can't read as XML into a 500 and retries it, for S3's cut-off replies,
+    so a sign-in page in HTML read as storage's fault. The raw reply keeps its
+    200: one that doesn't open as S3's XML is a page, and a real 5xx is left."""
+    def refuse(response: Any = None, **_: Any) -> None:
+        http = response[0] if response else None
+        if (http is not None and getattr(http.raw, "status", None) == 200 and http.status_code != 200
+                and not http.content.lstrip().startswith(_S3_XML)):
+            raise _not_a_listing(http.headers, bucket=bucket, endpoint=endpoint)
+    return refuse
 
 def _refuse_a_chased_redirect(*, bucket: str, endpoint: str) -> Callable[..., None]:
     """A ``needs-retry`` handler for HeadBucket. botocore follows S3's region
@@ -95,10 +121,22 @@ def _refuse_a_chased_redirect(*, bucket: str, endpoint: str) -> Callable[..., No
     def refuse(response: Any = None, **_: Any) -> None:
         http = response[0] if response else None
         if http is not None and 300 <= http.status_code < 400 and "x-amz-bucket-region" not in http.headers:
-            where = http.headers.get("location") or "an address it didn't give"
-            raise NoS3Listing(f"the S3 endpoint {endpoint} redirected the listing of bucket {bucket!r} to {where}",
-                              hint=_NOT_S3)
+            raise _redirected(http.headers, bucket=bucket, endpoint=endpoint)
     return refuse
+
+def _refusing(s3: Any, *, bucket: str, endpoint: str) -> Callable[[], None]:
+    """Puts the listing's handlers on ``s3`` and returns what takes them off: the
+    client may be the caller's, lent again."""
+    page = _refuse_a_page(bucket=bucket, endpoint=endpoint)
+    handlers = [("needs-retry.s3.HeadBucket", _refuse_a_chased_redirect(bucket=bucket, endpoint=endpoint)),
+                ("needs-retry.s3.ListObjectsV2", page), ("needs-retry.s3.ListObjectVersions", page)]
+    for event, handler in handlers:
+        s3.meta.events.register_first(event, handler)
+
+    def off() -> None:
+        for event, handler in handlers:
+            s3.meta.events.unregister(event, handler)
+    return off
 
 def list_product_objects(
     *,
@@ -117,7 +155,7 @@ def list_product_objects(
 
     remote_cfg = {"endpoint": endpoint}
     s3 = s3_client_factory(remote_cfg, aws_profile_name)
-    s3.meta.events.register_first("needs-retry.s3.HeadBucket", _refuse_a_chased_redirect(bucket=bucket, endpoint=endpoint))
+    off = _refusing(s3, bucket=bucket, endpoint=endpoint)
 
     listing: List[S3Object] = []
     kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": effective_prefix}
@@ -186,6 +224,8 @@ def list_product_objects(
                     ))
     except _LISTING_FAILURES as e:
         raise _listing_error(e, bucket=bucket, endpoint=endpoint) from e
+    finally:
+        off()
 
     # Lexicographic sort: directories first then files (existing UX).
     listing.sort(key=lambda o: (not o.is_dir, o.key))
