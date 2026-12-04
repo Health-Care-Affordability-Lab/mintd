@@ -40,10 +40,11 @@ class Owner(StrEnum):
     - REGISTRY: the catalog registry's. Set when a product joins and changed
       only by a reviewed registry change: project.name, .type and
       .full_name, and all of repository, access_control, storage and
-      governance. Also the stamps: status.last_updated and
-      status.last_published_version, which a catalog rebuild derives from the
-      product's commit and its release tag, and outputs[].last_published,
-      which nothing writes any more.
+      governance. Also the stamps: status.last_updated, which a catalog
+      rebuild takes from the product's commit; status.last_published_version,
+      which it takes from the product's mint.version once `mintd release` has
+      marked it (the product's own copy of this field is that marker); and
+      outputs[].last_published, which nothing writes any more.
     """
     USER = "user"
     MINTD = "mintd"
@@ -76,7 +77,7 @@ _RELEASE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 def release_tuple(version: str) -> tuple[int, int, int] | None:
     """A release version as (major, minor, patch): plain MAJOR.MINOR.PATCH, as `mint.version` holds and
-    `mintd release` tags; None for anything else. `release` and a catalog rebuild compare versions with it."""
+    `mintd release` writes; None for anything else. `release` and a catalog rebuild compare versions with it."""
     found = _RELEASE.match(version or "")
     return (int(found[1]), int(found[2]), int(found[3])) if found else None
 

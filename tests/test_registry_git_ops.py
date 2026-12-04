@@ -35,7 +35,6 @@ from mintd._registry_git_ops import (
 from mintd.check import _git_error_summary
 
 from tests._harness.git import _git
-from tests._harness.producer import LocalProducer
 
 
 def _seed_update_branch(remote: Path, work: Path, *, with_pending: bool) -> None:
@@ -84,6 +83,27 @@ def test_push_branch_raises_registry_branch_exists_on_non_fast_forward(
         ops.push_branch(cache, "update/x")
     assert exc.value.branch == "update/x"
     assert isinstance(exc.value, GitOpError)
+
+
+@pytest.mark.parametrize("push", ["push_branch", "delete_remote_branch"])
+def test_no_registry_push_sends_a_tag_under_push_follow_tags(
+    tmp_path: Path, remote_registry_empty: Path, push: str,
+) -> None:
+    """With push.followTags, git also sends every annotated tag the pushed
+    commits reach, on a --delete too; mintd never pushes a tag. Mutation: drop
+    --no-follow-tags from either push -> the tag on origin, red."""
+    cache = _shallow_cache(remote_registry_empty, tmp_path / "cache")
+    ops = SubprocessRegistryGitOps()
+    ops.checkout_new_branch(cache, "update/x")
+    (cache / "entry.yaml").write_text("x\n", encoding="utf-8")
+    ops.commit_all(cache, "Update x")
+    if push == "delete_remote_branch":
+        ops.push_branch(cache, "update/x")  # before the tag, so only the delete could send it
+    _git(["config", "push.followTags", "true"], cwd=cache)
+    _git(["tag", "-a", "v9.9.9", "-m", "a local tag"], cwd=cache)
+
+    getattr(ops, push)(cache, "update/x")
+    assert _git(["tag", "--list"], cwd=remote_registry_empty).strip() == ""
 
 
 def test_push_branch_leaves_other_failures_as_plain_git_op_error(
@@ -803,6 +823,69 @@ def test_push_to_types_a_rival_commit_and_leaves_a_hook_plain(tmp_path: Path) ->
     assert not isinstance(excinfo.value, GitPushRejected)
 
 
+def test_push_to_sets_the_upstream_only_when_asked(tmp_path: Path) -> None:
+    """Release and data push on a new branch leave it tracking origin's.
+    Mutation: drop `-u` -> no upstream, red."""
+    repo = _repo(tmp_path)
+    origin = _with_origin(tmp_path, repo)
+    ops = SubprocessRegistryGitOps()
+    for branch, upstream in (("plain", False), ("tracked", True)):
+        _git(["switch", "-q", "-c", branch, "main"], cwd=repo)
+        ops.push_to(repo, "origin", f"refs/heads/{branch}", set_upstream=upstream)
+        assert _git(["rev-parse", branch], cwd=origin) == _git(["rev-parse", "HEAD"], cwd=repo)
+        tracks = _git(["for-each-ref", "--format=%(upstream:short)", f"refs/heads/{branch}"], cwd=repo).strip()
+        assert tracks == (f"origin/{branch}" if upstream else "")
+
+
+def test_commit_text_reads_a_file_as_a_commit_holds_it(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    first = _git(["rev-parse", "HEAD"], cwd=repo).strip()
+    (repo / "seed.txt").write_text("changed\n")
+    _git(["commit", "-q", "-am", "change"], cwd=repo)
+    ops = SubprocessRegistryGitOps()
+    assert ops.commit_text(repo, first, "seed.txt") == "seed\n"
+    assert ops.head_text(repo, "seed.txt") == "changed\n"
+    assert ops.commit_text(repo, first, "missing.txt") is None
+
+
+def test_switch_new_branch_never_resets_one_that_exists(tmp_path: Path) -> None:
+    """Mutation: `checkout -B` -> taken moves to HEAD, red."""
+    repo = _repo(tmp_path)
+    old = _git(["rev-parse", "HEAD"], cwd=repo).strip()
+    _git(["branch", "taken"], cwd=repo)
+    _git(["commit", "-q", "--allow-empty", "-m", "later"], cwd=repo)
+    ops = SubprocessRegistryGitOps()
+    with pytest.raises(GitOpError):
+        ops.switch_new_branch(repo, "taken")
+    assert _git(["rev-parse", "taken"], cwd=repo).strip() == old
+    ops.switch_new_branch(repo, "fresh")
+    assert _git(["symbolic-ref", "--short", "HEAD"], cwd=repo).strip() == "fresh"
+
+
+def test_branch_exists_says_where_and_raises_when_origin_cant_answer(tmp_path: Path) -> None:
+    """Mutation: read a failed ls-remote as no branch -> red."""
+    repo = _repo(tmp_path)
+    _with_origin(tmp_path, repo)
+    _git(["branch", "here-only"], cwd=repo)
+    _git(["push", "-q", "origin", "HEAD:refs/heads/origin-only"], cwd=repo)
+    ops = SubprocessRegistryGitOps()
+    assert [ops.branch_exists(repo, b) for b in ("here-only", "origin-only", "nowhere")] == ["here", "on origin", None]
+    _git(["remote", "set-url", "origin", str(tmp_path / "missing.git")], cwd=repo)
+    with pytest.raises(GitOpError):
+        ops.branch_exists(repo, "nowhere")
+
+
+def test_remote_url_and_count_ahead(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    origin = _with_origin(tmp_path, repo)
+    base = _git(["rev-parse", "HEAD"], cwd=repo).strip()
+    for n in ("one", "two"):
+        _git(["commit", "-q", "--allow-empty", "-m", n], cwd=repo)
+    ops = SubprocessRegistryGitOps()
+    assert ops.remote_url(repo, "origin") == str(origin) and ops.remote_url(repo, "gone") is None
+    assert ops.count_ahead(repo, base) == 2 and ops.count_ahead(repo, base, "refs/heads/nope") is None
+
+
 def test_remote_default_branch_asks_the_remote(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _with_origin(tmp_path, repo)
@@ -810,55 +893,6 @@ def test_remote_default_branch_asks_the_remote(tmp_path: Path) -> None:
     assert ops.remote_default_branch(repo, "origin") == "main"
     _git(["remote", "add", "gone", str(tmp_path / "missing.git")], cwd=repo)
     assert ops.remote_default_branch(repo, "gone") is None
-
-
-def test_push_with_tag_sends_the_commit_and_its_tag_or_neither(
-    tmp_path: Path, local_producer: LocalProducer,
-) -> None:
-    """A teammate pushed first, so origin refuses the branch. The tag must be
-    refused with it, or it goes public on a commit `main` never got. Then the
-    recovery release's hint gives: rebase, delete the stale tag, tag again.
-    Mutation: drop `--atomic` -> origin lists v0.1.1 after the refused push."""
-    me = tmp_path / "me"
-    _git(["clone", "-q", local_producer.url, str(me)])
-    teammate = local_producer.commit_more("a teammate pushed first")
-    (me / "bump.txt").write_text("bump\n")
-    _git(["add", "bump.txt"], cwd=me)
-    _git(["commit", "-q", "-m", "bump"], cwd=me)
-    _git(["tag", "-a", "v0.1.1", "-m", "v0.1.1"], cwd=me)
-    ops = SubprocessRegistryGitOps()
-
-    with pytest.raises(GitOpError):
-        ops.push_with_tag(me, "v0.1.1")
-    assert local_producer.remote_tags() == []
-    assert _git(["rev-parse", "main"], cwd=local_producer.bare).strip() == teammate
-
-    # A rebase leaves the tag on the old commit: release's tag step would
-    # call it a collision, so the stale tag has to go before the rerun.
-    _git(["pull", "-q", "--rebase"], cwd=me)
-    assert ops.local_tag_target(me, "v0.1.1") != _git(["rev-parse", "HEAD"], cwd=me).strip()
-    _git(["tag", "-d", "v0.1.1"], cwd=me)
-    _git(["tag", "-a", "v0.1.1", "-m", "v0.1.1"], cwd=me)
-    ops.push_with_tag(me, "v0.1.1")
-    assert local_producer.resolve_remote_tag("v0.1.1") == _git(
-        ["rev-parse", "main"], cwd=local_producer.bare
-    ).strip()
-
-
-def test_push_with_tag_sends_only_the_tag_it_names(tmp_path: Path) -> None:
-    """A tag a refused push left on an earlier commit stays home: only the
-    release's own tag goes. Mutation: push with `--follow-tags` -> origin
-    lists v0.1.0 too."""
-    repo = _repo(tmp_path)
-    origin = _with_origin(tmp_path, repo)
-    _git(["tag", "-a", "v0.1.0", "-m", "stale"], cwd=repo)
-    (repo / "next.txt").write_text("next\n")
-    _git(["add", "next.txt"], cwd=repo)
-    _git(["commit", "-q", "-m", "next"], cwd=repo)
-    _git(["tag", "-a", "v0.1.1", "-m", "v0.1.1"], cwd=repo)
-    SubprocessRegistryGitOps().push_with_tag(repo, "v0.1.1")
-    assert _git(["tag", "--list"], cwd=origin).split() == ["v0.1.1"]
-    assert _git(["rev-parse", "main"], cwd=origin) == _git(["rev-parse", "HEAD"], cwd=repo)
 
 
 def test_remote_tag_target_names_the_commit_of_each_kind_of_tag(tmp_path: Path) -> None:
@@ -881,7 +915,6 @@ def test_remote_tag_target_names_the_commit_of_each_kind_of_tag(tmp_path: Path) 
     ops = SubprocessRegistryGitOps()
     assert ops.remote_tag_target(repo, "v0.1.0", "v0.2.0", "v9.9.9") == {
         "v0.1.0": first, "v0.2.0": second, "v9.9.9": None}
-    assert ops.local_tag_target(repo, "v0.1.0") == first and ops.local_tag_target(repo, "v9.9.9") is None
     _git(["remote", "set-url", "origin", str(tmp_path / "missing.git")], cwd=repo)
     with pytest.raises(GitOpError):
         ops.remote_tag_target(repo, "v0.1.0")

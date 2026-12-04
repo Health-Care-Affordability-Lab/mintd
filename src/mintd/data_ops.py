@@ -1300,7 +1300,8 @@ def commit_pushed_pointers(
     from HEAD (a person mid-edit decides what goes in). The commit names its
     paths, so nothing else is swept in; the push goes to the branch's
     upstream of the same name, as git's own ``push.default=simple`` requires,
-    with an explicit refspec, and never pulls, rebases or forces.
+    or to origin under the branch's name when it has none (it then tracks
+    that), with an explicit refspec, and never pulls, rebases or forces.
 
     ``frozen`` (``pointer -> sha256``) is what the post-push check judged.
     A pointer whose bytes differ from it now is not committed; and after the
@@ -1402,13 +1403,10 @@ def commit_pushed_pointers(
                 "(a commit hook?); it stays local",
                 hint="inspect it (git show), then git push",
             )
-    if info.remote is None or info.merge_ref is None:
-        return PointerCommit(
-            "push_failed", pts, reason=f"{info.branch} has no upstream", commit=sha,
-            hint=f"git push -u origin {info.branch}",
-        )
+    # A branch with no upstream (one just made with git switch -c) goes to origin under its own name, and tracks it.
+    remote, ref = info.remote or "origin", info.merge_ref or f"refs/heads/{info.branch}"
     try:
-        git_ops.push_to(root, info.remote, info.merge_ref)
+        git_ops.push_to(root, remote, ref, set_upstream=info.merge_ref is None)
     except GitPushRejected:
         return PointerCommit(
             "push_failed", pts, reason="the remote branch has commits this clone does not",
@@ -1416,13 +1414,13 @@ def commit_pushed_pointers(
         )
     except GitOpError as exc:
         return PointerCommit("push_failed", pts, reason=_last_line(exc), commit=sha, hint=specific_hint(exc) or "git push")
-    upstream = info.merge_ref.removeprefix("refs/heads/")
+    upstream = ref.removeprefix("refs/heads/")
     note = None
-    reads = git_ops.remote_default_branch(root, info.remote)
+    reads = git_ops.remote_default_branch(root, remote)
     if reads and reads != upstream:
         note = f"importers read {reads}: they see this once {upstream} merges into {reads}"
     return PointerCommit(
-        "pushed", pts, commit=sha, pushed_to=f"{info.remote}/{upstream}",
+        "pushed", pts, commit=sha, pushed_to=f"{remote}/{upstream}",
         earlier=info.ahead or 0, note=note,
     )
 

@@ -106,7 +106,7 @@ mintd data push
 # Check metadata.json, that importers can get every declared output, and that S3 holds every pinned version:
 mintd check
 
-# Add the product to the catalog once (this opens a PR); later, tag a version importers can name with --rev:
+# Add the product to the catalog once (this opens a PR); later, set a version (it pushes a branch to merge):
 mintd register
 mintd release
 ```
@@ -195,7 +195,7 @@ mintd share    put|get                             Ephemeral per-user file hando
 mintd enclave  add|remove|bump|pull|package|verify|list   package: incremental, --resend re-ships
 mintd register [path]                             Add this project to the catalog (opens a pull request)
 mintd registry status|sync|rebuild                Catalog operations; rebuild: each entry from its product
-mintd release  [patch|minor|major|X.Y.Z] [--dry-run]   Tag a version: metadata.json, commit, tag, push
+mintd release  [patch|minor|major|X.Y.Z] [--dry-run]   Set a version on a branch, push it, print the PR link
 mintd config   show|setup|validate
 mintd update   metadata [path]                    Migrate v1 metadata.json → v2
 ```
