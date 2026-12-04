@@ -85,6 +85,27 @@ def test_push_branch_raises_registry_branch_exists_on_non_fast_forward(
     assert isinstance(exc.value, GitOpError)
 
 
+@pytest.mark.parametrize("push", ["push_branch", "delete_remote_branch"])
+def test_no_registry_push_sends_a_tag_under_push_follow_tags(
+    tmp_path: Path, remote_registry_empty: Path, push: str,
+) -> None:
+    """With push.followTags, git also sends every annotated tag the pushed
+    commits reach, on a --delete too; mintd never pushes a tag. Mutation: drop
+    --no-follow-tags from either push -> the tag on origin, red."""
+    cache = _shallow_cache(remote_registry_empty, tmp_path / "cache")
+    ops = SubprocessRegistryGitOps()
+    ops.checkout_new_branch(cache, "update/x")
+    (cache / "entry.yaml").write_text("x\n", encoding="utf-8")
+    ops.commit_all(cache, "Update x")
+    if push == "delete_remote_branch":
+        ops.push_branch(cache, "update/x")  # before the tag, so only the delete could send it
+    _git(["config", "push.followTags", "true"], cwd=cache)
+    _git(["tag", "-a", "v9.9.9", "-m", "a local tag"], cwd=cache)
+
+    getattr(ops, push)(cache, "update/x")
+    assert _git(["tag", "--list"], cwd=remote_registry_empty).strip() == ""
+
+
 def test_push_branch_leaves_other_failures_as_plain_git_op_error(
     tmp_path: Path, remote_registry_empty: Path,
 ) -> None:
