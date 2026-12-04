@@ -7,7 +7,8 @@
 - Pass: no upload or download for it, and every other pointer is handled
   normally; plain `mintd check` exits 1, names the pointer and says push
   skips it; `mintd release` exits 1 and tags nothing.
-- Catches: ignored pointers pushed, pulled or flagged (the bug fixed in #74).
+- Catches: a tracked pointer push skips, reported nowhere; or ignored
+  pointers pushed or pulled (the bug fixed in #74).
 """
 
 from __future__ import annotations
