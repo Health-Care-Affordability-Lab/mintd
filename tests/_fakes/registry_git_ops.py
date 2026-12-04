@@ -87,6 +87,9 @@ class _FakeRegistryGitOps:
     def fetch(self, repo_dir: Path) -> None:
         self._git(["fetch", "origin"], cwd=repo_dir)
 
+    def set_origin(self, repo_dir: Path, url: str) -> None:
+        self._git(["remote", "set-url", "origin", url], cwd=repo_dir)
+
     def require_github_access(self, work_dir: Path, remote: str = "origin", *, push: bool = False) -> None:
         self.access_checks.append((Path(work_dir), remote, push))
 
