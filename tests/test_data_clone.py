@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -1286,6 +1287,37 @@ def test_a_clone_onto_a_full_disk_names_the_folder_not_the_network(tmp_path: Pat
     err = _clone_failure(failed, repo_url="https://github.com/example-lab/demo", rev=None, dest=dest)
     assert isinstance(err, CloneFailedHere), err
     assert err.hint == f"the disk holding {tmp_path} is full\nfree space there, or clone to a disk with room: --dest <dir>"
+
+
+@pytest.mark.skipif(sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="a folder's write bit, which root ignores")
+def test_a_clone_into_a_dest_this_account_cant_write_names_the_folder_not_the_producer(tmp_path: Path) -> None:
+    """Real git, into a --dest whose folder this account can't write: git's "Permission denied" read as an
+    unreachable producer. Mutation: drop the can't-write case in `failed_here_hint` -> red."""
+    import subprocess
+
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+    from mintd.data import _clone_failure
+    from mintd.errors import CloneFailedHere
+
+    producer, seed = tmp_path / "producer.git", tmp_path / "seed"
+    subprocess.run(["git", "init", "-q", "--bare", str(producer)], check=True)
+    subprocess.run(["git", "init", "-q", str(seed)], check=True)
+    (seed / "README").write_text("x\n")
+    for args in (["add", "README"], ["commit", "-qm", "x"], ["push", "-q", str(producer), "HEAD:main"]):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=seed, check=True)
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o555)
+    dest = locked / "data_demo"
+    try:
+        with pytest.raises(GitOpError) as failed:
+            SubprocessRegistryGitOps().clone(str(producer), dest)
+    finally:
+        locked.chmod(0o755)
+
+    err = _clone_failure(failed.value, repo_url=str(producer), rev=None, dest=dest)
+    assert isinstance(err, CloneFailedHere), err
+    assert err.hint == f"this account can't write in {locked}\ncheck the permissions there"
 
 
 def test_a_full_disk_at_the_producer_is_not_this_computers(tmp_path: Path) -> None:

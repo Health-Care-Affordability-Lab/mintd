@@ -1,0 +1,1 @@
++14: a failed git call says what to check (this computer, the network, or access to the repository) for any host, not GitHub access alone

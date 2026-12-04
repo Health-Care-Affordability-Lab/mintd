@@ -19,6 +19,7 @@ import pytest
 
 from mintd import _producer_git_ops, cli
 from tests._harness.access import clear_access_caches
+from tests._harness.failed_here import GIT_DISK_FULL
 from mintd._config import Timeouts
 from mintd._dvc_ops import DvcImportRepoUnreachable, DvcPullRefused, SubprocessDvcOps
 from mintd._registry_git_ops import (
@@ -27,7 +28,7 @@ from mintd._registry_git_ops import (
     GitHubAccessMissing,
     GitOpError,
     SubprocessRegistryGitOps,
-    _unreachable_hint,
+    _failure_hint,
     github_access_hint,
     require_github_access,
 )
@@ -333,9 +334,159 @@ def test_github_hiding_a_repo_from_the_account_gets_the_account_hint(github: Git
     github.ready("bob-personal", "alice-lab")
     github.can_see("alice-lab")
     stderr = "remote: Repository not found.\nfatal: repository 'https://github.com/example-lab/demo/' not found"
-    hint = _unreachable_hint(_REPO, stderr, cwd=None) or ""
+    hint = _failure_hint(_REPO, stderr, cwd=None, folder="/tmp") or ""
     assert "run `gh auth switch -u alice-lab`" in hint
     assert NETWORK_TOO in hint
+
+
+# A failed git call's hint names its first cause: this computer, then the network, then access.
+_REGISTRY = "https://example.invalid/lab/registry.git"
+#: GitHub's answer to an account it hides a private repo from.
+_HIDDEN = "remote: Repository not found.\nfatal: repository 'https://github.com/example-lab/demo/' not found\n"
+
+
+def _stand_in_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str, stderr: str = "", *,
+                  hangs: bool = False) -> None:
+    """A git on PATH whose ``fails`` subcommand prints ``stderr`` and exits 128 (or, ``hangs``, never ends); every
+    other call, mintd's ``ls-remote --get-url`` for a remote's URL among them, is the real git's."""
+    real = shutil.which("git")
+    stand_in = tmp_path / "stand-in"
+    stand_in.mkdir()
+    (stand_in / "said").write_text(stderr)
+    end = "exec sleep 30" if hangs else f"cat '{stand_in}/said' >&2; exit 128"
+    (stand_in / "git").write_text(f'#!/bin/sh\ncase " $* " in *" --get-url "*) ;; *" {fails} "*) {end};; esac\nexec "{real}" "$@"\n')
+    (stand_in / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stand_in}{os.pathsep}{os.environ['PATH']}")
+
+
+def _clone_fails(url: str, dest: Path) -> GitOpError:
+    with pytest.raises(GitOpError) as failed:
+        SubprocessRegistryGitOps().clone(url, dest)
+    return failed.value
+
+
+@pytest.mark.usefixtures("github")
+def test_a_registry_off_github_that_cant_be_reached_gets_network_advice_not_gh(tmp_path: Path) -> None:
+    """Every https call here meets a closed port. The URL, password and all, is the registry's; the hint names it
+    without the password. Mutations: drop the network check -> the GitHub class hint, red; show the URL as git
+    has it -> the password, red."""
+    failed = _clone_fails("https://someone:made-up-pw@example.invalid/lab/registry.git", tmp_path / "registry")
+
+    assert "Failed to connect" in failed.stderr, failed.stderr  # curl's words, before "Couldn't" or "Could not connect"
+    assert failed.hint == f"check your network, then the repository's URL:\n{_REGISTRY}"
+
+
+def test_a_registry_on_github_that_the_network_cant_reach_gets_network_advice_first(github: GitHub) -> None:
+    """No account advice for a network that didn't carry the call. Mutation: ask about access before the
+    network -> the account hint, red."""
+    github.ready()
+    failed = _clone_fails(f"{_REPO}.git", github.config.parent / "registry")
+
+    assert failed.hint == f"check your network, then the repository's URL:\n{_REPO}.git"
+
+
+@pytest.mark.usefixtures("github")
+def test_a_fetch_that_times_out_gets_network_advice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server that never answers: the call ends at the fast timeout. Mutation: raise the timeout without the
+    hint, as before -> the GitHub class hint, red."""
+    from mintd._config import Timeouts
+
+    clone = tmp_path / "registry"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", _REGISTRY], check=True)
+    _stand_in_git(tmp_path, monkeypatch, "fetch", hangs=True)
+
+    with pytest.raises(GitOpError) as failed:
+        SubprocessRegistryGitOps(timeouts=Timeouts(fast=0.5)).fetch(clone)
+
+    assert failed.value.stderr == "timed out after 0.5s"
+    assert failed.value.hint == f"check your network, then the repository's URL:\n{_REGISTRY}"
+
+
+@pytest.mark.usefixtures("github")
+@pytest.mark.parametrize(("url", "said"), [
+    (_REGISTRY, f"fatal: Authentication failed for '{_REGISTRY}/'\n"),
+    ("ssh://git@example.invalid/lab/registry.git",
+     "git@example.invalid: Permission denied (publickey).\nfatal: Could not read from remote repository.\n"),
+])
+def test_a_registry_off_github_that_turns_git_away_gets_git_access_advice_not_gh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str, said: str,
+) -> None:
+    """The host answered and refused. An SSH refusal is the host's "Permission denied", not this computer's.
+    Mutations: leave a host off GitHub to the class hint -> red; read any "Permission denied" as this computer's
+    -> the SSH row, red."""
+    _stand_in_git(tmp_path, monkeypatch, "clone", said)
+
+    failed = _clone_fails(url, tmp_path / "registry")
+
+    assert failed.hint == f"check your access to the repository:\ngit ls-remote {url}"
+
+
+@pytest.mark.usefixtures("github")
+@pytest.mark.parametrize(("said", "hint"), [
+    (GIT_DISK_FULL, "the disk holding {folder} is full\nfree space there"),
+    ("error: invalid path 'catalog/data/a:b.yaml'\nfatal: unable to checkout working tree\n",
+     "git won't write 'catalog/data/a:b.yaml' from its repo:\nits name isn't valid on this computer\n"
+     "ask whoever keeps it to rename it"),
+])
+def test_a_registry_clone_that_fails_on_this_computer_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: str, hint: str,
+) -> None:
+    """#178's words for this computer's failure, without the producer's remedies (`--dest`, TMPDIR, "ask the
+    producer"). Mutations: drop the check for this computer -> the GitHub class hint, red; give the producer's
+    remedies -> red."""
+    _stand_in_git(tmp_path, monkeypatch, "clone", said)
+
+    failed = _clone_fails(_REGISTRY, tmp_path / "registry")
+
+    assert failed.hint == hint.format(folder=tmp_path)
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes anywhere")
+@pytest.mark.parametrize("step", ["clone", "fetch", "reset"])
+def test_a_registry_folder_this_account_cant_write_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str,
+) -> None:
+    """Real git, each step of a catalog refresh: the clone's folder, the clone's objects, its working tree.
+    Mutation: drop the check for a write this account can't make -> the GitHub class hint, red."""
+    # No maintenance in the background: git's own `fetch` starts it, and it writes, then removes, a lock among
+    # the objects this test takes write access from.
+    for i, (key, value) in enumerate([("maintenance.auto", "false"), ("gc.auto", "0")]):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    served = tmp_path / "registry.git"
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(served)], check=True)
+    subprocess.run(["git", "clone", "-q", str(served), str(seed)], capture_output=True, check=True)
+    ops, locked = SubprocessRegistryGitOps(), tmp_path / "locked"
+    clone = locked / "registry"
+
+    def commit(n: int) -> None:
+        (seed / "a").write_text(f"{n}\n")
+        for args in (["add", "a"], ["commit", "-qm", str(n)], ["push", "-q", "origin", "HEAD:main"]):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=seed, check=True)
+
+    commit(1)
+    if step != "clone":
+        ops.clone(str(served), clone)
+        commit(2)
+    if step == "reset":
+        ops.fetch(clone)
+    folder = {"clone": locked, "fetch": clone / ".git" / "objects", "reset": clone}[step]
+    folder.mkdir(exist_ok=True)
+    for path in [folder, *folder.rglob("*")]:
+        path.chmod(path.stat().st_mode & ~0o222)
+    try:
+        with pytest.raises(GitOpError) as failed:
+            {"clone": lambda: ops.clone(str(served), clone), "fetch": lambda: ops.fetch(clone),
+             "reset": lambda: ops.reset_hard(clone, "origin/main")}[step]()
+    finally:
+        for path in [folder, *folder.rglob("*")]:
+            path.chmod(path.stat().st_mode | 0o200)
+
+    where = locked if step == "clone" else clone
+    assert failed.value.hint == f"this account can't write in {where}\ncheck the permissions there"
 
 
 def test_no_ssh_t_advice_anywhere_in_mintd() -> None:
@@ -545,18 +696,20 @@ def test_a_push_is_checked_against_where_git_will_push(github: GitHub, tmp_path:
 
 
 @pytest.mark.parametrize(
-    "call",
+    ("call", "fails"),
     [
-        lambda ops, repo, tmp: ops._git(["ls-remote", "origin"], cwd=repo),
-        lambda ops, repo, tmp: ops.clone(_REPO, tmp / "clone"),
+        (lambda ops, repo, tmp: ops._git(["ls-remote", "origin"], cwd=repo), "ls-remote"),
+        (lambda ops, repo, tmp: ops.clone(_REPO, tmp / "clone"), "clone"),
     ],
     ids=["_git", "clone"],
 )
 def test_a_git_failure_in_the_registry_seam_names_the_account_to_switch_to(
-    github: GitHub, tmp_path: Path, call: Callable[[SubprocessRegistryGitOps, Path, Path], object]
+    github: GitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[SubprocessRegistryGitOps, Path, Path], object], fails: str,
 ) -> None:
-    github.ready("bob-personal", "alice-lab")  # gh is ready: git runs, and fails on the closed-port proxy
+    github.ready("bob-personal", "alice-lab")  # gh is ready: git runs, and GitHub hides the repo from bob-personal
     github.can_see("alice-lab")
+    _stand_in_git(tmp_path, monkeypatch, fails, _HIDDEN)
     repo = _local_repo(tmp_path, _REPO)
     with pytest.raises(GitOpError) as raised:
         call(SubprocessRegistryGitOps(), repo, tmp_path)
@@ -564,12 +717,15 @@ def test_a_git_failure_in_the_registry_seam_names_the_account_to_switch_to(
     assert "run `gh auth switch -u alice-lab`" in (raised.value.hint or "")
 
 
-def test_a_failed_push_is_described_by_where_git_pushed(github: GitHub, tmp_path: Path) -> None:
+def test_a_failed_push_is_described_by_where_git_pushed(
+    github: GitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fetch over SSH, push over https (a pushurl): the push passes the check,
-    fails on the network, and gets the account hint for the https URL, not
+    is turned away by GitHub, and gets the account hint for the https URL, not
     the SSH advice for the fetch URL."""
     github.ready("bob-personal", "alice-lab")
     github.can_see("alice-lab")
+    _stand_in_git(tmp_path, monkeypatch, "push", _HIDDEN)
     repo = _local_repo(tmp_path, "git@github.com:example-lab/demo.git")
     subprocess.run(["git", "-C", str(repo), "config", "remote.origin.pushurl", _REPO], check=True)
     subprocess.run(

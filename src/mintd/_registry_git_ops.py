@@ -571,15 +571,28 @@ def specific_hint(exc: BaseException) -> str | None:
     return hint if isinstance(hint, str) else None
 
 
-def _unreachable_hint(target: str, stderr: str, *, cwd: Path | None, push: bool = False) -> str | None:
-    """github_access_hint for a GitHub remote git couldn't reach, else None
-    (the class hint stands)."""
-    from ._producer_git_ops import FetchError, _classify_stderr
+#: curl's and git's words for a network that didn't carry the call, as against a host that answered.
+_NETWORK = ("Could not resolve host", "Failed to connect", "Couldn't connect", "Connection refused", "timed out",
+            "Network is unreachable")
 
+
+def _failure_hint(target: str | None, stderr: str, *, cwd: Path | None, folder: str, push: bool = False) -> str | None:
+    """What to do about a failed git call, by the first cause ``stderr`` shows: this computer (``folder``), the
+    network to the remote ``target`` (None for a local call), then access to it. None: the class hint stands."""
+    from ._producer_git_ops import FetchError, _classify_stderr
+    from .errors import failed_here_hint
+
+    if (here := failed_here_hint(stderr, folder, producer=False)) is not None or target is None:
+        return here
+    used = url_git_uses(target, cwd=cwd, push=push)
+    shown = _credentials_out(used)
+    if any(token in stderr for token in _NETWORK):
+        return f"check your network, then the repository's URL:\n{shown}"
     if _classify_stderr(stderr) is not FetchError.Reason.UNREACHABLE:
         return None
-    used = url_git_uses(target, cwd=cwd, push=push)
-    return f"{github_access_hint(used, cwd=cwd)}; {NETWORK_TOO}" if github_owner(used) else None
+    if not github_owner(used):
+        return f"check your access to the repository:\ngit ls-remote {shlex.quote(shown)}"
+    return f"{github_access_hint(used, cwd=cwd)}; {NETWORK_TOO}"
 
 
 class GitPushRejected(GitOpError):
@@ -774,7 +787,7 @@ class SubprocessRegistryGitOps:
             # so joining with "" welds git's lines together
             # ("...a git repositoryfatal: Could not read...").
             stderr = "\n".join(r.stderr_lines)
-            raise GitOpError(argv, stderr, hint=_unreachable_hint(url, stderr, cwd=None))
+            raise GitOpError(argv, stderr, hint=_failure_hint(url, stderr, cwd=None, folder=os.path.dirname(dest)))
 
     def fetch(self, repo_dir: Path) -> None:
         self._git(["fetch", "origin"], cwd=repo_dir)
@@ -1206,15 +1219,15 @@ class SubprocessRegistryGitOps:
         except FileNotFoundError as e:
             raise GitOpError(cmd, "git not installed") from e
         except subprocess.TimeoutExpired as e:
-            raise GitOpError(cmd, f"timed out after {timeout}s") from e
+            raise self._failed(cmd, f"timed out after {timeout}s", network, cwd) from e
         except subprocess.CalledProcessError as e:
-            stderr = e.stderr or e.stdout or ""
-            hint = (
-                _unreachable_hint(network[1], stderr, cwd=cwd, push=network[0] == "push")
-                if network is not None and network[1] is not None else None
-            )
-            raise GitOpError(cmd, stderr, hint=hint) from e
+            raise self._failed(cmd, e.stderr or e.stdout or "", network, cwd) from e
         return result.stdout
+
+    @staticmethod
+    def _failed(cmd: list[str], stderr: str, network: tuple[str, str | None] | None, cwd: Path | None) -> GitOpError:
+        remote, push = (network[1], network[0] == "push") if network is not None else (None, False)
+        return GitOpError(cmd, stderr, hint=_failure_hint(remote, stderr, cwd=cwd, folder=str(cwd or "."), push=push))
 
     def _gh(self, args: list[str], *, cwd: Path) -> str:
         cmd = ["gh", *args]
