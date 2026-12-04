@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import math
 import os
 import re
 import shlex
@@ -34,7 +33,7 @@ from pydantic import ValidationError
 
 from . import __version__, config_ops, metadata_migrate
 from ._console import Reporter
-from ._config import Config, ConfigError
+from ._config import Config, ConfigError, Timeouts
 from ._dvc_ops import (
     DvcOpError,
     DvcOps,
@@ -948,16 +947,18 @@ def _resolve_catalog_client(config: Config) -> CatalogClient:
 
 
 def _timeout_seconds(text: str) -> float:
-    """`--timeout`'s value: seconds above 0, or 0 for no limit. What `timeouts.transfer`
-    refuses in the config (below 0, infinity, not a number) the flag refuses too, while it is
-    read, naming itself; it overrides that setting without the config's own check."""
+    """`--timeout`'s value: 0 for no limit, or seconds as `timeouts.transfer` takes them, checked by that
+    field itself. The flag overrides the setting, so it refuses, while it is read and naming itself, what
+    the config refuses: below 0, `-0` or a value too small to be above 0, infinity, not a number."""
+    if re.fullmatch(r"\+?0+(\.0+)?", text):  # the flag's own 0; `-0` and `1e-400` aren't it
+        return 0.0
     try:
-        value = float(text)
-    except ValueError:
-        value = math.nan
-    if not math.isfinite(value) or value < 0:
+        seconds = Timeouts.model_validate({"transfer": text}).transfer
+    except ValidationError:
+        seconds = None
+    if seconds is None:
         raise argparse.ArgumentTypeError(f"{text!r} isn't a number of seconds: give one above 0, or 0 for no limit")
-    return value
+    return seconds
 
 
 def _timeouts_for(config: Config, timeout: float | None):
