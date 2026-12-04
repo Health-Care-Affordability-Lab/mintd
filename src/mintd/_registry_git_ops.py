@@ -1043,11 +1043,12 @@ class SubprocessRegistryGitOps:
         rejections stay plain ``GitOpError`` (the same narrow test as
         ``push_branch``). ``GIT_TERMINAL_PROMPT=0``: an HTTPS credential prompt
         fails at once instead of waiting on a terminal nobody is watching.
-        ``set_upstream`` adds ``-u``: the checked-out branch then tracks ``ref``."""
+        ``set_upstream`` adds ``-u``: the checked-out branch then tracks ``ref``. ``--no-follow-tags``: with
+        ``push.followTags`` git would also send every annotated tag the pushed commits reach."""
         _refuse_an_option(remote, "a remote", hint=_REMOTE_HINT)
         try:
-            self._git(["push", *(["-u"] if set_upstream else []), remote, f"HEAD:{ref}"], cwd=work_dir, slow=True,
-                      env={"GIT_TERMINAL_PROMPT": "0"})
+            self._git(["push", "--no-follow-tags", *(["-u"] if set_upstream else []), remote, f"HEAD:{ref}"],
+                      cwd=work_dir, slow=True, env={"GIT_TERMINAL_PROMPT": "0"})
         except GitOpError as e:
             if "non-fast-forward" in e.stderr or "fetch first" in e.stderr:
                 raise GitPushRejected(e.command, e.stderr) from e

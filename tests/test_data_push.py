@@ -1205,13 +1205,16 @@ def test_push_on_a_new_branch_pushes_it_to_origin_and_tracks_it(
 ) -> None:
     """A branch made with `git switch -c` has no upstream: the pointer commit
     goes to origin under the branch's name, and the branch tracks it from then
-    on, as `git push -u` would. Main is untouched.
+    on, as `git push -u` would. Main is untouched, and with push.followTags
+    the annotated tag here stays here.
 
     Mutation: push without -u -> no upstream, red; refuse a branch with no
-    upstream -> exit 1, red."""
+    upstream -> exit 1, red; drop --no-follow-tags -> the tag on origin, red."""
     proj = _producer(tmp_path)
     origin = tmp_path / "origin.git"
     on_main = _head(origin, "main")
+    _git(["config", "push.followTags", "true"], cwd=proj)
+    _git(["tag", "-a", "v0.0.2", "-m", "release v0.0.2"], cwd=proj)
     _git(["switch", "-q", "-c", "feature"], cwd=proj)
     monkeypatch.chdir(proj)
     _rewrites_like_dvc(push_clients, monkeypatch)
@@ -1222,6 +1225,7 @@ def test_push_on_a_new_branch_pushes_it_to_origin_and_tracks_it(
     assert _head(origin, "feature") == _head(proj)
     assert _git(["rev-parse", "--abbrev-ref", "feature@{upstream}"], cwd=proj).strip() == "origin/feature"
     assert _head(origin, "main") == on_main
+    assert _git(["tag", "--list"], cwd=origin) == ""
 
 
 @pytest.mark.parametrize("upstream", [True, False], ids=["ahead-of-upstream", "no-upstream"])

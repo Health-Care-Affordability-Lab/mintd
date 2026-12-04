@@ -1,0 +1,1 @@
++2: mintd release refuses a release-X.Y.Z branch whose version would be another X.Y.Z (another release of X.Y.Z merged first)

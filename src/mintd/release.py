@@ -271,6 +271,9 @@ def release_project(project: Path, requested: str | None, *, metadata: Metadata,
                                    hint="pick a higher one: mintd release patch (or minor, major, X.Y.Z)")
     tag = f"v{version}"
     target = f"release-{version}" if branch == default else branch
+    if re.fullmatch(r"release-\d+\.\d+\.\d+", target) and target != f"release-{version}":
+        raise ReleaseError(f"this branch is {target}, but the version would be {version}",
+                           hint=f"git switch {default}, then git pull, then rerun mintd release")
     try:
         tagged = git_ops.remote_tag_target(project, tag)[tag]
         where = git_ops.branch_exists(project, target) if branch == default else None

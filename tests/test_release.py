@@ -264,6 +264,18 @@ def test_a_rerun_on_the_branch_re_proves_with_no_second_commit(tmp_path) -> None
         assert _head(proj) == first == _tip(origin, "release-0.4.2")
 
 
+def test_push_follow_tags_sends_no_tag_with_the_release_branch(tmp_path) -> None:
+    """With push.followTags, a push also sends every annotated tag its commits reach: here the v0.4.2 an older
+    mintd's refused release left on main. It stays here, so the rerun re-proves. Mutation: drop --no-follow-tags
+    -> v0.4.2 on origin, and the rerun refused, red."""
+    proj, origin = _project(tmp_path)
+    _git(["config", "push.followTags", "true"], cwd=proj)
+    _git(["tag", "-a", "v0.4.2", "-m", "release v0.4.2"], cwd=proj)
+    assert _release(proj).state == "committed"
+    assert _release(proj).state == "re-proved"
+    assert _tags(origin) == []
+
+
 def test_a_refused_push_is_finished_by_a_rerun(tmp_path) -> None:
     """The push refused: the version commit stays on release-0.4.2 here, and origin has nothing. A rerun there
     re-proves and pushes. Mutation: bump on the rerun -> 0.4.3 past the stranded 0.4.2, red."""
@@ -347,11 +359,14 @@ def _refuse_pushes(origin: Path) -> Path:
      "branch release-0.4.2 already exists here"),
     (lambda tmp, proj, origin: _git(["push", "-q", "origin", "HEAD:refs/heads/release-0.4.2"], cwd=proj), None,
      "branch release-0.4.2 already exists on origin"),
+    (lambda tmp, proj, origin: (_release(proj), _git(["push", "-q", "origin", "release-0.4.2:main"], cwd=proj)), None,
+     "this branch is release-0.4.2, but the version would be 0.4.3"),
 ], ids=["dirty", "detached", "behind", "origin-unreadable", "the-default-branchs", "below-it", "tagged",
-        "branch-here", "branch-on-origin"])
+        "branch-here", "branch-on-origin", "release-branch-overtaken"])
 def test_a_refused_release_writes_nothing(tmp_path, setup, requested, message) -> None:
     """Mutations: skip the ancestor check -> the tip's metadata.json can't be read, a raw git error, red; drop
-    the branch check -> git's own error here, and on origin a push onto the old branch, red."""
+    the branch check -> git's own error here, and on origin a push onto the old branch, red; drop the release
+    branch's name check -> another 0.4.2 merged first, and 0.4.3 is committed on release-0.4.2, red."""
     proj, origin = _project(tmp_path)
     setup(tmp_path, proj, origin)
     before, here, there = _head(proj), _branches(proj), _branches(origin)
