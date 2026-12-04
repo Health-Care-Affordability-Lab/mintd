@@ -510,8 +510,8 @@ _NETWORK_SUBCOMMANDS = frozenset({"clone", "fetch", "pull", "push", "ls-remote"}
 _GLOBAL_WITH_VALUE = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"})
 #: Options of the network subcommands mintd uses that take no value.
 _NO_VALUE = frozenset({
-    "--atomic", "--follow-tags", "-u", "--set-upstream", "--heads", "--tags", "--symref", "-q", "--quiet",
-    "--prune", "--force", "-f", "--no-tags", "--refs", "--progress", "--all", "--rebase", "--ff-only",
+    "--atomic", "--follow-tags", "--no-follow-tags", "-u", "--set-upstream", "--heads", "--tags", "--symref",
+    "-q", "--quiet", "--prune", "--force", "-f", "--no-tags", "--refs", "--progress", "--all", "--rebase", "--ff-only",
 })
 
 

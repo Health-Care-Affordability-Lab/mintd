@@ -855,6 +855,7 @@ def test_a_url_lookup_that_times_out_is_refused(github: GitHub, monkeypatch: pyt
         (["fetch", "origin"], ("fetch", "origin")),
         (["fetch", "--depth=1", "origin", "abc"], ("fetch", "origin")),
         (["push", "--atomic", "--follow-tags", "origin", "HEAD"], ("push", "origin")),
+        (["push", "--no-follow-tags", "-u", "origin", "HEAD:refs/heads/b"], ("push", "origin")),
         (["-c", "http.lowSpeedLimit=1000", "push", "origin", "HEAD:main"], ("push", "origin")),
         (["--no-pager", "fetch", "origin"], ("fetch", "origin")),
         (["fetch", "--depth", "1", "origin"], ("fetch", None)),  # an option value before the remote
