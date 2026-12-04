@@ -158,10 +158,13 @@ def _release_notice(args: argparse.Namespace) -> None:
         return
     from ._release_check import newest_release, release_notice
 
+    args._reporter.install_log_bridge()  # a config warning reads as it does for every command
     try:
         cache_dir = Config.load().resolved_cache_dir()
     except (ConfigError, OSError):
         return
+    finally:
+        args._reporter.uninstall_log_bridge()
     notice, update = release_notice(__version__, *newest_release(cache_dir, __version__))
     if notice and update:
         where = ", in PowerShell" if os.name == "nt" else ""
@@ -892,7 +895,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     setup_group.add_argument(
         "--from", dest="from_file", type=str, metavar="FILE",
-        help="Read full config from FILE; '-' reads stdin.",
+        help="Replace the whole config with FILE's ('-' reads stdin): a setting FILE doesn't have is unset.",
     )
     setup_group.add_argument(
         "--migrate-v1", dest="migrate_v1", type=str, metavar="FILE",

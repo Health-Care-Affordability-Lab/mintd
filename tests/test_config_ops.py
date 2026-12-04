@@ -1013,6 +1013,53 @@ def test_from_a_file_with_a_bad_value_gets_the_plain_error(tmp_path: Path) -> No
     assert "errors.pydantic.dev" not in str(ei.value)
 
 
+def test_from_a_file_with_a_key_this_mintd_doesnt_know_saves_the_rest(tmp_path: Path, caplog) -> None:
+    """The lab's settings file may gain a key only a newer mintd reads:
+    `--from` refused the whole file. It now saves the settings it knows, and
+    the warning names the key.
+
+    Mutation: `_check_unknown_keys` refusing any unknown key again -> red."""
+    from mintd import _config
+
+    source = tmp_path / "lab.yaml"
+    source.write_text("registry_url: https://example.org/r.git\nendpoint_allowlist: [https://s3.example.org]\n")
+    target = tmp_path / "cfg.yaml"
+    _config._warn_once.cache_clear()
+    apply_from_file(target, str(source))
+    assert yaml.safe_load(target.read_text(encoding="utf-8")) == {
+        "registry_url": "https://example.org/r.git", "timeouts": {"fast": 30.0},
+    }
+    assert "doesn't know: endpoint_allowlist" in caplog.text
+
+
+@pytest.mark.parametrize("how", ["--set", "interactive"])
+@pytest.mark.parametrize(("extra", "named"), [
+    ("endpoint_allowlist: [https://u:SECRET@s3.example.org]\n", "endpoint_allowlist"),
+    ("timeouts:\n  fast: 10\n  upload: SECRET\n", "timeouts.upload"),
+])
+def test_setup_wont_save_over_a_key_this_mintd_doesnt_know(tmp_path: Path, how: str, extra: str, named: str) -> None:
+    """Setup writes the file back from the settings this mintd knows, so it
+    would drop a newer mintd's key, top-level or inside `timeouts:`. `--set`
+    and the interactive setup refuse, naming the key and never its value, and
+    leave the file as it was; the interactive one asks nothing first.
+
+    Mutations: drop either refusal; drop the `timeouts:` names -> red."""
+    def asked(text: str) -> str:
+        raise AssertionError(f"asked {text!r}")
+
+    p = tmp_path / "cfg.yaml"
+    before = "author: Ann\n" + extra
+    p.write_text(before, encoding="utf-8")
+    with pytest.raises(ConfigError) as ei:
+        if how == "--set":
+            apply_set_updates(p, [("organization", "Lab")])
+        else:
+            interactive_setup(p, prompt_fn=asked, aws_credentials_path=tmp_path / "aws-credentials")
+    assert str(ei.value) == f"{p} has config keys this mintd doesn't know: {named}; saving would drop them"
+    assert "SECRET" not in f"{ei.value} {ei.value.hint}"
+    assert p.read_text(encoding="utf-8") == before
+
+
 def test_a_bad_file_reads_the_same_for_every_command(tmp_path: Path) -> None:
     p = tmp_path / "cfg.yaml"
     p.write_text("timeouts:\n  fast: oranges\n")

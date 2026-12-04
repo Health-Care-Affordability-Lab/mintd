@@ -1388,7 +1388,7 @@ def test_no_notice_on_the_newest_release(release_cache, capsys, monkeypatch: pyt
 
 @pytest.mark.parametrize(
     "config",
-    [b"bogus: 1\n", b"author: Jos\xe9\n", "author: x\n".encode("utf-16")],  # unknown key, Latin-1, UTF-16
+    [b"timeouts: 5\n", b"author: Jos\xe9\n", "author: x\n".encode("utf-16")],  # a bad value, Latin-1, UTF-16
 )
 def test_version_works_with_a_broken_config(release_cache, capsys, config: bytes) -> None:
     from mintd import __version__
@@ -1398,6 +1398,22 @@ def test_version_works_with_a_broken_config(release_cache, capsys, config: bytes
     assert cli.main(["--version"]) == 0
     out, err = capsys.readouterr()
     assert (out, err) == (f"mintd {__version__}\n", "")
+
+
+def test_version_with_a_newer_config_key_warns_as_every_command_does(release_cache, capsys) -> None:
+    """`--version` loads the config before a command's log bridge is up, so
+    the unknown-key warning came out bare, without `warning: `.
+
+    Mutation: no bridge around that load -> red."""
+    from mintd import __version__, _config
+
+    cfg = release_cache(__version__)
+    (cfg / "config.yaml").write_text((cfg / "config.yaml").read_text(encoding="utf-8") + "endpoint_allowlist: []\n")
+    _config._warn_once.cache_clear()
+    assert cli.main(["--version"]) == 0
+    out, err = capsys.readouterr()
+    assert out == f"mintd {__version__}\n"
+    assert err == "warning: ignoring config keys this mintd doesn't know: endpoint_allowlist (from another mintd version, or typos)\n"
 
 
 def test_the_verbose_and_quiet_help_say_what_each_shows() -> None:
@@ -3128,11 +3144,57 @@ def test_cli_config_validate_invalid_yaml_exits_one(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     p = tmp_path / "cfg.yaml"
-    p.write_text("dvc_timeout: oranges\n")
+    p.write_text("timeouts: oranges\n")
     rc = cli.main(["config", "validate", "--path", str(p)])
     assert rc == 1
     out = capsys.readouterr().out
     assert "✗ schema" in out
+
+
+def test_cli_config_setup_from_a_file_with_a_newer_key_warns_once_and_saves(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Through the CLI: exit 0, one warning line naming the key, and the
+    saved config without it. Mutation: `extra="forbid"` back -> red."""
+    from mintd import _config
+
+    source = tmp_path / "lab.yaml"
+    source.write_text("registry_url: https://example.org/r.git\nendpoint_allowlist: [https://s3.example.org]\n")
+    target = tmp_path / "cfg.yaml"
+    _config._warn_once.cache_clear()
+    assert cli.main(["config", "setup", "--path", str(target), "--from", str(source)]) == 0
+    err = capsys.readouterr().err
+    assert err.count("warning: ignoring config keys this mintd doesn't know: endpoint_allowlist") == 1, err
+    assert "endpoint_allowlist" not in target.read_text(encoding="utf-8")
+
+
+def test_cli_config_setup_from_says_it_replaces_the_whole_config() -> None:
+    """`--from` replaces the config, so a setting FILE lacks (your `author`,
+    say) is unset; its help said only "Read full config from FILE".
+
+    Mutation: the old help back -> red."""
+    import argparse
+
+    config = next(a for a in cli._build_parser()._actions if isinstance(a, argparse._SubParsersAction)).choices["config"]
+    setup = next(a for a in config._actions if isinstance(a, argparse._SubParsersAction)).choices["setup"]
+    helps = {a.dest: a.help for a in setup._actions}
+    assert helps["from_file"] == "Replace the whole config with FILE's ('-' reads stdin): a setting FILE doesn't have is unset."
+
+
+def test_cli_config_validate_passes_the_schema_of_a_config_with_a_newer_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """validate reads the config as every command does: the schema step
+    passes and the warning names the key. Mutation: `extra="forbid"` back -> red."""
+    from mintd import _config
+
+    p = tmp_path / "cfg.yaml"
+    p.write_text("registry_url: https://example.org/r.git\nendpoint_allowlist: []\n")
+    _config._warn_once.cache_clear()
+    cli.main(["config", "validate", "--path", str(p)])
+    out, err = capsys.readouterr()
+    assert "✓ schema: config parses cleanly (2 fields)" in out
+    assert "warning: ignoring config keys this mintd doesn't know: endpoint_allowlist" in err
 
 
 def test_cli_config_setup_dry_run_does_not_write(
