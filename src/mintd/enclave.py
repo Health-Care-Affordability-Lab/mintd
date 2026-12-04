@@ -634,13 +634,12 @@ def enclave_pull(
                 landed_in.add(target_dir)
                 # An old copy (the move would nest inside it) goes aside before
                 # the new one moves in, and is removed only after: a kill at any
-                # moment leaves one of them. Aside, outside the version folder,
+                # moment leaves one of them. Aside, beside the version folders,
                 # package never ships it and the _staging clear never reaches it.
                 final_dest = target_dir / dest.name
-                aside = downloads_root / ap.repo / "_replaced" / target_dir.name / dest.name
+                aside = downloads_root / ap.repo / f"_replaced-{target_dir.name}-{dest.name}"
                 if final_dest.exists():
                     _remove_payload(aside)  # left by an earlier kill; final_dest holds a copy
-                    aside.parent.mkdir(parents=True, exist_ok=True)
                     final_dest.rename(aside)
                 shutil.move(str(dest), str(final_dest))
                 _remove_payload(aside)
@@ -702,7 +701,7 @@ def enclave_pull(
     # Every output landed and every row is saved; a failure never gets here.
     if force:
         _keep_only_what_rows_name(downloads_root, landed_in, new_downloaded)
-    # Name each in-scope row whose folder is missing (a fresh clone has no
+    # Name each in-scope row whose output is missing (a fresh clone has no
     # downloads/), but never fetch it unasked: the manifest records no prunes,
     # so the folder may have been removed after transfer on purpose. `--force`
     # is the asked-for re-fetch.
@@ -736,9 +735,7 @@ def _keep_only_what_rows_name(
     Unicode form from the row's."""
     named: dict[Path, set[str]] = {}
     for d in rows:
-        named.setdefault(_row_download_dir(downloads_root, d), set()).add(
-            unicodedata.normalize("NFC", Path(d.output.rstrip("/")).name)
-        )
+        named.setdefault(_row_download_dir(downloads_root, d), set()).add(_output_name(d))
     for folder in folders:
         for entry in folder.iterdir():
             if unicodedata.normalize("NFC", entry.name) in named.get(folder, set()):
@@ -760,10 +757,18 @@ def _row_download_dir(downloads_root: Path, d: DownloadedItem) -> Path:
     return downloads_root / d.repo / Path(d.local_path).name
 
 
-def _row_output_dir(downloads_root: Path, d: DownloadedItem) -> Path:
-    """Where a row's own output lands inside its version folder, which outputs
-    with the same bytes share: the last segment of its output path."""
-    return _row_download_dir(downloads_root, d) / Path(d.output.rstrip("/")).name
+def _output_name(d: DownloadedItem) -> str:
+    """The name a row's output lands under in its version folder, which outputs
+    with the same bytes share: its output path's last segment, as NFC, since a
+    disk may list an accented name in another Unicode form from the row's."""
+    return unicodedata.normalize("NFC", Path(d.output.rstrip("/")).name)
+
+
+def _row_output_present(downloads_root: Path, d: DownloadedItem) -> bool:
+    """Whether a row's own output is in its version folder: a name there that
+    `_output_name` matches, and that leads somewhere (not a broken link)."""
+    vf, name = _row_download_dir(downloads_root, d), _output_name(d)
+    return vf.is_dir() and any(unicodedata.normalize("NFC", e.name) == name and e.exists() for e in vf.iterdir())
 
 
 def missing_downloads(
@@ -775,15 +780,16 @@ def missing_downloads(
     """downloaded[] rows whose bytes are absent on disk.
 
     Behind both enclave_pull's warnings and the CLI's `--json` result, which
-    carries this list since warnings are silent in JSON mode. Rows are found
-    through `_row_download_dir`, as `enclave_package` finds them.
+    carries this list since warnings are silent in JSON mode. Each row's own
+    output is looked for through `_row_output_present`, as `enclave_package`
+    looks for it.
     """
     manifest = EnclaveManifest.load(manifest_path)
     root = downloads_root or (manifest_path.parent / "downloads")
     return [
         d
         for d in manifest.downloaded
-        if (repo is None or d.repo == repo) and not _row_output_dir(root, d).exists()
+        if (repo is None or d.repo == repo) and not _row_output_present(root, d)
     ]
 
 def _resolve_outputs(
@@ -929,6 +935,13 @@ def enclave_package(
         )
 
     downloads_root = downloads_root or (manifest_path.parent / "downloads")
+    # Every row, not only the one by_bytes kept: a folder ships only with each
+    # of its outputs in it.
+    for d in fresh:
+        if not _row_output_present(downloads_root, d):
+            raise InvalidTransferManifest(
+                f"downloaded[] entry references missing dir: {_row_download_dir(downloads_root, d) / _output_name(d)}"
+            )
     today_iso = (today or date.today()).isoformat()
     transfer_id = _next_transfer_id(manifest, today_iso)
 
@@ -942,10 +955,6 @@ def enclave_package(
         for d in targets:
             src = _row_download_dir(downloads_root, d)
             version_folder = src.name
-            if not _row_output_dir(downloads_root, d).exists():
-                raise InvalidTransferManifest(
-                    f"downloaded[] entry references missing dir: {_row_output_dir(downloads_root, d)}"
-                )
             dest = tmp / d.repo / version_folder
             # Links copied as links, so `pack`'s link check sees them; followed,
             # a link to `/etc/passwd` would be packed as a plain file.
