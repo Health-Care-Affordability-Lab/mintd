@@ -796,6 +796,37 @@ def test_data_import_timeout_reaches_the_dvc_ops_factory(
     assert seen[0].timeouts.transfer == 5
 
 
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "abc", "-0", "-0.0", "1e-400", "\u0665"],
+                         ids=["-1", "nan", "inf", "abc", "-0", "-0.0", "underflow", "non-ascii-digit"])
+@pytest.mark.parametrize("verb", [["data", "import", "x"], ["data", "clone", "x"]], ids=["import", "clone"])
+def test_a_timeout_the_config_would_refuse_stops_while_the_flag_is_read(
+    verb: list[str], value: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`timeouts.transfer` must be above 0 in the config, and finite; `--timeout` overrides it
+    without that check, so `-1` reached every slow git or dvc call, which then timed out at
+    once with a hint about the config. Now the flag refuses it as it is read, naming itself,
+    by the config's own field: `-0` and `1e-400`, which read as 0, aren't the flag's 0.
+    Mutations: `type=float` back on either command -> its cases red; check the value by hand
+    (not below 0, finite) in place of the config's field -> `-0`, `-0.0`, the underflow and the
+    non-ASCII digit red."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main([*verb, "--timeout", value])
+    assert exc.value.code == 64
+    assert f"error: argument --timeout: '{value}' isn't a number of seconds: give one above 0, or 0 for no limit" in (
+        capsys.readouterr().err)
+
+
+@pytest.mark.parametrize("zero", ["0", "0.0"])
+@pytest.mark.parametrize("verb", [["data", "import", "x"], ["data", "clone", "x"]], ids=["import", "clone"])
+def test_a_timeout_of_0_still_lifts_the_limit(verb: list[str], zero: str) -> None:
+    """`--timeout 0` means no limit: `_timeouts_for` unsets `timeouts.transfer`.
+    Mutation: refuse 0 with the rest (drop the flag's own 0) -> red."""
+    from mintd._config import Config
+
+    args = cli._build_parser().parse_args([*verb, "--timeout", zero])
+    assert cli._timeouts_for(Config(timeouts={"transfer": 60}), args.timeout).transfer is None
+
+
 def test_data_import_and_clone_share_the_selector_flags() -> None:
     """Parser parity: `--path` (repeatable), `--jobs` and `--timeout` parse
     identically on `data import` and `data clone`. What each `--path` accepts

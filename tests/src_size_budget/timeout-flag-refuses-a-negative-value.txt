@@ -1,0 +1,1 @@
++10: --timeout refuses, as it is read, what the config refuses for timeouts.transfer, checked by that field (below 0, -0 or a value too small to be above 0, infinity, not a number); 0 still lifts the limit

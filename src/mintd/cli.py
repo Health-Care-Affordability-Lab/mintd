@@ -33,7 +33,7 @@ from pydantic import ValidationError
 
 from . import __version__, config_ops, metadata_migrate
 from ._console import Reporter
-from ._config import Config, ConfigError
+from ._config import Config, ConfigError, Timeouts
 from ._dvc_ops import (
     DvcOpError,
     DvcOps,
@@ -533,7 +533,7 @@ def _add_import_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     )
     p_import.add_argument("--jobs", type=int, help="DVC parallelism")
     p_import.add_argument(
-        "--timeout", type=float, default=None,
+        "--timeout", type=_timeout_seconds, default=None,
         help="Seconds each slow git or dvc call (dvc import) may run, not the whole import; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)",
     )
     p_import.add_argument(
@@ -577,7 +577,7 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
              "primary.",
     )
     p_clone.add_argument("--jobs", type=int, help="DVC parallelism")
-    p_clone.add_argument("--timeout", type=float, default=None,
+    p_clone.add_argument("--timeout", type=_timeout_seconds, default=None,
                          help="Seconds each slow git or dvc call (git clone, dvc pull or checkout) may run, not the whole clone; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)")
     p_clone.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
@@ -946,6 +946,21 @@ def _resolve_catalog_client(config: Config) -> CatalogClient:
         registry_repo_url=config.registry_url,
         work_dir=config.resolved_cache_dir() / "registry",
     )
+
+
+def _timeout_seconds(text: str) -> float:
+    """`--timeout`'s value: 0 for no limit, or seconds as `timeouts.transfer` takes them, checked by that
+    field itself. The flag overrides the setting, so it refuses, while it is read and naming itself, what
+    the config refuses: below 0, `-0` or a value too small to be above 0, infinity, not a number."""
+    if re.fullmatch(r"\+?0+(\.0+)?", text):  # the flag's own 0; `-0` and `1e-400` aren't it
+        return 0.0
+    try:
+        seconds = Timeouts.model_validate({"transfer": text}).transfer
+    except ValidationError:
+        seconds = None
+    if seconds is None:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a number of seconds: give one above 0, or 0 for no limit")
+    return seconds
 
 
 def _timeouts_for(config: Config, timeout: float | None):
