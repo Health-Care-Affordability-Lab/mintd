@@ -1178,6 +1178,24 @@ def test_cli_register_on_schema_1_names_the_last_release_that_migrates_it(
     assert "Traceback" not in err
 
 
+@pytest.mark.parametrize("schema", [1, "1"], ids=["number", "string"])
+def test_cli_register_on_schema_1_with_no_minor_names_the_last_release_that_migrates_it(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    patched_clients,
+    schema: object,
+) -> None:
+    """A v1 metadata.json may give its schema as `1` or "1", with no minor version; 0.18.0 migrates those too.
+    Mutation: hint only for a schema that starts with "1." -> red."""
+    (tmp_path / "metadata.json").write_text(json.dumps({"schema_version": schema, "project": {"name": "x"}}),
+                                            encoding="utf-8")
+    rc = cli.main(["register", str(tmp_path)])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "is schema '1', expected '2.0'" in err
+    assert f"{MINTD_0_18} update metadata" in err
+
+
 def test_cli_register_on_schema_2_1_names_no_migration(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

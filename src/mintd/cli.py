@@ -176,7 +176,7 @@ def _release_notice(args: argparse.Namespace) -> None:
 class MetadataSchemaTooOld(MintdError):
     def __init__(self, path: Path, found: str) -> None:
         hint = None
-        if found.startswith("1."):
+        if found.split(".")[0] == "1":  # 1.x, or a bare 1 or "1", which 0.18.0 migrates too
             hint = (f"this mintd no longer migrates schema 1.x; mintd {config_ops.LAST_V1_RELEASE}, the last release "
                     f"that does, migrates it, run in the project's folder:\n{config_ops.LAST_V1_MINTD} update metadata")
         super().__init__(f"metadata.json at {path} is schema {found!r}, expected '2.0'", hint=hint)

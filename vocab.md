@@ -427,6 +427,6 @@ Why only `data` must declare a primary: a code/project repo publishes no consuma
 
 ### v1 → v2 migration (removed)
 
-This mintd doesn't convert v1. `mintd update metadata` and `mintd config setup --migrate-v1` were removed: each prints one line naming mintd 0.18.0, the last release with it, and the `uvx` command that runs that release once from its wheel, and exits 64 before config loads. `register` and `release` refuse a schema-1.x `metadata.json` with the same pointer; another schema that isn't `"2.0"` is refused with no hint. `config setup --set` and `--from` refuse a v1 config with it too, beside the interactive setup, which drops a v1 config's keys.
+This mintd doesn't convert v1. `mintd update metadata` and `mintd config setup --migrate-v1` were removed: each prints one line naming mintd 0.18.0, the last release with it, and the `uvx` command that runs that release once from its wheel, and exits 64 before config loads. `register` and `release` refuse a schema-1.x `metadata.json` (a bare `1` or `"1"` included) with the same pointer; another schema that isn't `"2.0"` is refused with no hint. `config setup --set` and `--from` refuse a v1 config with it too, beside the interactive setup, which drops a v1 config's keys. 0.18.0 predates the private config file, so the config it writes is readable by other accounts until this mintd next writes it.
 
 Why removed: the lab's repos and configs are on v2, and 0.18.0's converter refuses some older v1 shapes anyway; a v1 project that is left is moved to v2 by hand.
