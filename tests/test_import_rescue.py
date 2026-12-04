@@ -830,3 +830,108 @@ def test_a_full_disk_reading_the_producer_is_this_computers_failure_not_an_unrea
     assert "No space left on device" in failed.reason and "could not reach" not in failed.reason
     assert failed.hint == (f"the disk holding {tempfile.gettempdir()} is full\n"
                            "free space there, or set TMPDIR to a folder on a disk with room")
+
+
+# --------------------------------------------------------------------------
+# A producer's URL is printed with its credentials taken out, whatever its
+# password holds. Each test fails while the line prints the URL as given:
+# mintd's last-step filter stops at the "#" in this password.
+# --------------------------------------------------------------------------
+
+_SECRET_URL = "https://someone:pw#9x@example.invalid/lab/producer.git"
+
+
+def _leaked(*texts: str | None) -> list[str]:
+    """The user or password parts left in ``texts`` as mintd prints them."""
+    from mintd.errors import strip_userinfo
+
+    printed = strip_userinfo("\n".join(t or "" for t in texts))
+    return [s for s in ("someone", "9x") if s in printed]
+
+
+class _Fails:
+    """A fetcher whose every read fails with ``exc``, or returns ``config``."""
+
+    def __init__(self, exc=None, config=b""):
+        self.exc, self.config = exc, config
+
+    def fetch_path_at(self, repo, pin, path):
+        if self.exc is not None:
+            raise self.exc
+        return self.config
+
+
+@pytest.mark.parametrize("fetcher", [
+    pytest.param(_Fails(FetchError.pin_missing(_SECRET_URL, "p")), id="the-pin-is-gone"),
+    pytest.param(_Fails(FetchError.unreachable(_SECRET_URL, "p")), id="unreachable"),
+    pytest.param(_Fails(FetchError.metadata_missing(_SECRET_URL, "p", detail="no tree")), id="unreadable"),
+    pytest.param(_Fails(FetchError.path_missing(_SECRET_URL, "p")), id="no-dvc-config"),
+    pytest.param(_Fails(config=b"['remote \"storage\"']\n    url = s3://lab/p\n"), id="no-default-remote"),
+])
+def test_a_producer_that_cant_be_resolved_is_named_without_its_credentials(fetcher):
+    """Mutation, per case: its reason or hint printing the URL as given -> red."""
+    producer, err = _resolve_producer(_dep(repo=_SECRET_URL), fetcher=fetcher, aws_profile_name=None, cache={})
+    assert producer is None and err is not None
+    assert "example.invalid/lab/producer.git" in err.reason
+    assert _leaked(err.reason, err.hint) == []
+
+
+def test_a_producer_pointer_cut_short_is_named_without_its_credentials():
+    """Mutation: its source naming the URL through the last-step filter only -> red."""
+    from mintd._import_rescue_ops import _Producer
+
+    pointer = _pointer_dvc([DvcFileEntry(md5="not-a-hash", relpath="a.csv", size=3)])
+    producer = _Producer(bucket="lab", prefix="p", remote_cfg={"url": "s3://lab/p"}, remote_name="storage")
+    with pytest.raises(PointerCutShort) as raised:
+        _entries_from_producer_pointer(_dep(repo=_SECRET_URL), producer, fetcher=_Fails(config=pointer.encode()))
+    assert _leaked(str(raised.value)) == []
+
+
+class _ReadsLocally:
+    """Reads the producer's git from ``root``, whatever URL the pointer records."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def fetch_path_at(self, repo, pin, path):
+        from mintd._producer_git_ops import GitArchiveFetcher
+
+        return GitArchiveFetcher().fetch_path_at(str(self.root), pin, path)
+
+
+def _client_error(code: str, status: int):
+    from botocore.exceptions import ClientError
+
+    return ClientError({"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "GetObject")
+
+
+@pytest.mark.parametrize("raised", [
+    pytest.param(ValueError("md5 mismatch"), id="drifted"),
+    pytest.param(_client_error("NoSuchKey", 404), id="gone-from-the-bucket"),
+    pytest.param(_client_error("AccessDenied", 403), id="access-denied"),
+    pytest.param(_client_error("InternalError", 500), id="another-s3-error"),
+    pytest.param(OSError("connection reset"), id="another-error"),
+])
+def test_a_rescue_names_the_producer_without_its_credentials(producer_bucket, tmp_path, monkeypatch, raised):
+    """The status line, and each fetch failure's reason and hint. Mutations: the status line, or the failure's
+    reason or hint, printing the URL as given -> red."""
+    from mintd import _import_rescue_ops
+    from mintd._import_rescue_ops import rescue_import_pull
+
+    entries = [DvcFileEntry(md5="a" * 32, relpath="big.dta", size=3)]
+    producer = tmp_path / "producer"
+    sha = _git_repo(producer, {".dvc/config": PRODUCER_CONFIG, "data/final.dvc": _pointer_dvc(entries)})
+    consumer = tmp_path / "consumer"
+    _consumer(consumer, _SECRET_URL, sha, "d" * 32 + ".dir", 3)
+
+    def fails(*args, **kwargs):
+        raise raised
+
+    monkeypatch.setattr(_import_rescue_ops, "fetch_to_cache", fails)
+    fake = _FakeDvcOps()
+    fake.workspace = consumer
+    rep = RecordingReporter()
+    result = rescue_import_pull(consumer, TARGET, dvc_ops=fake, reporter=rep, fetcher=_ReadsLocally(producer))
+    infos = [e[1] for e in rep.events_of("info")]
+    assert not result.ok and any("example.invalid/lab/producer.git" in m for m in infos)
+    assert _leaked(*infos, result.reason, result.hint) == []

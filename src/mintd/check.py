@@ -60,7 +60,7 @@ from ._dvc_state import (
     wdir_map,
 )
 from ._paths import windows_refuses
-from ._registry_git_ops import GitOpError, RegistryGitOps, specific_hint
+from ._registry_git_ops import GitOpError, RegistryGitOps, _credentials_out, specific_hint
 from ._s3 import create_client as _create_s3_client  # the S3 boundary: tests stand a client in here
 from .catalog import CatalogClient, CatalogNotFound
 from .errors import MintdError, unreachable_repo_hint
@@ -1786,7 +1786,8 @@ def _summary_finding(dep: DataDependency) -> CheckFinding:
     return CheckFinding(
         severity="info",
         section="consumer",
-        message=f"imported {dep.local_path} from {dep.producer_repo}@{dep.contract_pin[:7]} (path: {dep.output_path})",
+        message=f"imported {dep.local_path} from {_credentials_out(dep.producer_repo)}@{dep.contract_pin[:7]} "
+                f"(path: {dep.output_path})",
         source=dep.source,
     )
 

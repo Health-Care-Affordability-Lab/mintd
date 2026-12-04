@@ -3282,3 +3282,15 @@ def test_a_project_below_its_repositorys_root_is_measured_from_the_root_through_
     _git(["commit", "-q", "-m", "x"], cwd=tmp_path)
     assert [m.split(" ")[0] for _, _, _, m in _windows(project, None)] == ["241"]
 
+
+
+def test_an_imports_summary_line_names_the_producer_without_its_credentials() -> None:
+    """mintd's last-step filter stops at the "#" in this password. Mutation: the URL printed as given -> red."""
+    from mintd.check import _summary_finding
+    from mintd.errors import strip_userinfo
+    from mintd.imports import DataDependency
+
+    dep = DataDependency(source=Path("x.dvc"), kind="dvc_file", producer_repo="https://someone:pw#9x@example.invalid/lab/p",
+                         contract_pin="a" * 40, output_path="data/final", local_path="final")
+    printed = strip_userinfo(_summary_finding(dep).message)
+    assert printed == "imported final from https://example.invalid/lab/p@aaaaaaa (path: data/final)"

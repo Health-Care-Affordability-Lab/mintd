@@ -34,7 +34,7 @@ from ._dvc_state import (
     require_default_remote, workspace_path_for,
 )
 from ._fast_sync_ops import FastSyncOps
-from ._registry_git_ops import GitHubAccessMissing, GitOpError, RegistryGitOps
+from ._registry_git_ops import GitHubAccessMissing, GitOpError, RegistryGitOps, _credentials_out
 from ._storage_state import inspect_storage
 from ._templates import project_full_name
 from .catalog import CatalogClient, CatalogNotFound
@@ -505,7 +505,7 @@ def _require_deliverable(
         except FetchError as exc:
             access = (
                 unreachable_repo_hint(repo_url) if exc.reason is FetchError.Reason.UNREACHABLE
-                else f"check git access to {repo_url}"
+                else f"check git access to {_credentials_out(repo_url)}"
             )
             raise UndeliverableImport(
                 f"nothing was imported for {path!r} of {name!r} @ {pin[:7]}, and the "
@@ -524,11 +524,11 @@ def _require_deliverable(
         hint = (
             f"commit {pin[:7]} cannot deliver it: import a later --rev"
             f"{' with --force' if force else ''}, or ask the producer to "
-            f"run 'mintd check' in {repo_url}, which names the repair"
+            f"run 'mintd check' in {_credentials_out(repo_url)}, which names the repair"
         )
     else:
         hint = (
-            f"this is the producer's to fix: ask them to run 'mintd check' in {repo_url}, "
+            f"this is the producer's to fix: ask them to run 'mintd check' in {_credentials_out(repo_url)}, "
             f"which names the repair, then {retry}"
         )
     raise UndeliverableImport(
@@ -1225,7 +1225,8 @@ def _refuse_unlisted_pointer(
         ) from None
     if https_remote(dep.producer_repo) != https_remote(repo_url):
         raise ImportDestinationExists(
-            f"{where} imports {dep.producer_repo}, not {repo_url}: another product's import; nothing was "
+            f"{where} imports {_credentials_out(dep.producer_repo)}, not {_credentials_out(repo_url)}: another product's "
+            f"import; nothing was "
             f"imported there",
             hint=f"{elsewhere}\nor remove that import first:\n{remove}",
         )
@@ -1724,7 +1725,7 @@ def _require_owner(dvc_path: Path, repo_url: str | None, *, name: str, cwd: Path
     owner = DataDependency.from_dvc_file(dvc_path).producer_repo
     if https_remote(owner) != https_remote(repo_url):
         raise UnknownProductPath(
-            f"{_shown(dvc_path, cwd)} imports {owner}, not {repo_url}; refusing to "
+            f"{_shown(dvc_path, cwd)} imports {_credentials_out(owner)}, not {_credentials_out(repo_url)}; refusing to "
             f"overwrite another product's import as {name!r} — if that "
             f"producer's repo moved, delete the file and re-import"
         )
