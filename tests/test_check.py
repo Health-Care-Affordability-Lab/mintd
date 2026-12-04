@@ -2261,10 +2261,11 @@ def test_enclave_error_findings_are_labelled_too(tmp_path: Path, monkeypatch):
     three identical unlabeled error lines — `_error_finding_for` kept the
     twin of the defect D-D fixed in the up-to-date and degrade arms."""
     from mintd.enclave import ApprovedProduct, EnclaveManifest
-    from tests._harness.access import answer_access_check
+    from tests._harness.access import REAL_RUN, answer_access_check, is_access_check
 
-    # gh answers from the harness, not the runner; nothing else runs
-    monkeypatch.setattr("mintd._registry_git_ops.subprocess.run", lambda argv, **kw: answer_access_check(argv))
+    # gh answers from the harness, not the runner; check's own git runs
+    monkeypatch.setattr("mintd._registry_git_ops.subprocess.run",
+                        lambda argv, **kw: answer_access_check(argv) if is_access_check(argv) else REAL_RUN(argv, **kw))
 
     _write_metadata(tmp_path)
     manifest_path = tmp_path / "enclave_manifest.yaml"
