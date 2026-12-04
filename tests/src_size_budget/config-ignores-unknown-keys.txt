@@ -1,0 +1,1 @@
++26: an unknown config key, top-level or inside timeouts:, is ignored with one warning a run naming it safely, not refused (a newer mintd may add one); --set and the interactive setup refuse to save over one, and --version prints the warning as commands do

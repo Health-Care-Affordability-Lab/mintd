@@ -1229,3 +1229,52 @@ def test_strip_userinfo_stays_linear_on_long_tokens() -> None:
     start = time.perf_counter()
     assert strip_userinfo(text).endswith(" https://h/r a@b")
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("dvc_said, hint_names", [
+    ("ERROR: failed to transfer '401b30e3' - The specified bucket does not exist: An error occurred (NoSuchBucket) "
+     "when calling the PutObject operation: The specified bucket does not exist ERROR: failed to push data to the "
+     "cloud - 1 files failed to upload", "storage.bucket in metadata.json"),
+    ('ERROR: unexpected error - Could not connect to the endpoint URL: "http://127.0.0.1:9/b/p/files/md5/40/1b30"',
+     "storage.endpoint in metadata.json"),
+    ("ERROR: unexpected error - Unable to locate credentials", "AWS credentials"),
+    ("ERROR: unexpected error - Forbidden: An error occurred (403) when calling the HeadObject operation: Forbidden",
+     "AWS credentials"),
+    ("ERROR: unexpected error - [Errno 28] No space left on device", None),
+    ("ERROR: failed to transfer '401b30e3' - An error occurred (NoSuchBucket) when calling the PutObject operation: "
+     "The specified bucket does not exist ERROR: failed to transfer '9c1f' - An error occurred (403) when calling "
+     "the HeadObject operation: Forbidden", "storage.bucket in metadata.json"),
+], ids=["no-bucket", "unreachable-endpoint", "no-credentials", "access-denied", "another-cause",
+        "no-bucket-beside-a-403"])
+def test_a_failed_push_is_hinted_by_the_cause_dvc_names(dvc_said, hint_names):
+    """Every failed push was hinted "check AWS credentials", a missing bucket and an unreachable
+    endpoint included. Each message is what dvc 3.67 printed for that cause; the last joins two of
+    them, and the missing bucket wins. Mutation: drop a cause's markers, hint credentials for every
+    failure again, or read the causes in the other order -> red."""
+    from mintd._dvc_ops import DvcPushError
+
+    hint = DvcPushError(f"dvc push failed (exit 255): {dvc_said}").hint
+    if hint_names is None:
+        assert hint is None
+    else:
+        assert hint is not None and hint_names in hint
+        assert hint_names == "AWS credentials" or "credentials" not in hint
+
+
+def test_a_failed_pull_quotes_dvc_s_lines_apart(monkeypatch, tmp_path: Path) -> None:
+    """dvc's lines were joined with nothing, so pull quoted "targets:data/x.csvIs your cache up to
+    date?". These are the lines dvc 3.67 printed for a pull whose file is on no remote.
+    Mutation: join them with nothing again -> red."""
+    from mintd import _dvc_ops
+    from mintd._config import Timeouts
+
+    monkeypatch.setattr(_dvc_ops, "run_streaming", _stub_result_run_streaming({}, returncode=1, stderr_lines=[
+        "ERROR: failed to pull data from the cloud - Checkout failed for following targets:",
+        "data/x.csv",
+        "Is your cache up to date?",
+        "<https://error.dvc.org/missing-files>",
+    ]))
+    with pytest.raises(_dvc_ops.DvcPullError) as caught:
+        _dvc_ops.SubprocessDvcOps(timeouts=Timeouts()).pull(cwd=tmp_path, targets=["data/x.csv.dvc"])
+    assert str(caught.value).endswith(
+        "Checkout failed for following targets: data/x.csv Is your cache up to date? <https://error.dvc.org/missing-files>")

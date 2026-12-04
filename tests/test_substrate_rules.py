@@ -106,6 +106,8 @@ BANNED_TARGETS: dict[str, int] = {
 # a site each: tests/test_github_access.py's two tests of GitHub access together
 # with a pointer hash dvc never writes pull against moto, and serve a producer's
 # files as `git archive` would, at the boundaries every other such test fakes.
+# `SubprocessDvcOps` 1 → 2: tests/test_cli.py pastes each command a plain import hints at, `clone --all`
+# included, and clone's handler builds its own dvc ops, so the fake stands in at that constructor.
 PERMITTED_TARGETS: dict[str, int] = {
     "mintd.cli._build_reporter": 1,
     "mintd.cli._resolve_cache_ops": 2,
@@ -123,11 +125,12 @@ PERMITTED_TARGETS: dict[str, int] = {
     # The retry sleep and the boto3 guard live in mintd._s3: same sites, same totals.
     "mintd._s3.time.sleep": 9,
     "mintd._producer_git_ops.subprocess.run": 8,
+    "mintd._registry_git_ops.subprocess.run": 3,
     "mintd._share_ops._create_s3_client": 2,
     "mintd.check._create_s3_client": 1,
     "mintd._templates._render.importlib.metadata.version": 1,
     "mintd.cli.GitCatalogClient": 3,
-    "mintd.cli.SubprocessDvcOps": 1,
+    "mintd.cli.SubprocessDvcOps": 2,
     "mintd.init.SubprocessInitOps": 1,
     "mintd.producer.os.replace": 1,
 }
@@ -661,7 +664,9 @@ SRC_FILE_EFFECT_SITES: dict[str, dict[str, int]] = {
     "src/mintd/_share_ops.py": {"unlink": 3},
     "src/mintd/_templates/_render.py": {"unlink": 1, "write_text": 3},
     "src/mintd/data.py": {"rename": 2, "rmdir": 1, "unlink": 3, "write_bytes": 2},
-    "src/mintd/enclave.py": {"unlink": 1, "write_text": 4},
+    # 1 -> 2: after a --force pull lands every output, a file no row names (one put there
+    # by hand) leaves the version folders that pull wrote.
+    "src/mintd/enclave.py": {"unlink": 2, "write_text": 4},
     "src/mintd/init.py": {"unlink": 2, "write_text": 1},
     "src/mintd/pending_registrations.py": {"unlink": 1},
     "src/mintd/producer.py": {"write_bytes": 1},

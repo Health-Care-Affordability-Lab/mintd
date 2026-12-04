@@ -125,11 +125,11 @@ def test_timeouts_surface_as_git_op_error(
     neither FileNotFoundError nor CalledProcessError, so without an explicit
     arm it escapes untyped: a raw traceback out of register's PR, or out of
     release's tag probe."""
-    from tests._harness.access import REAL_RUN, is_access_check
+    from tests._harness.access import answer_access_check, is_access_check
 
     def _timeout(argv: list[str], **kw: object) -> object:
-        if is_access_check(argv):  # the check runs for real, so `_git`'s own handler is the one reached
-            return REAL_RUN(argv, **kw)  # type: ignore[call-overload]
+        if is_access_check(argv):  # the check passes, so `_git`'s own handler is the one reached
+            return answer_access_check(argv)
         raise subprocess.TimeoutExpired(cmd=argv, timeout=30.0)
 
     monkeypatch.setattr(subprocess, "run", _timeout)
@@ -224,6 +224,21 @@ def test_git_env_pins_the_message_language() -> None:
     # It is the parent env PLUS those two, not a replacement: a git that
     # cannot see PATH, HOME or SSH_AUTH_SOCK cannot reach a remote at all.
     assert "PATH" in env
+
+
+def test_git_and_dvc_may_use_only_the_transports_mintd_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every git mintd runs, and dvc's, gets GIT_ALLOW_PROTOCOL: git's always-allowed
+    transports and file, or an exported list narrowed to them, never widened.
+
+    Mutations: drop the key from `git_env` or from `dvc_env`; use an exported list
+    as it is -> this test fails."""
+    from mintd._dvc_invoke import dvc_env
+    from mintd._git_invoke import git_env
+
+    monkeypatch.delenv("GIT_ALLOW_PROTOCOL", raising=False)
+    assert git_env()["GIT_ALLOW_PROTOCOL"] == dvc_env()["GIT_ALLOW_PROTOCOL"] == "file:git:http:https:ssh"
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "https:ext")
+    assert git_env()["GIT_ALLOW_PROTOCOL"] == dvc_env()["GIT_ALLOW_PROTOCOL"] == "https"
 
 
 def test_git_speaks_english_to_mintd_even_when_the_user_does_not() -> None:
@@ -363,14 +378,14 @@ def test_every_parsed_git_spawn_actually_passes_git_env(
     """
     from mintd import _subprocess
     from mintd._producer_git_ops import GitArchiveFetcher
-    from tests._harness.access import REAL_RUN, is_access_check
+    from tests._harness.access import answer_access_check, is_access_check
 
     seen: list[dict[str, str]] = []
 
     def record(*args: object, **kwargs: object) -> object:
         argv = args[0] if args else kwargs.get("argv") or kwargs.get("args")
-        if isinstance(argv, list) and is_access_check(argv):  # the access check first: real, not recorded
-            return REAL_RUN(argv, **kwargs)  # type: ignore[call-overload]
+        if isinstance(argv, list) and is_access_check(argv):  # the access check first: answered, not recorded
+            return answer_access_check(argv)
         env = kwargs.get("env")
         seen.append(dict(env) if isinstance(env, dict) else {})
         raise FileNotFoundError("recorded the env; no process needed")
@@ -902,6 +917,20 @@ def test_has_commit_reads_an_unborn_branch_whose_name_prefixes_another(tmp_path:
     assert ops.has_commit(repo) is False
 
 
+def _fake_gh(login: str):
+    """A ``subprocess.run`` for the access check alone: gh's ``auth token`` answers as a gh that is ``login``
+    ("missing" or "ready"), git's commands get the hermetic git's answers, and any other call raises, naming it.
+    The runner's own gh never runs: on a busy Windows runner it outran the check's 15 s and read as "unreadable"."""
+    from tests._harness.access import answer_access_check
+
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[:3] == ["gh", "auth", "token"] and login == "missing":
+            raise FileNotFoundError(argv[0])
+        return answer_access_check(argv)
+
+    return run
+
+
 @pytest.fixture(scope="module")
 def _gh_state_cached_before_the_test() -> None:
     """What an earlier test on this worker could leave: gh read as missing, and a
@@ -912,23 +941,22 @@ def _gh_state_cached_before_the_test() -> None:
     from tests._harness.access import clear_access_caches
 
     clear_access_caches()
-    path = os.environ.get("PATH", "")
-    os.environ["PATH"] = ""  # no gh
-    try:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess, "run", _fake_gh("missing"))
         assert _registry_git_ops._gh_state()[0] == "missing"
-    finally:
-        os.environ["PATH"] = path
-    _registry_git_ops.producer_refusal("https://github.com/example-org/demo")
+        assert _registry_git_ops.producer_refusal("https://github.com/example-org/demo") is not None
 
 
-def test_each_test_reads_gh_afresh(_gh_state_cached_before_the_test: None) -> None:
+def test_each_test_reads_gh_afresh(_gh_state_cached_before_the_test: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """conftest clears what mintd caches once per process before every test, so one
-    bad gh read fails that test only, not every later test on its worker.
+    bad gh read fails that test only, not every later test on its worker. gh is a
+    fake that reports ready, so a slow or missing gh on the runner can't fail it.
     Mutation: drop either cache_clear from clear_access_caches -> red."""
     from mintd import _registry_git_ops
 
     assert _registry_git_ops._gh_state.cache_info().currsize == 0
     assert _registry_git_ops.producer_refusal.cache_info().currsize == 0
+    monkeypatch.setattr(subprocess, "run", _fake_gh("ready"))
     assert _registry_git_ops._gh_state()[0] == "ready"
 
 

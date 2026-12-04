@@ -1,0 +1,1 @@
++49: a push the check refuses, or whose check does not finish, puts back every pointer file it rewrote and says which, so nothing it wrote is committed by mistake

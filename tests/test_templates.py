@@ -526,26 +526,25 @@ def test_fresh_data_scaffold_commits_its_schema_where_the_catalog_entry_points(
     assert no_data.returncode != 0, no_data.stdout + no_data.stderr
     assert _git(["status", "--porcelain", "--", "schemas"], cwd=root) == ""
 
-# Columns a number would change, and a plain number. `{iso}` adds a column holding the text NA (Namibia) where
-# ingest keeps it as written; Python's ingest still reads pandas' NA words as empty cells.
-_RAW_TEXT = ("county_fips,state,amount,big_id,note{iso}\n"
-             "09001, CT ,95000,12345678901234567890,{na}\n"
-             "36061,NY,1.10,12345678901234567891, x {us}\n")
-_FINAL_TEXT = ("county_fips,state,amount,big_id,note{iso}\n"
-               "09001,CT,95000,12345678901234567890,{na}\n"
-               "36061,NY,1.10,12345678901234567891,x{us}\n")
+# Columns a number would change, a plain number, and the text NA (Namibia) in iso2.
+_RAW_TEXT = ("county_fips,state,amount,big_id,note,iso2\n"
+             "09001, CT ,95000,12345678901234567890,,NA\n"
+             "36061,NY,1.10,12345678901234567891, x ,US\n")
+_FINAL_TEXT = ("county_fips,state,amount,big_id,note,iso2\n"
+               "09001,CT,95000,12345678901234567890,,NA\n"
+               "36061,NY,1.10,12345678901234567891,x,US\n")
 
 
 @pytest.mark.parametrize("language", ["python", "r", "stata"])
 def test_ingest_and_validate_keep_leading_zeros_and_type_them_as_text(tmp_path: Path, language: str) -> None:
     """From data/raw to data/final, a FIPS code keeps its zero and two 20-digit IDs every digit, and the schema
     types them `string`; a plain number stays `number`. Python and R ship the file as written (whitespace
-    stripped, an empty cell empty, R's text NA kept); Stata stores those columns as text. Python's ingest runs
+    stripped, an empty cell empty, the text NA kept); Stata stores those columns as text. Python's ingest runs
     with DeprecationWarning as an error, which pandas 3's warning for `select_dtypes(include=["object"])` is.
 
     The R and Stata cells need their runtimes and skip in CI; the template guard below covers them there.
 
-    Mutations: read without `dtype=str` (Python), `col_character()` or `na = ""` (R), or `stringcols(_all)`
+    Mutations: read without `dtype=str` or `keep_default_na=False` (Python), `col_character()` or `na = ""` (R), or `stringcols(_all)`
     or the destring guard (Stata); drop the rule from a schema writer; R's write without `na = ""`; put back
     `select_dtypes(include=["object"])` -> red.
     """
@@ -554,10 +553,8 @@ def test_ingest_and_validate_keep_leading_zeros_and_type_them_as_text(tmp_path: 
     if language == "stata" and _STATA is None:
         pytest.skip("Stata is not installed")
     root = _scaffold(tmp_path, language)
-    na = {} if language == "python" else {"iso": ",iso2", "na": ",NA", "us": ",US"}
-    cols = {"iso": "", "na": "", "us": "", **na}
     (root / "data" / "raw").mkdir(parents=True, exist_ok=True)
-    (root / "data" / "raw" / "t.csv").write_bytes(_RAW_TEXT.format(**cols).encode())
+    (root / "data" / "raw" / "t.csv").write_bytes(_RAW_TEXT.encode())
     ingest = {"python": [sys.executable, "-W", "error::DeprecationWarning", "ingest.py"],
               "r": ["Rscript", "ingest.R"], "stata": ["sh", "run_stata.sh", "ingest", str(_STATA)]}[language]
 
@@ -575,10 +572,32 @@ def test_ingest_and_validate_keep_leading_zeros_and_type_them_as_text(tmp_path: 
         assert got["iso2"].tolist() == ["NA", "US"]
         assert pd.api.types.is_numeric_dtype(got["amount"])
     else:
-        assert (final / "t.csv").read_bytes().replace(b"\r\n", b"\n") == _FINAL_TEXT.format(**cols).encode()
+        assert (final / "t.csv").read_bytes().replace(b"\r\n", b"\n") == _FINAL_TEXT.encode()
     assert _committed_types((root / "schemas" / "v1" / "schema.json").read_bytes()) == {
         "county_fips": "string", "state": "string", "amount": "number", "big_id": "string", "note": "string",
-        **({"iso2": "string"} if na else {})}
+        "iso2": "string"}
+
+
+def test_python_ingest_keeps_pandas_missing_value_words_as_written(tmp_path: Path) -> None:
+    """NA is Namibia's code, and N/A, null or nan can be a survey's real answer: the Python ingest writes each
+    one as the raw file holds it. Only an empty cell is missing, so a row of empty cells is still dropped.
+
+    Mutations: drop `keep_default_na=False` (the words come out empty), `na_values=[""]` (the empty row stays),
+    or add any one word to `na_values` -> red.
+    """
+    root = _scaffold(tmp_path, "python")
+    # pandas 3.0.3's default missing-value words, less the empty cell.
+    words = ["#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN",
+             "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null"]
+    rows = "".join(f"{w},{i}\n" for i, w in enumerate(words))
+    (root / "data" / "raw").mkdir(parents=True, exist_ok=True)
+    (root / "data" / "raw" / "t.csv").write_bytes(f"country,n\n{rows},\n,7\n".encode())
+
+    run = subprocess.run([sys.executable, "ingest.py"], cwd=root / "code", capture_output=True, text=True)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    got = (root / "data" / "intermediate" / "t.csv").read_bytes().replace(b"\r\n", b"\n")
+    assert got == f"country,n\n{rows},7\n".encode()
 
 
 def test_the_scaffold_reads_as_text_and_carries_one_rule_for_text(tmp_path: Path) -> None:

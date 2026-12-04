@@ -52,7 +52,7 @@ from ._fast_sync_ops import FastSyncOps
 from . import _s3
 from ._s3 import S3AccessDenied
 from .errors import MintdError, strip_userinfo, unreachable_repo_hint
-from ._push_verify import judge as judge_push
+from ._push_verify import Gate, Prepared, PutBack, judge as judge_push, put_back_unverified
 from ._registry_git_ops import RegistryGitOps, SubprocessRegistryGitOps
 from .catalog import (
     CatalogAlreadyExists,
@@ -158,10 +158,13 @@ def _release_notice(args: argparse.Namespace) -> None:
         return
     from ._release_check import newest_release, release_notice
 
+    args._reporter.install_log_bridge()  # a config warning reads as it does for every command
     try:
         cache_dir = Config.load().resolved_cache_dir()
     except (ConfigError, OSError):
         return
+    finally:
+        args._reporter.uninstall_log_bridge()
     notice, update = release_notice(__version__, *newest_release(cache_dir, __version__))
     if notice and update:
         where = ", in PowerShell" if os.name == "nt" else ""
@@ -322,6 +325,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args._reporter.error(str(e), hint=e.hint)
         return e.exit_code
     finally:
+        args._reporter.show_held()  # dvc's error, when no line mintd printed quoted it
         args._reporter.uninstall_log_bridge()
 
 
@@ -530,7 +534,7 @@ def _add_import_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     p_import.add_argument("--jobs", type=int, help="DVC parallelism")
     p_import.add_argument(
         "--timeout", type=float, default=None,
-        help="Wall-clock cap in seconds for the import (default: unbounded)",
+        help="Seconds each slow git or dvc call (dvc import) may run, not the whole import; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)",
     )
     p_import.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
@@ -574,7 +578,7 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     )
     p_clone.add_argument("--jobs", type=int, help="DVC parallelism")
     p_clone.add_argument("--timeout", type=float, default=None,
-                         help="Wall-clock cap in seconds for the clone+pull (default: unbounded)")
+                         help="Seconds each slow git or dvc call (git clone, dvc pull or checkout) may run, not the whole clone; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)")
     p_clone.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
         help="Append an arg to the underlying `dvc` invocation. "
@@ -892,7 +896,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     setup_group.add_argument(
         "--from", dest="from_file", type=str, metavar="FILE",
-        help="Read full config from FILE; '-' reads stdin.",
+        help="Replace the whole config with FILE's ('-' reads stdin): a setting FILE doesn't have is unset.",
     )
     setup_group.add_argument(
         "--migrate-v1", dest="migrate_v1", type=str, metavar="FILE",
@@ -1206,6 +1210,59 @@ def _skipped_line(skipped: list[str]) -> str:
     return f"skipped {', '.join(skipped)}: DVC never pushes or pulls {it}, because .gitignore rules exclude {it}"
 
 
+def _put_back_lines(done: PutBack) -> list[str]:
+    """What a push that isn't verified did with the pointer files it rewrote (``put_back_unverified``)."""
+    return [line for files, line in (
+        (done.back, f"put back as before the push: {abbreviate(done.back)}; the rerun re-attaches what reached S3"),
+        (done.left, f"left as is, since someone else changed or deleted it during the push: {abbreviate(done.left)}"),
+        (done.failed, "couldn't be put back, so they still hold what the push wrote; rerun mintd data push before "
+                      f"committing: {abbreviate(done.failed)}"),
+    ) if files]
+
+
+def _judged(reporter: Reporter, prepared: Prepared, pointers: list[str] | None, uploaded_nothing: bool,
+            git_ops: RegistryGitOps, root: Path) -> Gate:
+    """``judge``'s verdict on this push. A check that doesn't finish (S3 refuses its HEADs, Ctrl-C, any
+    error) leaves the push unverified too, so the pointer files it rewrote go back first, and it says so."""
+    try:
+        head: dict[str, str | None] = {}
+        for p in pointers or []:
+            try:
+                head[p] = git_ops.head_text(root, p)
+            except GitOpError:
+                head[p] = None  # unreadable: judge every out it records
+        return judge_push(prepared, pointers, head=head, dvc_uploaded_nothing=uploaded_nothing)
+    except BaseException as e:
+        lines = _put_back_lines(put_back_unverified(prepared))
+        if isinstance(e, S3AccessDenied):
+            raise MintdError(f"S3 refused to show the pinned versions: {e}",
+                             hint="\n".join([*lines, "check AWS credentials: mintd config validate"])) from e
+        for line in lines:
+            reporter.warn(line)
+        raise
+
+
+def _unverified(reporter: Reporter, gate: Gate, prepared: Prepared, remote: str, git_ops: RegistryGitOps,
+                root: Path, skipped: list[str]) -> int:
+    """The push isn't verified: put back the pointer files it rewrote, say so, exit 1."""
+    done = put_back_unverified(prepared)
+    if reporter.json_mode:
+        try:
+            pointers: list[str] | None = [p for p in git_ops.uncommitted_pointers(root) if p not in skipped]
+        except GitOpError:
+            pointers = None
+        reporter.result({"remote": remote, "verify": gate.counts, "errors": gate.lines,
+                         "uncommitted_pointers": pointers, "put_back": done.back, "left_as_is": done.left,
+                         "not_put_back": done.failed})
+        return 1
+    reporter.error(
+        f"the push isn't verified on {gate.location}: " + "; ".join(gate.lines),
+        hint="\n".join([*_put_back_lines(done),
+                        "nothing was committed. Re-run mintd data push; if a file is named as not in this push, push it too"]),
+    )
+    return 1
+
+
 def _handle_data_push(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
@@ -1258,28 +1315,9 @@ def _handle_data_push(args: argparse.Namespace) -> int:
         # pinned version this push answers for resolves and holds its bytes.
         for line in prepared.report:
             reporter.info(line)
-        try:
-            head: dict[str, str | None] = {}
-            for p in pointers or []:
-                try:
-                    head[p] = git_ops.head_text(root, p)
-                except GitOpError:
-                    head[p] = None  # unreadable: judge every out it records
-            gate = judge_push(prepared, pointers, head=head, dvc_uploaded_nothing=summary.up_to_date)
-        except S3AccessDenied as e:
-            raise MintdError(f"S3 refused to show the pinned versions: {e}",
-                             hint="check AWS credentials: mintd config validate") from e
+        gate = _judged(reporter, prepared, pointers, summary.up_to_date, git_ops, root)
         if not gate.ok:
-            if reporter.json_mode:
-                reporter.result({"remote": summary.remote, "verify": gate.counts, "errors": gate.lines,
-                                 "uncommitted_pointers": pointers})
-                return 1
-            reporter.error(
-                f"the push isn't verified on {gate.location}: " + "; ".join(gate.lines),
-                hint="nothing was committed. Re-run mintd data push; if a file is named as not in "
-                     "this push, push it too",
-            )
-            return 1
+            return _unverified(reporter, gate, prepared, summary.remote, git_ops, root, skipped)
     if pointers and not args.no_commit:
         with reporter.status("Committing and pushing pointer files..."):
             outcome = commit_pushed_pointers(

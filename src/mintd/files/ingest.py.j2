@@ -83,16 +83,16 @@ def main():
             # ------------------------------------------------------------------
             # CUSTOMIZE: read each raw format, normalize, write to intermediate.
             # Examples:
-            #   CSV:         df = pd.read_csv(raw_file, dtype=str)
+            #   CSV:         df = pd.read_csv(raw_file, dtype=str, keep_default_na=False, na_values=[""])
             #   Parquet:     df = pd.read_parquet(raw_file)
-            #   Fixed-width: df = pd.read_fwf(raw_file, widths=[...], dtype=str)
+            #   Fixed-width: df = pd.read_fwf(raw_file, widths=[...], dtype=str, keep_default_na=False, na_values=[""])
             # ------------------------------------------------------------------
             # Every column is read as text, so values reach data/final as written:
-            # 09001 keeps its zero, and a long ID every digit. Except that pandas
-            # still reads NA, null, N/A, None, nan and its other missing-value words
-            # as an empty cell. Convert a column on purpose in parse_and_clean:
+            # 09001 keeps its zero, a long ID every digit, and NA (Namibia), N/A,
+            # null and nan stay as written. Only an empty cell is missing. Convert a
+            # column on purpose in parse_and_clean:
             # df["amount"] = pd.to_numeric(df["amount"])
-            df = pd.read_csv(raw_file, dtype=str)
+            df = pd.read_csv(raw_file, dtype=str, keep_default_na=False, na_values=[""])
             logger.log(f"  Loaded {len(df)} rows, {len(df.columns)} columns")
 
             df = parse_and_clean(df, logger)

@@ -651,6 +651,53 @@ def test_data_import_all_with_no_outputs_exits_one(
     assert "tracks nothing with DVC at HEAD" in " ".join(capsys.readouterr().err.split())
 
 
+@pytest.mark.parametrize("pin", [False, True], ids=["head", "rev"])
+def test_each_command_a_plain_import_hints_at_runs_in_that_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], patched_clients, pin: bool,
+) -> None:
+    """After a plain import, each command it prints, pasted as printed, exits 0: `--path` and
+    `--all --force` in the same project, `clone --all` in a new folder (not hinted after `--rev`).
+    Real git: `--rev` and `--all` read the producer's tree.
+    Mutations: hint `--all` without `--force` -> it stops on the primary just imported; drop the user's
+    `--rev` from the commands -> red."""
+    import shlex
+
+    from tests._harness.git import _git
+
+    client, dvc_ops = patched_clients
+    project = Path.cwd()
+    producer = tmp_path / "producer"
+    producer.mkdir()
+    stage_dvc_project(producer, declared=("data/final/", "data/extra.csv", "data/more/"))
+    for out in ("data/final", "data/extra.csv", "data/more", "data/raw"):
+        folder = not out.endswith(".csv")
+        write_pointer(producer, out, is_dir=folder, files={"part.csv": "v-1"} if folder else None)
+    _git(["init", "-q", "-b", "main"], cwd=producer)
+    _git(["add", "-A"], cwd=producer)
+    _git(["commit", "-q", "-m", "producer"], cwd=producer)
+    sha = _git(["rev-parse", "HEAD"], cwd=producer).strip()
+    meta = json.loads((producer / "metadata.json").read_text(encoding="utf-8"))
+    meta["repository"]["github_url"] = str(producer)
+    client.register(Metadata.model_validate(meta))
+    name = meta["project"]["name"]
+
+    assert cli.main(["import", name, *(["--rev", sha] if pin else [])]) == 0
+    hinted = [shlex.split(line[line.index(": mintd ") + 2:])
+              for line in capsys.readouterr().err.splitlines() if ": mintd " in line]
+
+    assert [words[1] for words in hinted] == ["import", "import"] + ([] if pin else ["clone"])
+    for words in hinted:
+        if words[1] == "clone":
+            # clone builds its own dvc: the fake stands in at that constructor, as for import.
+            monkeypatch.setattr("mintd.cli.SubprocessDvcOps", lambda *a, **kw: dvc_ops)
+            (tmp_path / "fresh").mkdir()
+            monkeypatch.chdir(tmp_path / "fresh")
+        else:
+            assert (words[words.index("--rev") + 1] == sha) if pin else "--rev" not in words
+            monkeypatch.chdir(project)
+        assert cli.main(words[1:]) == 0, (words, capsys.readouterr().err)
+
+
 def test_data_import_jobs_reaches_the_dvc_argv(
     tmp_path: Path,
     patched_clients,
@@ -1388,7 +1435,7 @@ def test_no_notice_on_the_newest_release(release_cache, capsys, monkeypatch: pyt
 
 @pytest.mark.parametrize(
     "config",
-    [b"bogus: 1\n", b"author: Jos\xe9\n", "author: x\n".encode("utf-16")],  # unknown key, Latin-1, UTF-16
+    [b"timeouts: 5\n", b"author: Jos\xe9\n", "author: x\n".encode("utf-16")],  # a bad value, Latin-1, UTF-16
 )
 def test_version_works_with_a_broken_config(release_cache, capsys, config: bytes) -> None:
     from mintd import __version__
@@ -1398,6 +1445,22 @@ def test_version_works_with_a_broken_config(release_cache, capsys, config: bytes
     assert cli.main(["--version"]) == 0
     out, err = capsys.readouterr()
     assert (out, err) == (f"mintd {__version__}\n", "")
+
+
+def test_version_with_a_newer_config_key_warns_as_every_command_does(release_cache, capsys) -> None:
+    """`--version` loads the config before a command's log bridge is up, so
+    the unknown-key warning came out bare, without `warning: `.
+
+    Mutation: no bridge around that load -> red."""
+    from mintd import __version__, _config
+
+    cfg = release_cache(__version__)
+    (cfg / "config.yaml").write_text((cfg / "config.yaml").read_text(encoding="utf-8") + "endpoint_allowlist: []\n")
+    _config._warn_once.cache_clear()
+    assert cli.main(["--version"]) == 0
+    out, err = capsys.readouterr()
+    assert out == f"mintd {__version__}\n"
+    assert err == "warning: ignoring config keys this mintd doesn't know: endpoint_allowlist (from another mintd version, or typos)\n"
 
 
 def test_the_verbose_and_quiet_help_say_what_each_shows() -> None:
@@ -3128,11 +3191,57 @@ def test_cli_config_validate_invalid_yaml_exits_one(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     p = tmp_path / "cfg.yaml"
-    p.write_text("dvc_timeout: oranges\n")
+    p.write_text("timeouts: oranges\n")
     rc = cli.main(["config", "validate", "--path", str(p)])
     assert rc == 1
     out = capsys.readouterr().out
     assert "✗ schema" in out
+
+
+def test_cli_config_setup_from_a_file_with_a_newer_key_warns_once_and_saves(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Through the CLI: exit 0, one warning line naming the key, and the
+    saved config without it. Mutation: `extra="forbid"` back -> red."""
+    from mintd import _config
+
+    source = tmp_path / "lab.yaml"
+    source.write_text("registry_url: https://example.org/r.git\nendpoint_allowlist: [https://s3.example.org]\n")
+    target = tmp_path / "cfg.yaml"
+    _config._warn_once.cache_clear()
+    assert cli.main(["config", "setup", "--path", str(target), "--from", str(source)]) == 0
+    err = capsys.readouterr().err
+    assert err.count("warning: ignoring config keys this mintd doesn't know: endpoint_allowlist") == 1, err
+    assert "endpoint_allowlist" not in target.read_text(encoding="utf-8")
+
+
+def test_cli_config_setup_from_says_it_replaces_the_whole_config() -> None:
+    """`--from` replaces the config, so a setting FILE lacks (your `author`,
+    say) is unset; its help said only "Read full config from FILE".
+
+    Mutation: the old help back -> red."""
+    import argparse
+
+    config = next(a for a in cli._build_parser()._actions if isinstance(a, argparse._SubParsersAction)).choices["config"]
+    setup = next(a for a in config._actions if isinstance(a, argparse._SubParsersAction)).choices["setup"]
+    helps = {a.dest: a.help for a in setup._actions}
+    assert helps["from_file"] == "Replace the whole config with FILE's ('-' reads stdin): a setting FILE doesn't have is unset."
+
+
+def test_cli_config_validate_passes_the_schema_of_a_config_with_a_newer_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """validate reads the config as every command does: the schema step
+    passes and the warning names the key. Mutation: `extra="forbid"` back -> red."""
+    from mintd import _config
+
+    p = tmp_path / "cfg.yaml"
+    p.write_text("registry_url: https://example.org/r.git\nendpoint_allowlist: []\n")
+    _config._warn_once.cache_clear()
+    cli.main(["config", "validate", "--path", str(p)])
+    out, err = capsys.readouterr()
+    assert "✓ schema: config parses cleanly (2 fields)" in out
+    assert "warning: ignoring config keys this mintd doesn't know: endpoint_allowlist" in err
 
 
 def test_cli_config_setup_dry_run_does_not_write(
@@ -3315,7 +3424,8 @@ def test_cli_data_push_catches_dvc_push_error_with_hint(
     from mintd._dvc_ops import DvcPushError
     _, dvc_ops = patched_clients
     monkeypatch.chdir(tmp_path)  # `data push` commits from the cwd's project
-    dvc_ops.push_raises = DvcPushError("denied")
+    dvc_ops.push_raises = DvcPushError("dvc push failed (exit 255): ERROR: unexpected error - Forbidden: An error "
+                                       "occurred (403) when calling the HeadObject operation: Forbidden")
     rc = cli.main(["data", "push"])
     assert rc == 1
     errs = recording_reporter.events_of("error")

@@ -1,0 +1,1 @@
++6: every git mintd runs, and dvc's, may use only file, git, http, https and ssh, so an ext:: URL can't run a command where git allows ext
