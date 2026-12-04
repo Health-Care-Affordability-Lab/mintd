@@ -1,0 +1,1 @@
++4: enclave pull moves an output's old copy aside before the new one moves in, and the missing check and package look at each output's own folder

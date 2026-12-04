@@ -29,6 +29,7 @@ from .data import (
     ImportNotFound,
     PrimaryRemovedAtHead,
     _find_consumer_findings_for_target,
+    _remove_payload,
     head_to_bump_to,
 )
 from .check import CheckFinding, _resolve_approved_product_url, consumer_walk_failure
@@ -631,15 +632,18 @@ def enclave_pull(
                 # what no row names goes after the loop, once every output landed.
                 target_dir.mkdir(parents=True, exist_ok=True)
                 landed_in.add(target_dir)
-                # Left by a run that died after the move but before the save:
-                # the move would nest inside it.
+                # An old copy (the move would nest inside it) goes aside before
+                # the new one moves in, and is removed only after: a kill at any
+                # moment leaves one of them. Aside, outside the version folder,
+                # package never ships it and the _staging clear never reaches it.
                 final_dest = target_dir / dest.name
+                aside = downloads_root / ap.repo / "_replaced" / target_dir.name / dest.name
                 if final_dest.exists():
-                    if final_dest.is_dir():
-                        shutil.rmtree(final_dest)
-                    else:
-                        final_dest.unlink()
+                    _remove_payload(aside)  # left by an earlier kill; final_dest holds a copy
+                    aside.parent.mkdir(parents=True, exist_ok=True)
+                    final_dest.rename(aside)
                 shutil.move(str(dest), str(final_dest))
+                _remove_payload(aside)
                 if staging_dir.exists():
                     shutil.rmtree(staging_dir, ignore_errors=True)
                 # --force replaces the (repo, output, pin) row only now, after the
@@ -756,6 +760,12 @@ def _row_download_dir(downloads_root: Path, d: DownloadedItem) -> Path:
     return downloads_root / d.repo / Path(d.local_path).name
 
 
+def _row_output_dir(downloads_root: Path, d: DownloadedItem) -> Path:
+    """Where a row's own output lands inside its version folder, which outputs
+    with the same bytes share: the last segment of its output path."""
+    return _row_download_dir(downloads_root, d) / Path(d.output.rstrip("/")).name
+
+
 def missing_downloads(
     *,
     manifest_path: Path,
@@ -773,7 +783,7 @@ def missing_downloads(
     return [
         d
         for d in manifest.downloaded
-        if (repo is None or d.repo == repo) and not _row_download_dir(root, d).exists()
+        if (repo is None or d.repo == repo) and not _row_output_dir(root, d).exists()
     ]
 
 def _resolve_outputs(
@@ -932,9 +942,9 @@ def enclave_package(
         for d in targets:
             src = _row_download_dir(downloads_root, d)
             version_folder = src.name
-            if not src.exists():
+            if not _row_output_dir(downloads_root, d).exists():
                 raise InvalidTransferManifest(
-                    f"downloaded[] entry references missing dir: {src}"
+                    f"downloaded[] entry references missing dir: {_row_output_dir(downloads_root, d)}"
                 )
             dest = tmp / d.repo / version_folder
             # Links copied as links, so `pack`'s link check sees them; followed,
