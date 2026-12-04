@@ -372,7 +372,7 @@ def test_a_registry_off_github_that_cant_be_reached_gets_network_advice_not_gh(t
     has it -> the password, red."""
     failed = _clone_fails("https://someone:made-up-pw@example.invalid/lab/registry.git", tmp_path / "registry")
 
-    assert "Couldn't connect" in failed.stderr or "Connection refused" in failed.stderr, failed.stderr
+    assert "Failed to connect" in failed.stderr, failed.stderr  # curl's words, before "Couldn't" or "Could not connect"
     assert failed.hint == f"check your network, then the repository's URL:\n{_REGISTRY}"
 
 
