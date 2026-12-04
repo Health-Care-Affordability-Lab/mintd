@@ -2,9 +2,10 @@
 
 moto's server app behind a small WSGI layer that refuses ListObjectVersions
 with 403, as the lab's `mintd` key is refused, and records every object PUT
-and every successful object GET with the bytes it served. A story reads those
-records to prove what a command uploaded or downloaded, which the command's
-own output can only claim. A story can also fail the GETs of named keys, with
+and every successful object GET with the bytes it served, and every request by
+its kind. A story reads those records to prove what a command uploaded or
+downloaded, and how many requests it took, which the command's own output can
+only claim. A story can also fail the GETs of named keys, with
 the 5xx real S3 and Wasabi sent.
 """
 
@@ -45,6 +46,10 @@ class S3Server:
     hold_puts_after: int | None = None
     holding: threading.Event = dataclasses.field(default_factory=threading.Event)
     release: threading.Event = dataclasses.field(default_factory=threading.Event)
+    #: `(kind, path)` of every request, in order: `HEAD`, `GET`, `PUT` or `DELETE` for an object, `LIST` for a
+    #: bucket listing, `LIST versions` for a version listing (refused, but sent), `multipart` for a step of a
+    #: multipart upload, else `<method> bucket` with its query keys
+    requests: list[tuple[str, str]] = dataclasses.field(default_factory=list)
     #: `{path /<bucket>/<key>: (status, n)}`: the next n object GETs of that
     #: path answer `status` (500 or 503), every GET until removed when n is
     #: None. The error body carries an `x-amz-checksum-crc32` header, as real S3
@@ -98,6 +103,8 @@ def s3_server():
     def guarded(environ, start_response):
         method, query = environ["REQUEST_METHOD"], parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True)
         path = environ.get("PATH_INFO", "/")
+        with put_lock:
+            recorder.requests.append((_kind(method, query, path), path))
         if method == "GET" and "versions" in query:
             start_response("403 Forbidden", [("Content-Type", "application/xml")])
             return [b'<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>no</Message></Error>']
@@ -155,9 +162,24 @@ def s3_server():
     s3.create_bucket(Bucket=BUCKET)
     s3.put_bucket_versioning(Bucket=BUCKET, VersioningConfiguration={"Status": "Enabled"})
     puts.clear()
+    recorder.requests.clear()
     recorder.endpoint, recorder.client = endpoint, s3
     try:
         yield recorder
     finally:
         recorder.release.set()
         server.shutdown()
+
+
+def _kind(method: str, query: dict[str, list[str]], path: str) -> str:
+    """What a request is, as `S3Server.requests` records it."""
+    if "uploads" in query or "uploadId" in query:
+        return "multipart"
+    if path.strip("/").count("/") >= 1:
+        return method
+    if method == "GET" and "versions" in query:
+        return "LIST versions"
+    if method == "GET" and not set(query) - {"list-type", "prefix", "delimiter", "continuation-token", "max-keys",
+                                             "start-after", "encoding-type", "fetch-owner"}:
+        return "LIST"
+    return f"{method} bucket{'?' + ','.join(sorted(query)) if query else ''}"

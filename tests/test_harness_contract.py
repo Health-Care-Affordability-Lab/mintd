@@ -1748,6 +1748,34 @@ def test_s3_server_records_each_object_get_and_the_bytes_it_served(s3_server) ->
     assert state.bytes_served == {"a.csv": 12}
 
 
+def test_s3_server_records_each_request_by_kind(s3_server) -> None:
+    """Story 13 counts requests by these kinds, so each call lands in the one
+    kind a budget names: an object's HEAD, GET, PUT and DELETE, a listing, the
+    refused version listing, and each step of a multipart upload."""
+    from botocore.exceptions import ClientError
+
+    from tests._harness.s3 import BUCKET
+
+    s3, key, big = s3_server.client, "lab/p/d/a.csv", "lab/p/big.bin"
+    s3_server.requests.clear()
+    s3.put_object(Bucket=BUCKET, Key=key, Body=b"alpha\n")
+    s3.head_object(Bucket=BUCKET, Key=key)
+    s3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
+    s3.list_objects_v2(Bucket=BUCKET, Prefix="lab/p/")
+    with pytest.raises(ClientError):
+        s3.list_object_versions(Bucket=BUCKET, Prefix="lab/p/")
+    upload = s3.create_multipart_upload(Bucket=BUCKET, Key=big)["UploadId"]
+    part = s3.upload_part(Bucket=BUCKET, Key=big, UploadId=upload, PartNumber=1, Body=b"x")
+    s3.complete_multipart_upload(Bucket=BUCKET, Key=big, UploadId=upload,
+                                 MultipartUpload={"Parts": [{"ETag": part["ETag"], "PartNumber": 1}]})
+    s3.delete_object(Bucket=BUCKET, Key=key)
+
+    assert [kind for kind, _ in s3_server.requests] == [
+        "PUT", "HEAD", "GET", "LIST", "LIST versions", "multipart", "multipart", "multipart", "DELETE",
+    ]
+    assert s3_server.requests[0][1] == f"/{BUCKET}/{key}"
+
+
 def test_s3_server_charges_a_get_its_client_closed_only_what_it_sent(s3_server) -> None:
     """A client that reads the start of an object and closes is charged the bytes written to its socket, at most
     a few socket buffers past what it read, not the whole object: dvc's download opens a whole-object GET to
