@@ -160,6 +160,8 @@ Why the data check: a tag is what consumers name with `--rev`, so it must never 
 
 `DataDependency` is a frozen record of one import: `source`, `kind` (`dvc_file` or `dvc_lock_stage`), `producer_repo` (`repo.url`), `contract_pin`, `output_path` (producer-side; empty for `dvc.lock` deps), `local_path`, optional `artifact_md5` and `stage_name`. `scan_imports(repo_root, under="data/imports")` reads every `*.dvc` under `data/imports/` that has a `repo` block (plain `dvc add` pointers are skipped) and every `dvc.lock` stage dep with `repo:`. It dedups on `(producer_repo, local_path, contract_pin)`, preferring the `.dvc` row. Read by `mintd check` and `mintd data list --imported`, which names each import by its folder under `data/imports/` (import names it `data_<name>`, or `prj_<name>` for a project) less that prefix, else by its producer repository's name less the same prefix (as when that folder has no prefix but one inside it has), and shows where it landed.
 
+Two `.dvc` files are never merged: each is its own import, even when both record one output at one pin. The dedup only drops a `dvc.lock` stage dep that records the same import as a `.dvc` file, or as an earlier stage.
+
 Why: it unifies the two ways DVC records imports on the consumer side.
 
 ### Import namespace (`data/imports/<full_name>/<producer path>`)

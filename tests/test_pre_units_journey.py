@@ -755,6 +755,56 @@ def test_import_bump_at_head_is_a_no_op(payload_journey, capsys) -> None:
     assert "up to date" in _drain(capsys)
 
 
+def _pin_at(pointer: Path) -> str:
+    from mintd.imports import DataDependency
+
+    return DataDependency.from_dvc_file(pointer).contract_pin
+
+
+def test_import_bump_reaches_an_import_whose_output_is_imported_again_elsewhere(payload_journey, capsys) -> None:
+    """The product imported again under `--dest-root data/imports/copy`, at the same pin. `check` counted the two
+    pointers as one, keeping `copy/`'s, which sorts first, so `--bump` of the default import ended "no consumer
+    finding". Mutation: merge `.dvc` files that record one output at one pin -> exit 1, red."""
+    producer, consumer, register = payload_journey
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v1\n"}})
+    register()
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    assert cli.main(["data", "import", PRODUCT, "--dest-root", "data/imports/copy"]) == 0, _drain(capsys)
+    copy = consumer / "data" / "imports" / "copy" / FULL_NAME / PRIMARY_OUT
+    pin_before = _pin_at(copy.with_suffix(".dvc"))
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v2\n"}}, message="v2 payload")
+
+    assert cli.main(["data", "import", PRODUCT, "--bump"]) == 0, _drain(capsys)
+
+    assert _pin_at(_import_dir(consumer) / "final.dvc") == producer.head_sha
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"v2\n"
+    assert _pin_at(copy.with_suffix(".dvc")) == pin_before
+
+
+def test_import_bump_of_a_delisted_product_reaches_its_folder_beside_another_of_one_repository(
+    payload_journey, capsys
+) -> None:
+    """Two products from one repository, neither in the catalog now: `data_demo2/` and `prj_demo3/` hold its output
+    at one pin. `--bump demo3` found `prj_demo3/`, then ended "no consumer finding": `check` had kept only
+    `data_demo2/`'s pointer, which sorts first. Mutation: merge `.dvc` files that record one output at one pin ->
+    exit 1, red."""
+    producer, consumer, _ = payload_journey
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v1\n"}})
+    landed = {f: consumer / "data" / "imports" / f / PRIMARY_OUT for f in ("data_demo2", "prj_demo3")}
+    for out in landed.values():
+        out.parent.mkdir(parents=True)
+        subprocess.run([*_dvc_cmd(), "import", producer.url, PRIMARY_OUT, "-o", str(out)],
+                       cwd=consumer, capture_output=True, check=True)
+    pin_before = _pin_at(landed["data_demo2"].with_suffix(".dvc"))
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v2\n"}}, message="v2 payload")
+
+    assert cli.main(["data", "import", "demo3", "--bump"]) == 0, _drain(capsys)
+
+    assert _pin_at(landed["prj_demo3"].with_suffix(".dvc")) == producer.head_sha
+    assert (landed["prj_demo3"] / "part.csv").read_bytes() == b"v2\n"
+    assert _pin_at(landed["data_demo2"].with_suffix(".dvc")) == pin_before
+
+
 def test_import_of_a_path_only_on_a_branch_points_at_rev(
     payload_journey, capsys
 ) -> None:
