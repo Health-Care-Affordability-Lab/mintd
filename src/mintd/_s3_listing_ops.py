@@ -76,7 +76,7 @@ def _listing_error(e: Exception, *, bucket: str, endpoint: str) -> S3ListingErro
     if not isinstance(e, ClientError):
         return EndpointUnreachable(
             f"the S3 endpoint {endpoint} did not answer when listing bucket {bucket!r} ({type(e).__name__})")
-    code = e.response["Error"]["Code"]
+    code = e.response.get("Error", {}).get("Code")  # a 300 has no error, an <Error> may have no code
     status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
     if 300 <= status < 400:  # one botocore didn't follow, as it follows S3's region redirect
         return _redirected(e.response["ResponseMetadata"].get("HTTPHeaders", {}), bucket=bucket, endpoint=endpoint)
