@@ -252,9 +252,14 @@ def urls_git_uses(url: str, *, cwd: Path | None = None, push: bool = False) -> l
     ``pushInsteadOf`` too. Local: none of these commands talks to a remote.
     When git can't say, this refuses rather than guess (GitHubAccessMissing).
     A ``url`` starting with ``-`` is refused first (``_refuse_an_option``):
-    git takes it as a word of its own here and in every seam."""
-    _refuse_an_option(url, "a repository", hint="a repository is an https:// URL or a path\n"
-                      "for a catalog product, fix repository.github_url in its entry")
+    git takes it as a word of its own here and in every seam. So is one on
+    git's ``fd::`` transport, which talks over its helper's own stdin and
+    stdout: git would wait on it until the call's timeout."""
+    hint = "a repository is an https:// URL or a path\nfor a catalog product, fix repository.github_url in its entry"
+    _refuse_an_option(url, "a repository", hint=hint)
+    if url.startswith("fd::"):
+        raise GitHubAccessMissing(url, hint=hint, reason=f"{_credentials_out(url)!r} can't be a repository: "
+                                  "git's fd transport would wait on mintd's own input until the call times out")
     try:
         # A remote's push URLs, if ``url`` names one in the repository.
         urls = _git_output(["git", "remote", "get-url", "--push", "--all", url], cwd) if push and cwd else []
