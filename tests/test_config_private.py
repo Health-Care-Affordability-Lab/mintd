@@ -96,3 +96,29 @@ def test_the_registry_clone_keeps_a_urls_token_from_other_accounts(
 
     assert "made-up-token" in (work_dir / ".git" / "config").read_text(encoding="utf-8")
     assert (_mode(work_dir), _mode(cache_dir)) == ("700", "755")
+
+
+def test_init_enclave_writes_the_registry_url_without_its_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`init enclave` copies `registry_url` into the new project's `enclave_manifest.yaml`, which the project's first
+    push takes to GitHub. Nothing reads it back to fetch, so the manifest names the host and path only, and no file
+    in the new project holds the token. Mutation: the manifest's `registry_url` taken from the config as it is."""
+    import yaml
+
+    from mintd.init import init_project
+    from tests._fakes.init_ops import _FakeInitOps
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.yaml").write_text(
+        "registry_url: https://someone:made-up-token@example.invalid/lab/registry.git\n", encoding="utf-8")
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(config_dir))
+
+    project, _ = init_project(project_type="enclave", name="demo", target_dir=tmp_path / "work", ops=_FakeInitOps())
+
+    manifest = yaml.safe_load((project / "enclave_manifest.yaml").read_text(encoding="utf-8"))
+    assert manifest["registry_url"] == "https://example.invalid/lab/registry.git"
+    holding = [p.relative_to(project).as_posix() for p in project.rglob("*")
+               if p.is_file() and (b"made-up-token" in p.read_bytes() or b"someone" in p.read_bytes())]
+    assert holding == []

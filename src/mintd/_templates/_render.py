@@ -16,6 +16,7 @@ from pathlib import Path
 from ..errors import MintdError
 from typing import Literal
 
+from .._registry_git_ops import _credentials_out
 from .engine import render_template
 from .scaffolds import METADATA, dispatch
 
@@ -171,8 +172,9 @@ def _build_context(
         "dvc_remote_name": "origin",
 
         # Registry fields — registry_url and registry_org both absorbed in slice 21.
+        # The project commits registry_url, and nothing reads it back to fetch: its credentials stay out.
         "registry_org": _cfg("registry_org", ""),
-        "registry_url": _cfg("registry_url", ""),
+        "registry_url": _credentials_out(str(_cfg("registry_url", ""))),
         "mirror_url": "",
         "mirror_purpose": "",
 
