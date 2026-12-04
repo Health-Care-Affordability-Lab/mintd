@@ -4,6 +4,8 @@ import os
 import sys
 from pathlib import Path
 
+from ._git_invoke import allowed_protocols
+
 
 def dvc_cmd() -> list[str]:
     """Return the subprocess argv prefix for invoking mintd's bundled dvc.
@@ -64,6 +66,7 @@ def dvc_env() -> dict[str, str]:
     """
     env = dict(os.environ)
     env["DVC_NO_ANALYTICS"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = allowed_protocols()  # for a dvc that hands a clone to git
     return env
 
 

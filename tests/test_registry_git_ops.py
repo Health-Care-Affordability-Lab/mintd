@@ -226,6 +226,21 @@ def test_git_env_pins_the_message_language() -> None:
     assert "PATH" in env
 
 
+def test_git_and_dvc_may_use_only_the_transports_mintd_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every git mintd runs, and dvc's, gets GIT_ALLOW_PROTOCOL: git's always-allowed
+    transports and file, or an exported list narrowed to them, never widened.
+
+    Mutations: drop the key from `git_env` or from `dvc_env`; use an exported list
+    as it is -> this test fails."""
+    from mintd._dvc_invoke import dvc_env
+    from mintd._git_invoke import git_env
+
+    monkeypatch.delenv("GIT_ALLOW_PROTOCOL", raising=False)
+    assert git_env()["GIT_ALLOW_PROTOCOL"] == dvc_env()["GIT_ALLOW_PROTOCOL"] == "file:git:http:https:ssh"
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "https:ext")
+    assert git_env()["GIT_ALLOW_PROTOCOL"] == dvc_env()["GIT_ALLOW_PROTOCOL"] == "https"
+
+
 def test_git_speaks_english_to_mintd_even_when_the_user_does_not() -> None:
     """The defect, end to end, against the real git binary.
 

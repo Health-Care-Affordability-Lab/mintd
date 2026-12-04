@@ -20,8 +20,23 @@ _PATHSPEC_ENV = frozenset(
 )
 
 
+#: The transports git may use for mintd: the ones git itself always allows, and file for a local path.
+_PROTOCOLS = ("file", "git", "http", "https", "ssh")
+
+
+def allowed_protocols() -> str:
+    """``GIT_ALLOW_PROTOCOL`` for every git mintd runs, and dvc's: ``_PROTOCOLS``,
+    or an exported list narrowed to them, never widened. The variable outranks
+    ``protocol.allow`` and ``protocol.<name>.allow`` in any git config, so on a
+    machine whose git allows ``ext::``, which runs the command its URL names, a
+    catalog or producer URL still can't run one: git refuses the transport."""
+    exported = os.environ.get("GIT_ALLOW_PROTOCOL")
+    return ":".join(p for p in (_PROTOCOLS if exported is None else exported.split(":")) if p in _PROTOCOLS)
+
+
 def git_env() -> dict[str, str]:
-    """Return the parent env with git's message language pinned to English.
+    """Return the parent env with git's message language pinned to English,
+    and the transports git may use pinned (``allowed_protocols``).
 
     git translates its own diagnostics. On a machine whose locale is not
     English, ``fatal:`` is ``Schwerwiegend:`` (de), ``致命的:`` (ja), and so on
@@ -52,4 +67,4 @@ def git_env() -> dict[str, str]:
     untouched.
     """
     env = {k: v for k, v in os.environ.items() if k not in _PATHSPEC_ENV}
-    return {**env, "LC_ALL": "C", "LANGUAGE": ""}
+    return {**env, "LC_ALL": "C", "LANGUAGE": "", "GIT_ALLOW_PROTOCOL": allowed_protocols()}
