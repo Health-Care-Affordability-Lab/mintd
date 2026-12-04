@@ -1436,7 +1436,8 @@ def test_force_pull_keeps_a_copy_the_disk_lists_in_another_unicode_form(
     producer committed it, and the disk may list the folder in the other: the
     same name to anyone reading it. The clean-up after a --force pull that
     lands keeps the copy. The folder is renamed to `disk_form` just before the
-    clean-up runs.
+    clean-up runs. dvc runs in UTF-8 mode: on Windows its logger can't encode
+    the combining accent through a pipe, and this test is about the clean-up.
 
     Mutations: compare names exactly -> both red; leave the row's name
     unnormalised -> `row-nfd-disk-nfc` red; leave the disk's -> `row-nfc-disk-nfd` red.
@@ -1445,6 +1446,7 @@ def test_force_pull_keeps_a_copy_the_disk_lists_in_another_unicode_form(
 
     import mintd.enclave as enclave
 
+    monkeypatch.setenv("PYTHONUTF8", "1")  # dvc_env passes it to the dvc that mintd spawns
     row_name, disk_name = unicodedata.normalize(row_form, "café"), unicodedata.normalize(disk_form, "café")
     assert row_name != disk_name  # two spellings, or this test proves nothing
     m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, {f"data/{row_name}": {"t.csv": b"x\n"}})
