@@ -736,9 +736,9 @@ def _missing_warning(downloads_root: Path, d: DownloadedItem) -> str:
     didn't finish left the output's earlier copy, when one did."""
     vf, name = _row_download_dir(downloads_root, d), Path(d.output.rstrip("/")).name
     aside = downloads_root / d.repo / f"_replaced-{vf.name}-{name}"
-    left = f"; a pull that didn't finish left its earlier copy at {aside.as_posix()}" if os.path.lexists(aside) else ""
+    left = f"; a pull that didn't finish left its earlier copy at {aside}" if os.path.lexists(aside) else ""
     return (f"{d.repo}: {d.output} @ {d.contract_pin[:7]} is recorded as downloaded "
-            f"but missing on disk ({(vf / name).as_posix()}){left}")
+            f"but missing on disk ({vf / name}){left}")
 
 
 def _keep_only_what_rows_name(

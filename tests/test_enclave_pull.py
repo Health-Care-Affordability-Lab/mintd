@@ -1569,7 +1569,7 @@ def test_a_force_pull_killed_before_the_new_copy_moves_in_keeps_the_old_one_asid
     assert _files(_aside(folder, "o1")) == {"t.csv": b"one\n"}
     assert [d.output for d in missing_downloads(manifest_path=m_path)] == ["data/o1"]
     (said,) = [msg for _, msg in rep.events_of("warn") if "data/o1" in msg]
-    assert f"({(folder / 'o1').as_posix()})" in said and _aside(folder, "o1").as_posix() in said, said
+    assert f"({folder / 'o1'})" in said and str(_aside(folder, "o1")) in said, said  # native paths, as on Windows
     with pytest.raises(InvalidTransferManifest, match="missing output: .*o1"):
         _shipped(m_path, tmp_path)
 
