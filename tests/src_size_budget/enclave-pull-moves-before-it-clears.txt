@@ -1,0 +1,1 @@
++7: enclave pull moves an output's old copy, or a broken link, aside before the new one moves in, and a --force pull that finishes removes any copy a kill left aside; the missing check and package look for each output in its own folder, by its name as the disk resolves it or in either Unicode form; the warning names the output and its copy aside

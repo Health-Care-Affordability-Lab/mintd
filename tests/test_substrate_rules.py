@@ -583,7 +583,9 @@ TID251_NAMES_USED: dict[str, dict[str, int]] = {
     "src/mintd/_s3.py": {"boto3": 3, "botocore": 4},
     "src/mintd/_subprocess.py": {"subprocess": 1},
     "src/mintd/data.py": {"shutil.rmtree": 2},
-    "src/mintd/enclave.py": {"shutil.copytree": 1, "shutil.move": 2, "shutil.rmtree": 5},
+    # shutil.rmtree 5 -> 4: pull no longer clears an output's old copy before the move; the copy
+    # goes aside first and leaves through data._remove_payload.
+    "src/mintd/enclave.py": {"shutil.copytree": 1, "shutil.move": 2, "shutil.rmtree": 4},
     "src/mintd/init.py": {"shutil.rmtree": 1},
     "src/mintd/pending_registrations.py": {"os.replace": 1, "os.unlink": 1},
     "src/mintd/producer.py": {"os.replace": 1},
@@ -664,9 +666,10 @@ SRC_FILE_EFFECT_SITES: dict[str, dict[str, int]] = {
     "src/mintd/_share_ops.py": {"unlink": 3},
     "src/mintd/_templates/_render.py": {"unlink": 1, "write_text": 3},
     "src/mintd/data.py": {"rename": 2, "rmdir": 1, "unlink": 3, "write_bytes": 2},
-    # 1 -> 2: after a --force pull lands every output, a file no row names (one put there
-    # by hand) leaves the version folders that pull wrote.
-    "src/mintd/enclave.py": {"unlink": 2, "write_text": 4},
+    # unlink: after a --force pull lands every output, a file no row names (one put there
+    # by hand) leaves the version folders that pull wrote. rename: an output's old copy goes
+    # aside before the new one moves in, and leaves through data._remove_payload once it has.
+    "src/mintd/enclave.py": {"rename": 1, "unlink": 1, "write_text": 4},
     "src/mintd/init.py": {"unlink": 2, "write_text": 1},
     "src/mintd/pending_registrations.py": {"unlink": 1},
     "src/mintd/producer.py": {"write_bytes": 1},
