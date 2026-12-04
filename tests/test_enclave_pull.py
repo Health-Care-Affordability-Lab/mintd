@@ -1549,20 +1549,28 @@ def test_a_force_pull_killed_before_the_new_copy_moves_in_keeps_the_old_one_asid
     """The old copy leaves the version folder, kept aside beside it, and the
     new one is still in `_staging`, when the kill comes. The next
     pull names the output missing, and package refuses rather than ship the
-    folder without it. Red on main, which removed the old copy first: the
-    folder was left empty, nothing said so, and package shipped it.
+    folder without it. A plain pull's warning names the output's own path and
+    where its old copy waits. Red on main, which removed the old copy first:
+    the folder was left empty, nothing said so, and package shipped it.
 
     Mutations: main's clear-then-move -> red; missing_downloads or package
-    checking only the version folder -> red.
+    checking only the version folder -> red; the warning naming the version
+    folder, or not the copy aside -> red; package saying "missing dir" -> red.
     """
     from mintd.enclave import InvalidTransferManifest
+    from tests._fakes.reporter import RecordingReporter
 
-    m_path, _, _, folder = _killed_force_pull("before", local_producer, real_dvc, tmp_path, monkeypatch)
+    m_path, catalog, dvc, folder = _killed_force_pull("before", local_producer, real_dvc, tmp_path, monkeypatch)
+    rep = RecordingReporter()
+
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=_DAY, reporter=rep)
 
     assert _files(folder) == {}
     assert _files(_aside(folder, "o1")) == {"t.csv": b"one\n"}
     assert [d.output for d in missing_downloads(manifest_path=m_path)] == ["data/o1"]
-    with pytest.raises(InvalidTransferManifest, match="o1"):
+    (said,) = [msg for _, msg in rep.events_of("warn") if "data/o1" in msg]
+    assert f"({(folder / 'o1').as_posix()})" in said and _aside(folder, "o1").as_posix() in said, said
+    with pytest.raises(InvalidTransferManifest, match="missing output: .*o1"):
         _shipped(m_path, tmp_path)
 
 
@@ -1641,17 +1649,59 @@ def test_a_force_pull_after_a_kill_removes_the_copy_aside_only_once_the_new_one_
     assert _shipped(m_path, tmp_path) == {f"acme/{folder.name}/o1/t.csv"}
 
 
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_force_pull_on_a_later_day_removes_a_copy_a_kill_left_aside(
+    when, local_producer, real_dvc, tmp_path, monkeypatch
+):
+    """A copy left aside by a kill `before` or `after` the move-in, then a
+    --force pull the next day, which lands in a new version folder and so
+    never meets the old copy's name. Once every output is in, the copy aside
+    goes too: no second copy of the product is left beside the version
+    folders.
+
+    Mutation: remove a copy aside only at its own output's move-in -> both red.
+    """
+    m_path, catalog, dvc, folder = _killed_force_pull(when, local_producer, real_dvc, tmp_path, monkeypatch)
+    assert _files(_aside(folder, "o1")) == {"t.csv": b"one\n"}
+
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=date(2026, 5, 21), force=True)
+
+    assert [p.name for p in folder.parent.iterdir() if p.name.startswith("_replaced-")] == []
+    assert missing_downloads(manifest_path=m_path) == []
+
+
+def test_outputs_whose_names_differ_only_in_case_are_not_missing(local_producer, real_dvc, tmp_path, monkeypatch):
+    """`data/a/Out` and `data/b/out`, with the same bytes, share one version
+    folder. On a disk that ignores case (macOS, Windows) they land under one
+    name, which holds the bytes of both: neither is missing, and package
+    ships the folder, as main did. Linux keeps the two apart.
+
+    Mutation: look for an output only among the names its folder lists ->
+    red on macOS and Windows.
+    """
+    outs = {"data/a/Out": {"t.csv": b"x\n"}, "data/b/out": {"t.csv": b"x\n"}}
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, outs)
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=_DAY)
+    (name,) = {Path(d.local_path).name for d in EnclaveManifest.load(m_path).downloaded}
+
+    assert missing_downloads(manifest_path=m_path) == []
+    assert {n.lower() for n in _shipped(m_path, tmp_path)} == {f"acme/{name}/out/t.csv"}
+
+
 @pytest.mark.parametrize("left", ["nothing", "a broken link"])
-def test_an_output_removed_by_hand_from_its_version_folder_is_named_missing(
+def test_an_output_removed_by_hand_from_its_version_folder_is_named_missing_and_force_puts_it_back(
     left, local_producer, real_dvc, tmp_path, monkeypatch
 ):
     """The version folder is still there, the output's own folder isn't, and
     in its place is `left`: the missing report names the output, and package
-    refuses. Red on main, which looked at the version folder only.
+    refuses. The `--force` pull the warning points to puts the output back
+    and leaves nothing aside. Red on main, which looked at the version folder
+    only; a broken link also made that `--force` fail on main.
 
     Mutations: missing_downloads or package checking only the version folder
     -> `nothing` red; a name in the folder counting without what it points
-    at -> `a broken link` red.
+    at -> `a broken link` red; a broken link not moved aside -> `a broken
+    link` red (FileExistsError).
     """
     import shutil
 
@@ -1669,6 +1719,12 @@ def test_an_output_removed_by_hand_from_its_version_folder_is_named_missing(
     assert [d.output for d in missing_downloads(manifest_path=m_path)] == ["data/o1"]
     with pytest.raises(InvalidTransferManifest, match="o1"):
         _shipped(m_path, tmp_path)
+
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=_DAY, force=True)
+
+    assert _files(folder) == {"o1/t.csv": b"one\n"}
+    assert sorted(p.name for p in folder.parent.iterdir()) == [folder.name]  # nothing aside
+    assert missing_downloads(manifest_path=m_path) == []
 
 
 @pytest.mark.parametrize("row_form, disk_form", [("NFC", "NFD"), ("NFD", "NFC")], ids=["row-nfc-disk-nfd", "row-nfd-disk-nfc"])
