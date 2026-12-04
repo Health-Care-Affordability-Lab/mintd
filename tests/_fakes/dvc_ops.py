@@ -404,6 +404,7 @@ class _FakeDvcOps:
         from mintd._dvc_state import (
             EMPTY_DIR_MD5,
             cache_path_for,
+            dvc_cache_dir,
             outs_for_target,
             outs_materialized,
             parse_dvc_lock_outs,
@@ -441,7 +442,7 @@ class _FakeDvcOps:
                     # populated cache. Otherwise land nothing: in a clone that
                     # never fetched the list, dvc 3.67.1 can't check the folder
                     # out (exit 255, no files).
-                    cache_dir = root / ".dvc" / "cache"
+                    cache_dir = dvc_cache_dir(root)  # `cache.dir` when one is set, as dvc reads it
                     manifest = read_cached_dir_manifest(cache_dir, out.md5)
                     if manifest:
                         for fe in manifest:

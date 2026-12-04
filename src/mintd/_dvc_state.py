@@ -39,12 +39,12 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Literal
 
 import pathspec
+import platformdirs
 
 from .errors import MintdError
 
 
 logger = logging.getLogger(__name__)
-_DEFAULT_DVC_CACHE_REL = Path(".dvc/cache")
 
 
 @dataclass(frozen=True)
@@ -885,8 +885,11 @@ def outs_materialized(project_path: Path, outs: "list[DvcOut]") -> bool:
     (a list changed in place so it no longer hashes to its name, an unreadable
     file, a folder or a dangling link) means the folder hasn't landed, and the
     warning names the file to delete: dvc never leaves one after a good pull.
-    With nothing there at all, a dir-out only has to be non-empty, and that is
-    logged; one that pins zero files only has to exist.
+    Nor does it leave none: dvc keeps a folder's list in its cache once it has
+    pulled or checked the folder out, and ``dvc_cache_dir`` reads the cache
+    where dvc keeps it, so a hashed dir-out with no list there hasn't landed
+    either. Only a dir-out with no hash is judged by being non-empty, and that
+    is logged; one that pins zero files only has to exist.
 
     Workspace-side twin of :func:`ensure_out_cached` — that one asks "CAN
     checkout materialize this out from cache?", this one asks "DID checkout
@@ -903,10 +906,14 @@ def outs_materialized(project_path: Path, outs: "list[DvcOut]") -> bool:
             cache = dvc_cache_dir(project_path)
             listed = out.files if out.files is not None else (
                 read_cached_dir_manifest(cache, out.md5) if out.md5 else None)
-            if listed is None and out.md5 and os.path.lexists(  # missing: nothing at the list's path
-                    listing := cache_path_for(cache, out.md5.removesuffix(".dir") + ".dir")):
-                logger.warning("%s hasn't landed: its cached file list %s can't be used; delete it and pull again",
-                               out.path, listing)
+            if listed is None and out.md5:
+                listing = cache_path_for(cache, out.md5.removesuffix(".dir") + ".dir")
+                if os.path.lexists(listing):  # there, but not a readable list
+                    logger.warning("%s hasn't landed: its cached file list %s can't be used; delete it and pull "
+                                   "again", out.path, listing)
+                else:
+                    logger.warning("%s hasn't landed: its file list %s isn't in the cache; pull again",
+                                   out.path, listing)
                 return False
             if listed is None:
                 logger.info("no file list for %s; only checked it isn't empty", out.path)
@@ -1101,7 +1108,12 @@ def read_dvc_config(root: Path, level: Literal["repo", "local"]) -> dict[str, An
     """``.dvc/config`` (``"repo"``) or ``.dvc/config.local`` (``"local"``), read by
     :func:`read_dvc_config_text`. A missing file reads as empty; one that can't be read is
     a ``MintdError``."""
-    path = root / ".dvc" / ("config.local" if level == "local" else "config")
+    return _read_dvc_config_file(root / ".dvc" / ("config.local" if level == "local" else "config"))
+
+
+def _read_dvc_config_file(path: Path) -> dict[str, Any]:
+    """One DVC config file, read by :func:`read_dvc_config_text`. A missing file reads as
+    empty; one that can't be read is a ``MintdError``."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -1669,14 +1681,39 @@ def delivery(
 
 
 def dvc_cache_dir(root: Path) -> Path:
-    """The project's DVC cache, as dvc resolves it: ``[cache] dir`` from ``.dvc/config.local``,
-    then ``.dvc/config``, with ``~`` expanded and relative to ``.dvc/`` (so an empty ``dir =``
-    is ``.dvc/`` itself, where dvc then writes), else ``.dvc/cache``."""
+    """The project's DVC cache, as dvc resolves it: ``[cache] dir`` from the first of dvc's
+    config files that sets it, ``.dvc/config.local``, ``.dvc/config``, then the global and the
+    system one, with ``~`` expanded and a relative path taken from that file's folder (so an
+    empty ``dir =`` in the repo's is ``.dvc/`` itself, where dvc then writes), else ``.dvc/cache``.
+    The global and system folders are found as dvc finds them (:func:`_dvc_config_dirs`)."""
     for level in ("local", "repo"):
         cache = read_dvc_config(root, level).get("cache", {})
         if "dir" in cache:
-            return Path(os.path.normpath(root / ".dvc" / os.path.expanduser(str(cache["dir"]))))
+            return _resolved(root / ".dvc", cache["dir"])
+    for folder in _dvc_config_dirs():
+        path = Path(folder) / "config"
+        cache = _read_dvc_config_file(path).get("cache", {})
+        if "dir" in cache:
+            return _resolved(path.parent, cache["dir"])
     return root / ".dvc" / "cache"
+
+
+#: dvc's app name and author, as ``dvc.dirs`` gives them to platformdirs (the author names a folder on Windows only).
+_DVC_APP = ("dvc", "iterative")
+
+
+def _dvc_config_dirs() -> tuple[str, str]:
+    """dvc's global and system config folders, as ``dvc.dirs`` finds them: its environment
+    overrides, then platformdirs' user and site config folders for app "dvc" by "iterative".
+    Not ``dvc.dirs`` itself: importing dvc runs its logger setup, whose ``colorama.init()``
+    replaces mintd's ``sys.stdout`` and ``sys.stderr``."""
+    return (os.getenv("DVC_GLOBAL_CONFIG_DIR") or platformdirs.user_config_dir(*_DVC_APP),
+            os.getenv("DVC_SYSTEM_CONFIG_DIR") or platformdirs.site_config_dir(*_DVC_APP))
+
+
+def _resolved(folder: Path, cache_dir: object) -> Path:
+    """A config file's ``cache.dir``, as dvc reads it: ``~`` expanded, relative to ``folder``."""
+    return Path(os.path.normpath(folder / os.path.expanduser(str(cache_dir))))
 
 
 @dataclasses.dataclass(frozen=True)

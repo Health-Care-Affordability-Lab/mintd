@@ -3,6 +3,8 @@ reader, compared case by case with real dvc's `dvc config` on the same files."""
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -88,6 +90,71 @@ def test_the_cache_dir_is_the_one_dvc_uses(real_dvc, tmp_path: Path, monkeypatch
     dvc_dir = real_dvc(["cache", "dir"], cwd=root, check=True).stdout.strip()
     assert Path(dvc_dir).resolve() == dvc_cache_dir(root).resolve()
     assert dvc_cache_dir(root).resolve() == (tmp_path / cache).resolve()
+
+
+@pytest.mark.parametrize(("config", "globally", "system", "cache"), [
+    pytest.param("", "[cache]\n    dir = {home}/shared\n", None, "dvc-home/shared", id="in-the-global-config"),
+    pytest.param("", None, "[cache]\n    dir = {home}/site-wide\n", "dvc-home/site-wide", id="in-the-system-config"),
+    pytest.param("", "[cache]\n    dir = ../beside\n", None, "dvc-home/beside", id="relative-to-the-global-config"),
+    pytest.param("[cache]\n    dir = ../committed\n", "[cache]\n    dir = {home}/shared\n", None, "committed",
+                 id="the-repo-over-the-global"),
+    pytest.param("", "[cache]\n    dir = {home}/shared\n", "[cache]\n    dir = {home}/site-wide\n", "dvc-home/shared",
+                 id="the-global-over-the-system"),
+])
+def test_a_cache_dir_in_dvcs_global_or_system_config_is_the_one_dvc_uses(
+    real_dvc, tmp_path: Path, monkeypatch, config, globally, system, cache,
+) -> None:
+    """A cache set with `dvc cache dir --global`, or in dvc's system config, is where dvc reads
+    and writes, so it is mintd's cache too: the repo's two files first, then the global, then the
+    system one, each relative dir taken from its own file's folder. Mutations that must redden
+    this: skip the global or the system file; read the system file first; take a relative dir
+    from `.dvc/`."""
+    for key in ("DVC_GLOBAL_CONFIG_DIR", "DVC_SYSTEM_CONFIG_DIR"):  # dvc's folders, read in-process too
+        monkeypatch.setenv(key, real_dvc.env[key])
+    home = tmp_path / "dvc-home"
+    for key, text in (("DVC_GLOBAL_CONFIG_DIR", globally), ("DVC_SYSTEM_CONFIG_DIR", system)):
+        if text is not None:
+            folder = Path(real_dvc.env[key])
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "config").write_text(text.format(home=home.as_posix()))
+    root = _project(real_dvc, tmp_path, config)
+    dvc_dir = real_dvc(["cache", "dir"], cwd=root, check=True).stdout.strip()
+    assert Path(dvc_dir).resolve() == dvc_cache_dir(root).resolve()
+    assert dvc_cache_dir(root).resolve() == (tmp_path / cache).resolve()
+
+
+@pytest.mark.parametrize("overridden", [False, True])
+def test_dvcs_global_and_system_folders_are_the_ones_dvc_finds(monkeypatch, tmp_path: Path, overridden: bool) -> None:
+    """mintd finds dvc's global and system config folders as `dvc.dirs` does: dvc's own
+    environment overrides, then platformdirs' user and site config folders for app "dvc" by
+    "iterative". Without the overrides this is the platform's folders, which the cache-dir
+    parity tests (run with them set) never reach. Only paths are compared: no config is read.
+    Mutations that must redden this: another app name or author; user and site swapped; an
+    override ignored."""
+    import importlib
+
+    from mintd._dvc_state import _DVC_APP, _dvc_config_dirs
+
+    for key in ("DVC_GLOBAL_CONFIG_DIR", "DVC_SYSTEM_CONFIG_DIR"):
+        if overridden:
+            monkeypatch.setenv(key, str(tmp_path / key))
+        else:
+            monkeypatch.delenv(key, raising=False)
+    dirs = importlib.import_module("dvc.dirs")  # in the test, never in mintd: importing dvc wraps the process streams
+    assert _dvc_config_dirs() == (dirs.global_config_dir(), dirs.system_config_dir())
+    assert _DVC_APP == (dirs.APPNAME, dirs.APPAUTHOR)  # the author names a folder on Windows only
+
+
+def test_finding_dvcs_cache_leaves_the_process_streams_alone(tmp_path: Path) -> None:
+    """Reading dvc's global and system config doesn't import dvc: dvc's logger setup calls
+    `colorama.init()`, which replaces `sys.stdout` and `sys.stderr`. Run in a fresh process,
+    where dvc isn't already imported. Mutation: find the folders through `dvc.dirs` -> red."""
+    (tmp_path / ".dvc").mkdir()
+    probe = ("import sys; from pathlib import Path; streams = (sys.stdout, sys.stderr); "
+             "from mintd._dvc_state import dvc_cache_dir; dvc_cache_dir(Path(sys.argv[1])); "
+             "print((sys.stdout, sys.stderr) == streams, 'dvc' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", probe, str(tmp_path)], capture_output=True, text=True, check=True)
+    assert out.stdout.split() == ["True", "False"], out.stderr
 
 
 @pytest.mark.parametrize(("value", "dvc_raw", "version_aware", "refused"), [
