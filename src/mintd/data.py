@@ -23,6 +23,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import yaml
+
 from ._cache_ops import dvc_tracked_paths
 from ._paths import inside, physical
 from ._dvc_ops import DvcImportStorageMissing, DvcOpError, DvcOps
@@ -46,6 +48,10 @@ from .producer import (
     ProducerError,
     ProducerView,
 )
+
+#: A `.dvc` that isn't an import: `dvc add` wrote it, or it can't be read at all (YAML that doesn't parse, bytes
+#: that aren't UTF-8, a folder or a link to nothing at its path).
+_NOT_AN_IMPORT = (NotAnImportError, OSError, UnicodeDecodeError, yaml.YAMLError)
 
 if TYPE_CHECKING:
     from ._console import Reporter
@@ -1132,12 +1138,13 @@ def _refuse_unlisted_pointer(
     elsewhere = "import somewhere else with --dest-root"
     try:
         dep = DataDependency.from_dvc_file(target_dvc)
-    except NotAnImportError:
+    except _NOT_AN_IMPORT as e:
         move = "move it, and what it tracks, out of the way"
         raise ImportDestinationExists(
             f"{where} is not a `dvc import` pointer (`dvc add` or `dvc import-url` wrote it, or it isn't a "
             f"pointer); nothing was imported there",
-            hint=f"{move}\nor {elsewhere}" if _read_yaml(target_dvc).get("outs") else move,
+            hint=f"{move}\nor {elsewhere}" if isinstance(e, NotAnImportError) and _read_yaml(target_dvc).get("outs")
+            else move,
         ) from None
     if https_remote(dep.producer_repo) != https_remote(repo_url):
         raise ImportDestinationExists(
@@ -1159,8 +1166,9 @@ def _pointer_at(target_dvc: Path) -> bool:
     failed import's note alike. Resolved: ``foo/../x.dvc`` does not exist while
     ``foo`` is missing (before an import makes it, and after a failed one
     removes it again), even when ``x.dvc`` does. ``realpath``, which unlike
-    ``Path.resolve`` never raises on a link loop (Python 3.11 and 3.12)."""
-    return os.path.exists(os.path.realpath(target_dvc))
+    ``Path.resolve`` never raises on a link loop (Python 3.11 and 3.12). A
+    link to nothing is there too: dvc would write the pointer through it."""
+    return os.path.lexists(os.path.join(os.path.realpath(target_dvc.parent), target_dvc.name))
 
 
 def _where(p: Path, cwd: Path) -> str:
@@ -1543,7 +1551,7 @@ def _imports_index(namespace_dir: Path, *, name: str) -> dict[str, Path]:
     Keyed on what `--path` names, read from the `.dvc` itself — so legacy
     (basename-flattened) and new (producer-path-mirrored) layouts resolve
     identically, with no compatibility branch. Only `dvc import` shapes are
-    indexed; `dvc add` files raise `NotAnImportError` and are skipped.
+    indexed; `dvc add` files and ones that can't be read are skipped.
 
     Raises `AmbiguousImport` when two `.dvc` files record the same producer
     path — the last-writer-wins shadowing D-A exists to kill; never resolved
@@ -1555,7 +1563,7 @@ def _imports_index(namespace_dir: Path, *, name: str) -> dict[str, Path]:
     for dvc_path in sorted(namespace_dir.rglob("*.dvc")):
         try:
             dep = DataDependency.from_dvc_file(dvc_path)
-        except NotAnImportError:
+        except _NOT_AN_IMPORT:
             continue
         key = dep.output_path.rstrip("/")
         if key in index:

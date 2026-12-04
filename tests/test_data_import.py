@@ -1504,6 +1504,51 @@ def test_a_pointer_the_index_does_not_list_under_this_output_is_refused(
     assert [p.name for p in folder.iterdir()] == ["theirs.csv"]
 
 
+def _snapshot(path: Path) -> tuple[str, Any]:
+    if path.is_symlink():
+        return "link", os.readlink(path)
+    if path.is_dir():
+        return "folder", sorted(p.name for p in path.iterdir())
+    return "file", path.read_bytes()
+
+
+_UNREADABLE: dict[str, Callable[[Path], Any]] = {
+    "invalid-yaml": lambda ptr: ptr.write_text("a: [unclosed\n"),
+    "a-folder": lambda ptr: ptr.mkdir(),
+    "a-link-to-nothing": lambda ptr: ptr.symlink_to(ptr.with_name("nowhere.dvc")),
+    "not-utf8": lambda ptr: ptr.write_bytes(b"outs:\n- path: \xff\n"),
+}
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
+@pytest.mark.parametrize("shape", [
+    pytest.param(s, marks=pytest.mark.skipif(os.name == "nt", reason="a symlink needs a privilege on Windows"))
+    if s == "a-link-to-nothing" else s
+    for s in _UNREADABLE
+])
+def test_a_pointer_that_cant_be_read_is_refused_as_not_a_pointer(tmp_path: Path, shape: str, force: bool) -> None:
+    """Where this output's pointer goes, a `.dvc` that doesn't parse, isn't UTF-8, is a folder or is a link to
+    nothing: refused as not a pointer, naming it, with the one "move it" line, before dvc runs and with it as it
+    was. Before, each ended in a traceback when the imports index read it, `--force` or not, or for a file that
+    isn't UTF-8 in one line naming no file. Mutations: the index or the refusal catching only `NotAnImportError`
+    -> the traceback, red; a link to nothing not counted as there -> dvc writes the pointer through it, red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_with_primary("outputs/core_rows/"))
+    fake = _FakeDvcOps()
+    pointer = tmp_path / "data" / "imports" / "data_demo_map" / "outputs" / "core_rows.dvc"
+    pointer.parent.mkdir(parents=True)
+    _UNREADABLE[shape](pointer)
+    before = _snapshot(pointer)
+    _, message, hint = _UNLISTED["not-a-pointer"]
+
+    with pytest.raises(ImportDestinationExists) as refused:
+        import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path / "data" / "imports", force=force)
+
+    assert (str(refused.value), refused.value.hint) == (message, hint)
+    assert fake.calls == [] and _snapshot(pointer) == before
+    assert [p.name for p in pointer.parent.iterdir()] == ["core_rows.dvc"]
+
+
 def test_another_products_pointer_with_no_folder_is_refused_even_with_force(tmp_path: Path) -> None:
     """Its folder is gone, so nothing else stands in the way: only this refusal keeps `--force` from replacing
     the pointer. Its hint removes only what is there. Mutations: refuse only without --force -> dvc runs, red;
