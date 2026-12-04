@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 import pytest
 
-from mintd.config_ops import apply_from_file, apply_migrate_v1, apply_set_updates, interactive_setup
+from mintd.config_ops import apply_from_file, apply_set_updates, interactive_setup
 from tests.test_config_ops import _scripted_prompt
 
 URL = "https://example.com/r.git"
@@ -17,7 +17,6 @@ URL = "https://example.com/r.git"
 WRITERS: dict[str, Callable[[Path, Path], Any]] = {
     "--set": lambda target, tmp: apply_set_updates(target, [("registry_url", URL)]),
     "--from": lambda target, tmp: apply_from_file(target, str(_source(tmp, f"registry_url: {URL}\n"))),
-    "--migrate-v1": lambda target, tmp: apply_migrate_v1(target, str(_source(tmp, f"registry:\n  url: {URL}\n"))),
     "setup": lambda target, tmp: interactive_setup(
         target, prompt_fn=_scripted_prompt(URL), aws_credentials_path=tmp / "aws-credentials",
     ),
