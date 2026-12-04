@@ -1,0 +1,88 @@
+"""A `registry_url` can carry a token. What mintd prints of it, under `-v` and in its hints and errors, never does.
+
+The token here holds a `#`: a URL a user can save, and mintd then printed (a `,` reaches the host as typed, while curl
+refuses a raw `#` or `?`; here `insteadOf` gives git a local registry). The print-time backstop (`strip_userinfo`)
+stops at a `#` and would leave it. Each path takes the URL's credentials out by its structure: the userinfo up to the
+last "@" before the path, as git reads it."""
+
+from __future__ import annotations
+
+import shlex
+import shutil
+from pathlib import Path
+
+import pytest
+
+from mintd import cli
+from tests._harness.git import _git
+
+URL = "https://someone:made#up-token@example.invalid/lab/registry.git"
+MINIMAL = Path(__file__).parent / "fixtures" / "metadata_v2_minimal.json"
+
+
+def _configure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: Path) -> Path:
+    """The config names `URL`, and git fetches it from ``registry``, as a user's own `insteadOf` would."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    cache_dir = tmp_path / "cache"
+    (config_dir / "config.yaml").write_text(f"registry_url: '{URL}'\ncache_dir: '{cache_dir}'\n", encoding="utf-8")
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(config_dir))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{registry.as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", URL)
+    return cache_dir
+
+
+def _no_credentials(text: str) -> None:
+    assert "up-token" not in text and "someone" not in text, text
+
+
+@pytest.mark.parametrize("reachable", [True, False], ids=["clone-works", "clone-fails"])
+def test_verbose_output_and_a_failed_clone_never_print_the_token(
+    reachable: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    remote_registry_empty: Path,
+) -> None:
+    """`-v` prints the resolved `registry_url` and each command mintd runs, the registry's `git clone` included; a
+    clone that fails prints the command in its error. Mutations: the `-v` line, the argv line or the git error's
+    command printed as given."""
+    _configure(tmp_path, monkeypatch, remote_registry_empty if reachable else tmp_path / "no-registry")
+
+    rc = cli.main(["-v", "data", "clone", "no-such-product"])
+
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert "resolved registry_url=https://example.invalid/lab/registry.git" in err
+    assert "subprocess argv: git" in err and "clone" in err
+    if not reachable:
+        assert "git command failed: git" in err
+    _no_credentials(err)
+
+
+def test_the_branch_taken_hint_deletes_it_without_printing_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    remote_registry_empty: Path,
+) -> None:
+    """When the registry already has the registration branch, the hint says how to delete it. It runs in mintd's
+    registry clone, whose `origin` holds the login the push used, so it works pasted and names no URL. Mutation:
+    the hint's `git push <registry_url> --delete` back."""
+    cache_dir = _configure(tmp_path, monkeypatch, remote_registry_empty)
+    taken = tmp_path / "taken"
+    _git(["clone", "-q", str(remote_registry_empty), str(taken)])
+    _git(["checkout", "-q", "-b", "register/test_project"], cwd=taken)
+    _git(["-c", "user.email=test@mintd", "-c", "user.name=test", "commit", "-q", "--allow-empty", "-m", "an earlier one"],
+         cwd=taken)
+    _git(["push", "-q", "origin", "register/test_project"], cwd=taken)
+    project = tmp_path / "project"
+    project.mkdir()
+    shutil.copy(MINIMAL, project / "metadata.json")
+    _git(["init", "-q", "-b", "main"], cwd=project)
+    _git(["add", "-A"], cwd=project)
+    _git(["-c", "user.email=test@mintd", "-c", "user.name=test", "commit", "-q", "-m", "project"], cwd=project)
+
+    rc = cli.main(["register", str(project)])
+
+    err = capsys.readouterr().err
+    assert rc == 1, err
+    clone = shlex.quote(str(cache_dir / "registry"))
+    assert f"git -C {clone} push origin --delete register/test_project" in " ".join(err.split()), err
+    _no_credentials(err)

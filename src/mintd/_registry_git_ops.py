@@ -71,7 +71,7 @@ class GitOpError(MintdError):
     hint = GITHUB_ACCESS_HINT
 
     def __init__(self, command: list[str], stderr: str, hint: str | None = None) -> None:
-        super().__init__(f"git command failed: {' '.join(command)}\n{stderr}", hint=hint)
+        super().__init__(f"git command failed: {' '.join(map(_credentials_out, command))}\n{stderr}", hint=hint)
         self.command = command
         self.stderr = stderr
 

@@ -2052,7 +2052,7 @@ def _handle_data_clone(args: argparse.Namespace) -> int:
     registry_git_ops = SubprocessRegistryGitOps(timeouts=effective_timeouts, reporter=reporter)
     fast_sync_ops = _require_fast_sync_ops(config)
 
-    reporter.debug(f"resolved registry_url={config.registry_url}")
+    reporter.debug(f"resolved registry_url={config_ops.shown(config.registry_url)}")
     with (
         _hint(ValueError),
         _hint(
@@ -2816,10 +2816,10 @@ def _handle_register(args: argparse.Namespace) -> int:
             raise MintdError(
                 f"the registry refused branch {exc.branch} for {name!r}",
                 hint=(
-                    "an earlier registration PR is probably still open on it: check "
-                    f"`gh pr list --head {exc.branch}` on the registry. If none is, delete the branch "
-                    f"(git push {config.registry_url} --delete {exc.branch}). Then rerun `mintd register` "
-                    "(safe to retry; nothing in this project changed)"
+                    f"check the registry for an open PR: gh pr list --head {exc.branch}\n"
+                    "if none is open, delete the branch from mintd's registry clone:\n"
+                    f"git -C {shlex.quote(str(config.resolved_cache_dir() / 'registry'))} push origin --delete {exc.branch}\n"
+                    "then rerun mintd register; nothing in this project changed"
                 ),
             ) from exc
         except (GitOpError, GhAuthError, GhNotInstalled) as exc:

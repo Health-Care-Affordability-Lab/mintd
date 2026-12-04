@@ -1,0 +1,1 @@
++1: -v's argv line takes each word's credentials out (the import in _subprocess); the branch-taken hint runs in the registry clone, in as many lines as before
