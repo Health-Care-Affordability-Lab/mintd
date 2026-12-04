@@ -1,8 +1,9 @@
 """A `registry_url` can carry a token. What mintd prints of it, under `-v` and in its hints and errors, never does.
 
-The token here holds a `#`: git reads the userinfo up to the last "@" before the path, so the URL works, but the
-print-time backstop (`strip_userinfo`) stops at a `#` and would leave it. Each path takes the URL's credentials out
-by its structure."""
+The token here holds a `#`: a URL a user can save, and mintd then printed (a `,` reaches the host as typed, while curl
+refuses a raw `#` or `?`; here `insteadOf` gives git a local registry). The print-time backstop (`strip_userinfo`)
+stops at a `#` and would leave it. Each path takes the URL's credentials out by its structure: the userinfo up to the
+last "@" before the path, as git reads it."""
 
 from __future__ import annotations
 
