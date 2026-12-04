@@ -1,4 +1,4 @@
-"""The config file can hold a token, so only its owner may read it."""
+"""The config file can hold a token, so only its owner may read it, or the registry clone that keeps it."""
 
 from __future__ import annotations
 
@@ -62,3 +62,37 @@ def test_every_config_write_leaves_the_file_readable_by_its_owner_only(
     WRITERS[writer](target, tmp_path)
 
     assert (_mode(target), _mode(folder)) == ("600", "755" if existing else "700")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no POSIX modes: the folder takes its parent's access rules")
+@pytest.mark.parametrize("cloned_before", [False, True], ids=["new", "cloned-before"])
+def test_the_registry_clone_keeps_a_urls_token_from_other_accounts(
+    cloned_before: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, umask_022: None,
+) -> None:
+    """`git clone` keeps a `registry_url` as given, a token included, in the clone's `.git/config`, which git writes
+    644. So the clone's folder is 0700, and one an older mintd made 755 is narrowed on its next refresh: nothing in
+    it, `.git/config` included, can be reached by group or others. `cache_dir` keeps its mode, as a user may point it
+    at a shared folder. Mutations: clone into a folder with the default mode; leave a clone that was there as it is;
+    narrow `cache_dir` too."""
+    from mintd._catalog_cache import CatalogCache
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+    from tests._harness.git import _git
+
+    source = tmp_path / "registry"
+    _git(["init", "-q", "-b", "main", str(source)])
+    _git(["commit", "-q", "--allow-empty", "-m", "seed"], cwd=source)
+    url = "https://someone:made-up-token@example.invalid/lab/registry.git"
+    # As a user's own git config would: the made-up URL is fetched from the local repo.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{source.as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", url)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(mode=0o755)
+    work_dir = cache_dir / "registry"
+    if cloned_before:
+        _git(["clone", "-q", url, str(work_dir)])
+
+    CatalogCache(work_dir=work_dir, registry_url=url, git_ops=SubprocessRegistryGitOps()).ensure_fresh()
+
+    assert "made-up-token" in (work_dir / ".git" / "config").read_text(encoding="utf-8")
+    assert (_mode(work_dir), _mode(cache_dir)) == ("700", "755")

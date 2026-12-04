@@ -383,7 +383,7 @@ Why checkout is a transfer: it materializes cache blobs, which can mean minutes 
 
 Why add, status and remove are transfers: add hashes every byte, status hashes every file it has not hashed yet, and remove copies hardlinked or symlinked files out of the cache, so on a large folder each can outlast the 30 s fast cap.
 
-**The config file is private**: every write (`setup`, `--set`, `--from`, `--migrate-v1`) leaves `config.yaml` 0600, one an older mintd left 644 included, and makes its folder 0700 when it makes it, as a `registry_url` can carry a token. A folder that was there keeps its mode. Windows has no such modes: there the file takes its folder's access rules.
+**The config file is private**: every write (`setup`, `--set`, `--from`, `--migrate-v1`) leaves `config.yaml` 0600, one an older mintd left 644 included, and makes its folder 0700 when it makes it, as a `registry_url` can carry a token. A folder that was there keeps its mode. The registry clone, `<cache_dir>/registry`, is 0700 as well, as git keeps the URL as given in its `.git/config`; a wider one is narrowed on its next refresh, and `cache_dir` keeps its mode. Windows has no such modes: there the file takes its folder's access rules.
 
 ### Update check (`mintd --version`) ([src/mintd/_release_check.py](src/mintd/_release_check.py))
 
