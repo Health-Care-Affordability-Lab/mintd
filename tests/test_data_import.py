@@ -27,6 +27,7 @@ from mintd.model import Metadata
 from mintd.producer import FetchError, ProducerError, ProducerView
 
 from tests._fakes.dvc_ops import _FakeDvcOps
+from tests._harness.failed_here import DVC_DISK_FULL, DVC_INVALID_PATH, dvc_clone_failed
 from tests._fakes.producer import ErroringFetcher, StaticFetcher
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1777,3 +1778,60 @@ def test_import_all_lists_dvc_lock_outs_as_well_as_pointers(monkeypatch: pytest.
     assert data_mod._tracked_at("https://example.org/p", "HEAD", _FakeDvcOps(), None) == [
         "data/clean.csv", "data/raw.csv",
     ]
+
+
+@pytest.mark.parametrize(("why", "quoted", "hint"), [
+    (DVC_DISK_FULL, True, "the disk holding /tmp is full\nfree space there, or set TMPDIR to a folder on a disk with room"),
+    (DVC_DISK_FULL, False, "the disk holding /tmp is full\nfree space there, or set TMPDIR to a folder on a disk with room"),
+    (DVC_INVALID_PATH, True, "git won't write 'git~1/x' from the producer's repo:\n"
+                             "its name isn't valid on this computer\nask the producer to rename it"),
+], ids=["disk-full", "disk-full-unquoted", "invalid-path"])
+def test_a_dvc_clone_that_failed_on_this_computer_is_not_an_unreachable_repo(
+    tmp_path: Path, monkeypatch, why: str, quoted: bool, hint: str
+) -> None:
+    """dvc's "Failed to clone repo" was read as an unreachable repo whatever
+    followed it, so a full /tmp got the hint to check the network and to
+    `gh auth switch` away from the account that could read the repo. A full
+    disk names the folder dvc cloned into and TMPDIR; a name git won't write
+    names that path and the producer. Mutation: drop the `failed_here_hint`
+    check in `SubprocessDvcOps.import_` -> DvcImportRepoUnreachable, red."""
+    from mintd import _dvc_ops
+    from mintd._config import Timeouts
+
+    producer = str(tmp_path / "producer.git")
+    line = dvc_clone_failed(producer, why, quoted=quoted)
+    monkeypatch.setattr(_dvc_ops, "run_streaming", lambda argv, **_: SimpleNamespace(
+        returncode=1, stdout_lines=[], stderr_lines=[line]))
+    client = InMemoryCatalogClient()
+    # A local producer, which needs no gh: the access check passes, so dvc runs.
+    _register(client, mutate=lambda d: d["repository"].update(github_url=producer))
+
+    with pytest.raises(_dvc_ops.DvcImportCloneFailedHere) as raised:
+        import_product(client, _dvc_ops.SubprocessDvcOps(timeouts=Timeouts()), "demo_map",
+                       path="outputs/main.parquet", rev="a" * 40, cwd=tmp_path, dest_root=tmp_path)
+
+    assert raised.value.hint == hint
+    assert line.strip() in str(raised.value)  # dvc's own words, the folder and the reason with them
+
+
+def test_an_import_that_landed_nothing_from_a_tree_git_cant_check_out_here_says_so(tmp_path: Path) -> None:
+    """Real git: dvc landed nothing, so the import reads the producer's DVC
+    state at the pin, and git won't check that tree out here (`git~1`; on
+    Windows, a colon in a file name too). That read as an unreachable
+    producer, with the network and account hint. It says which name and who
+    renames it. Mutation: drop the `failed_here_hint` check in `_run_clone`
+    -> UndeliverableImport with the unreachable hint, red."""
+    from mintd import data
+    from mintd.errors import CloneFailedHere
+    from tests._harness.consumer import Import, write_import
+    from tests._harness.failed_here import producer_holding
+
+    repo, sha = producer_holding(tmp_path, "git~1")
+    pointer = write_import(
+        tmp_path / "consumer",
+        Import(name="demo", producer_url=str(repo), pin=sha, producer_path="x", local_path="demo"),
+        under="data/imports/demo",
+    )
+    with pytest.raises(CloneFailedHere) as raised:
+        data._require_deliverable(str(repo), "x", pointer, name="demo", force=False, rev_requested=False)
+    assert (raised.value.hint or "").endswith("ask the producer to rename it")

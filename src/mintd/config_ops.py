@@ -11,6 +11,7 @@ through ``_atomic._atomic_write_text`` (temp file, fsync, rename).
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from pathlib import Path
@@ -21,6 +22,8 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ._atomic import _atomic_write_text
 from ._config import Config, ConfigError, Timeouts, _default_config_path, _plain_errors
+from ._registry_git_ops import _credentials_out
+from .errors import strip_userinfo
 
 
 # ---------------------------------------------------------------------------
@@ -78,25 +81,28 @@ LAST_V1_MINTD = ("uvx --python 3.13 --from https://github.com/Health-Care-Afford
 
 
 def _check_unknown_keys(data: dict) -> None:
-    """Reject unknown config keys with a plain-language error.
+    """Refuse config keys that look like a v1 config's.
 
-    ``Config`` is ``extra="forbid"``, so validation would reject them too,
-    but as a pydantic error dump; probing up-front names the keys instead.
-
-    When the unknowns look like a v1 config (legacy `defaults`/`platform`/
-    `registry`/`storage`/`tools` shape), the hint names the last release that
-    converts one, and the interactive setup as the v2 onboarding path.
+    A v1 config (legacy `defaults`/`platform`/`registry`/`storage`/`tools`
+    shape) gets a hint naming the last release that converts one, and the
+    interactive setup as the v2 onboarding path. Any other unknown key ``Config``
+    ignores with a warning, since a newer mintd may have written it; ``--set``
+    and the interactive setup refuse to save over one (``_refuse_dropping``).
     """
-    known = set(Config.model_fields)
-    unknown = sorted(set(data) - known)
-    if not unknown:
-        return
-    msg = f"unknown config keys: {unknown}"
+    unknown = Config.unknown_keys(data)
     if set(unknown) & _V1_KEYS:
-        raise ConfigError(msg, hint="this looks like a v1 mintd config\n"
+        raise ConfigError(f"unknown config keys: {unknown}", hint="this looks like a v1 mintd config\n"
                           f"mintd {LAST_V1_RELEASE}, the last release that converts one: "
                           f"{LAST_V1_MINTD} config setup --migrate-v1 FILE\nor answer the questions: mintd config setup")
-    raise ConfigError(msg)
+
+
+def _refuse_dropping(path: Path, data: dict) -> None:
+    """Setup writes back only the settings this mintd knows, so it refuses a file holding others: saving would drop
+    a newer mintd's settings. A v1 config's keys aren't counted: ``--set`` refuses them first, with their own hint,
+    and the interactive setup drops them, as the repair it offers for a v1 config."""
+    if unknown := [k for k in Config.unknown_keys(data) if k not in _V1_KEYS]:
+        raise ConfigError(f"{path} has config keys this mintd doesn't know: {', '.join(unknown)}; saving would drop them",
+                          hint=f"update mintd if a newer one wrote them, or take them out of {path}")
 
 
 # ---------------------------------------------------------------------------
@@ -104,17 +110,39 @@ def _check_unknown_keys(data: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-def render_config(config: Config, *, json_out: bool = False) -> str:
+def shown(value: object) -> str:
+    """A config value as mintd prints it, never as it is saved: a URL's credentials taken out by its structure
+    (``_credentials_out``), then ``strip_userinfo`` over the rest. The setup prompt, setup's echo, ``config show``
+    and setup's notices all print values through this."""
+    return strip_userinfo(_credentials_out(str(value)))
+
+
+def _masked(value: object) -> object:
+    """``value`` with ``shown`` applied to every string in it, lists and mappings walked: masked before it is
+    quoted, since a quote in front of a URL hides its scheme from ``_credentials_out``."""
+    if isinstance(value, dict):
+        return {_masked(k): _masked(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_masked(v) for v in value]
+    return shown(value) if isinstance(value, str) else value
+
+
+def render_config(config: Config, *, json_out: bool = False, for_display: bool = False) -> str:
     """Render ``config`` as YAML (default) or JSON.
 
     ``exclude_none=True`` so the output is the minimal valid config a user
     could paste back through ``--from FILE``. ``mode="json"`` ensures
     ``Path`` values serialize as strings (matters for both YAML and JSON
-    paths through ``yaml.safe_dump``).
+    paths through ``yaml.safe_dump``). ``for_display`` passes each value
+    through ``shown``: for printing only, as the file must keep a URL's
+    credentials. What ``config show`` and setup's echo print is rendered so,
+    so pasting it back through ``--from FILE`` saves each URL without them.
     """
     import json
 
     data = config.model_dump(exclude_none=True, mode="json")
+    if for_display:  # every string setting is top-level; `timeouts` holds numbers
+        data = {key: shown(value) if isinstance(value, str) else value for key, value in data.items()}
     if config.timeouts.fast is None:  # its default is 30: dropped, the null would read back as 30
         data["timeouts"]["fast"] = None
     if json_out:
@@ -163,6 +191,8 @@ def apply_set_updates(
         raise ConfigError(f"config at {path} is not a YAML mapping")
     for key, value in updates:
         if "." not in key:
+            if key not in Config.model_fields:
+                raise ConfigError(f"unknown config keys: {[key]}", hint=f"--set takes {', '.join(_SET_KEYS)}")
             data[key] = _coerce_set_value(value)
             continue
         group, _, part = key.partition(".")
@@ -175,6 +205,7 @@ def apply_set_updates(
             timeouts[part] = value
         data["timeouts"] = timeouts
     try:
+        _refuse_dropping(path, data)
         config = _validate_data(data)
     except ConfigError as e:
         if any(key == "timeouts" for key, _ in updates):  # keep the error's own hint (a v1 file's) above this one
@@ -192,7 +223,7 @@ def apply_from_file(
     *,
     write: bool = True,
 ) -> Config:
-    """Replace the config wholesale with the contents of ``source``.
+    """Replace the config wholesale with the contents of ``source``: a key it doesn't set is unset.
 
     ``source=None`` reads stdin (used by the CLI's ``--from -`` form).
     ``source=path-string`` reads from disk. Either way, the result is
@@ -345,6 +376,10 @@ def _check_bucket(
     from ._s3 import ClientError, EndpointConnectionError, NoCredentialsError, create_client
     from .errors import MintdError
 
+    def said(e: Exception) -> str:  # botocore's own words: the endpoint as configured, its scheme lower-cased
+        text, masked = f"{type(e).__name__}: {e}", shown(endpoint_url)
+        return re.sub(re.escape(endpoint_url), lambda _: masked, text, flags=re.IGNORECASE) if endpoint_url else text
+
     try:
         client = create_client({"endpointurl": endpoint_url} if endpoint_url else {}, profile, session=session)
     except MintdError as e:
@@ -353,10 +388,10 @@ def _check_bucket(
         return ValidationStep(
             name="s3",
             status="fail",
-            message=f"failed to create S3 client: {type(e).__name__}: {e}",
+            message=f"failed to create S3 client: {said(e)}",
             bucket=bucket,
         )
-    via = f" via {endpoint_url}" if endpoint_url else ""
+    via = f" via {shown(endpoint_url)}" if endpoint_url else ""
     start = time.monotonic()
     try:
         client.head_bucket(Bucket=bucket)
@@ -372,14 +407,14 @@ def _check_bucket(
         return ValidationStep(
             name="s3",
             status="fail",
-            message=f"head_bucket: {type(e).__name__}: {e}",
+            message=f"head_bucket: {said(e)}",
             bucket=bucket,
         )
     except Exception as e:
         return ValidationStep(
             name="s3",
             status="fail",
-            message=f"head_bucket: {type(e).__name__}: {e}",
+            message=f"head_bucket: {said(e)}",
             bucket=bucket,
         )
     ms = int((time.monotonic() - start) * 1000)
@@ -403,7 +438,7 @@ def _prompt_field(name: str, current: object, *, prompt_fn=input) -> str:
     Returns the raw user input (empty string to keep current). Separated
     so tests can monkeypatch ``prompt_fn``.
     """
-    current_display = "(unset)" if current is None else str(current)
+    current_display = "(unset)" if current is None else shown(current)
     return prompt_fn(f"  {name} [{current_display}]: ").strip()
 
 
@@ -419,6 +454,10 @@ def _ask(label: str, description: str | None, current: object, check, *, prompt_
     print(f"  {description}")
     for _ in range(_TRIES):
         raw = _prompt_field(label, current, prompt_fn=prompt_fn)
+        if raw and current is not None and raw == shown(current) != str(current):
+            # The masked text typed back: most likely "no change", and saving it would drop the token unseen.
+            print(f"  kept the credentials saved in {label}; to drop them: mintd config setup --set {label}={raw}")
+            raw = ""
         value = current if raw == "" else raw
         if value is None:
             return None
@@ -445,7 +484,7 @@ def _ask_timeouts(current: object, path: Path, *, prompt_fn=input) -> dict:
     if current is None:
         current = {}
     elif not isinstance(current, dict):
-        print(f"  timeouts in {path} isn't a mapping ({current!r}); starting from the defaults")
+        print(f"  timeouts in {path} isn't a mapping ({_masked(current)!r}); starting from the defaults")
         current = {}
     parts = {}
     for part, info in Timeouts.model_fields.items():
@@ -509,6 +548,7 @@ def interactive_setup(
             raise ConfigError(f"malformed YAML in {path}: {e}") from e
         if not isinstance(existing, dict):
             existing = {}
+        _refuse_dropping(path, existing)
         # Drop v1-shaped keys so the wizard starts from a clean v2 base.
         existing = {k: v for k, v in existing.items() if k in Config.model_fields}
     else:

@@ -21,6 +21,7 @@ from mintd._dvc_ops import DvcPushError, DvcPushResult, _parse_push_output
 from mintd._dvc_state import DvcFileEntry
 from mintd._fast_sync_ops import ensure_dir_manifest
 from mintd._registry_git_ops import GitOpError, SubprocessRegistryGitOps
+from mintd._s3 import S3AccessDenied
 from mintd._subprocess import WallTimeoutExceeded
 from mintd.data_ops import PushSummary, commit_pushed_pointers, data_push
 from tests._dvc_fixtures import (
@@ -761,33 +762,236 @@ def test_push_refuses_a_folder_rewritten_to_an_empty_list(
 ) -> None:
     """An emptied listing passes a version-ID check (every listed file has
     one) but imports nothing. Refused while the last commit's pointer, or
-    the folder on disk, lists files, and still refused on a rerun, which the
-    folder comparison stops before the push.
+    the folder on disk, lists files, and the pointer is put back as it was.
+    One left emptied by a `dvc push` run by hand is stopped before the push,
+    by the folder comparison.
 
     Mutations: drop the post-push check's `_holds_files` arm -> the
     never-committed case passes verification, red; drop the folder
-    comparison's empty folders -> the rerun's message changes, red.
+    comparison's empty folders -> the second push's message changes, red.
     """
     proj = _producer(tmp_path)
     if not committed:
         _git(["rm", "-q", "--cached", "data/final.dvc"], cwd=proj)
         _git(["commit", "-q", "-m", "untrack"], cwd=proj)
     before = _head(proj)
+    pointer = (proj / "data" / "final.dvc").read_bytes()
     monkeypatch.chdir(proj)
     _rewrites_like_dvc(push_clients, monkeypatch, files={})
 
-    for run in range(2):  # the rerun finds the emptied pointer still on disk
-        assert cli.main(["data", "push", "data/final"]) == 1
-        err = _err(capsys)
-        # The push empties it, so the first run is stopped after dvc push, by the
-        # post-push check (its own wording, with no ✓); the rerun is stopped
-        # before, by the folder comparison.
-        if run == 0:
-            assert "the push isn't verified" in err and "✓" not in err
-            assert "lists no files, but the folder or the last commit holds some: data/final" in err
-        else:
-            assert "data/final.dvc lists 0 file(s) of data/final/, but the folder on disk holds" in err
-        assert _head(proj) == before
+    # The push empties it, so it is stopped after dvc push, by the post-push
+    # check (its own wording, with no ✓).
+    assert cli.main(["data", "push", "data/final"]) == 1
+    err = _err(capsys)
+    assert "the push isn't verified" in err and "✓" not in err
+    assert "lists no files, but the folder or the last commit holds some: data/final" in err
+    assert (proj / "data" / "final.dvc").read_bytes() == pointer
+    assert _head(proj) == before
+
+    write_pointer(proj, "data/final", files={})  # as a `dvc push` run by hand leaves it
+    assert cli.main(["data", "push", "data/final"]) == 1
+    err = _err(capsys)
+    assert "data/final.dvc lists 0 file(s) of data/final/, but the folder on disk holds" in err
+    assert _head(proj) == before
+
+
+PUT_BACK = "put back as before the push: {}; the rerun re-attaches what reached S3"
+
+
+@pytest.mark.parametrize("json_mode", [False, True], ids=["text", "json"])
+def test_an_unverified_push_puts_back_every_pointer_it_rewrote(
+    push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], json_mode: bool,
+) -> None:
+    """A push the check refuses leaves nothing it wrote where `git commit -a`
+    would take it: every pointer file it rewrote is back byte for byte as it
+    was, and the error says so. With --json, `put_back`, `left_as_is` and
+    `not_put_back` name the files, and `uncommitted_pointers` is read after.
+
+    Mutation: skip `put_back_unverified` -> the emptied pointer and the
+    re-pinned dvc.lock stay, red.
+    """
+    proj = _producer(tmp_path)
+    _two_stage_pipeline(proj)
+    _commit_all(proj, "pipeline")
+    before = {p: (proj / p).read_bytes() for p in ("data/final.dvc", "dvc.lock")}
+    monkeypatch.chdir(proj)
+    _rewrites_like_dvc(push_clients, monkeypatch, files={})  # emptied: the check refuses it
+
+    assert cli.main([*(["--json"] if json_mode else []), "data", "push"]) == 1
+    captured = capsys.readouterr()
+    assert {p: (proj / p).read_bytes() for p in before} == before
+    if json_mode:
+        payload = json.loads(captured.out)
+        assert [payload[k] for k in ("put_back", "left_as_is", "not_put_back", "uncommitted_pointers")] == [
+            ["data/final.dvc", "dvc.lock"], [], [], []]
+    else:
+        assert "hint: " + PUT_BACK.format("data/final.dvc, dvc.lock") in captured.err
+        assert "the push isn't verified" in captured.err and "✓" not in captured.err
+
+
+def test_an_unverified_push_keeps_a_change_made_before_it(
+    push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Stage b re-run and not pushed fails the push of data/final, whose own
+    records verified. The put-back is the push's writes only: data/final.dvc
+    goes back, and dvc.lock, which the push didn't rewrite, keeps the change
+    made before the push, so the line names only what was put back.
+
+    Mutation: count every pointer file as put back, rewritten or not ->
+    the line names dvc.lock, red.
+    """
+    proj = _producer(tmp_path)
+    _two_stage_pipeline(proj)
+    _commit_all(proj, "pipeline")
+    lock = yaml.safe_load((proj / "dvc.lock").read_text())
+    lock["stages"]["b"]["outs"][0]["md5"] = "c" * 32  # `dvc repro b`, not pushed
+    (proj / "dvc.lock").write_text(yaml.safe_dump(lock, sort_keys=False))
+    before = {p: (proj / p).read_bytes() for p in ("data/final.dvc", "dvc.lock")}
+    monkeypatch.chdir(proj)
+    _rewrites_like_dvc(push_clients, monkeypatch)
+
+    assert cli.main(["data", "push", "data/final"]) == 1
+    err = _err(capsys)
+    assert "not in this push: data/b.csv" in err
+    assert {p: (proj / p).read_bytes() for p in before} == before
+    assert "hint: " + PUT_BACK.format("data/final.dvc") + " hint: nothing was committed" in err
+
+
+@pytest.mark.parametrize("json_mode", [False, True], ids=["text", "json"])
+@pytest.mark.parametrize("how", ["edited-after-the-uploads", "deleted-during-the-upload"])
+def test_an_unverified_push_leaves_a_pointer_someone_else_changed_as_is(
+    push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], how: str, json_mode: bool,
+) -> None:
+    """A pointer file edited after the uploads holds someone's edit, not the
+    push's records, and one deleted is gone by someone's hand (dvc never
+    deletes one), so the put-back leaves either as it is and names it.
+
+    Mutations: put back every file the push rewrote, changed since or not ->
+    the edit is gone, red; put back a file that is gone -> it is recreated, red.
+    """
+    proj = _producer(tmp_path)
+    _two_stage_pipeline(proj)
+    _commit_all(proj, "pipeline")
+    pointer = (proj / "data" / "final.dvc").read_bytes()
+    monkeypatch.chdir(proj)
+    _rewrites_like_dvc(push_clients, monkeypatch, files={})
+    if how == "edited-after-the-uploads":
+        judge = cli.judge_push
+
+        def judge_after_an_edit(*args, **kwargs):
+            with open(proj / "dvc.lock", "a") as f:
+                f.write("# edited after the push\n")
+            return judge(*args, **kwargs)
+
+        monkeypatch.setattr(cli, "judge_push", judge_after_an_edit)
+    else:
+        push = push_clients.push
+
+        def push_then_delete(**kw):
+            result = push(**kw)
+            (proj / "dvc.lock").unlink()
+            return result
+
+        monkeypatch.setattr(push_clients, "push", push_then_delete)
+
+    assert cli.main([*(["--json"] if json_mode else []), "data", "push"]) == 1
+    captured = capsys.readouterr()
+    assert (proj / "data" / "final.dvc").read_bytes() == pointer
+    if how == "edited-after-the-uploads":
+        assert (proj / "dvc.lock").read_text().endswith("# edited after the push\n")
+    else:
+        assert not (proj / "dvc.lock").exists()
+    if json_mode:
+        payload = json.loads(captured.out)
+        assert (payload["put_back"], payload["left_as_is"]) == (["data/final.dvc"], ["dvc.lock"])
+    else:
+        assert ("hint: " + PUT_BACK.format("data/final.dvc") + " hint: left as is, since someone else changed or "
+                "deleted it during the push: dvc.lock") in " ".join(captured.err.split())
+
+
+@pytest.mark.parametrize("raised, code", [
+    (S3AccessDenied("AccessDenied"), 1), (KeyboardInterrupt(), 130), (RuntimeError("boom"), None),
+], ids=["s3-refuses-the-check", "ctrl-c", "any-other-error"])
+def test_a_check_that_doesn_t_finish_puts_back_every_pointer_it_rewrote(
+    push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], raised: BaseException, code: int | None,
+) -> None:
+    """The check HEADs every pin, so it is the slow step and the one Ctrl-C
+    stops. Ended any way short of a verdict, the push is unverified, so its
+    pointers go back as after a failed check, and it says so; S3 refusing keeps
+    the credentials hint, Ctrl-C exits 130, and another error goes on up.
+
+    Mutation: put back only on S3's refusal -> Ctrl-C and the other error
+    leave the re-pinned pointer, red.
+    """
+    proj = _producer(tmp_path)
+    before = (proj / "data" / "final.dvc").read_bytes()
+    monkeypatch.chdir(proj)
+    _rewrites_like_dvc(push_clients, monkeypatch)
+
+    def stopped(*_a, **_k):
+        raise raised
+
+    monkeypatch.setattr(cli, "judge_push", stopped)
+    if code is None:
+        with pytest.raises(RuntimeError):
+            cli.main(["data", "push"])
+    else:
+        assert cli.main(["data", "push"]) == code
+    err = _err(capsys)
+    assert (proj / "data" / "final.dvc").read_bytes() == before
+    assert PUT_BACK.format("data/final.dvc") in err
+    if isinstance(raised, S3AccessDenied):
+        assert "S3 refused to show the pinned versions" in err and "hint: check AWS credentials" in err
+
+
+@pytest.mark.parametrize("json_mode", [False, True], ids=["text", "json"])
+def test_a_put_back_that_can_t_write_still_gives_the_verdict(
+    push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], json_mode: bool,
+) -> None:
+    """A pointer that can't be written back still holds what the push wrote,
+    so the user must hear that the push isn't verified and which file that is,
+    not a traceback; the rest are put back, and the exit is 1 as before.
+
+    Mutation: let the write's OSError out -> a traceback and no verdict, red.
+    """
+    import mintd._atomic
+
+    proj = _producer(tmp_path)
+    _two_stage_pipeline(proj)
+    _commit_all(proj, "pipeline")
+    lock = (proj / "dvc.lock").read_bytes()
+    monkeypatch.chdir(proj)
+    _rewrites_like_dvc(push_clients, monkeypatch, files={})
+    write = mintd._atomic._atomic_write_text
+
+    def read_only_pointer(path, *args, **kwargs):
+        if Path(path).name == "final.dvc":
+            raise PermissionError(13, "Permission denied", str(path))
+        return write(path, *args, **kwargs)
+
+    judge = cli.judge_push
+
+    def judge_then_lock_the_pointer(*args, **kwargs):  # after the push's own writes
+        monkeypatch.setattr(mintd._atomic, "_atomic_write_text", read_only_pointer)
+        return judge(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "judge_push", judge_then_lock_the_pointer)
+    assert cli.main([*(["--json"] if json_mode else []), "data", "push"]) == 1
+    captured = capsys.readouterr()
+    assert (proj / "dvc.lock").read_bytes() == lock
+    if json_mode:
+        payload = json.loads(captured.out)
+        assert (payload["put_back"], payload["not_put_back"]) == (["dvc.lock"], ["data/final.dvc"])
+    else:
+        err = " ".join(captured.err.split())
+        assert "error: the push isn't verified on" in err
+        assert ("hint: couldn't be put back, so they still hold what the push wrote; rerun mintd data push before "
+                "committing: data/final.dvc") in err
 
 
 @pytest.mark.parametrize("pointer, cut, targets", [
@@ -1509,9 +1713,51 @@ def test_check_a_stale_id_with_no_object_and_no_cache_stops_before_anything(
     assert cli.main(["data", "push"]) == 1
     err = _err(capsys)
     assert "nothing was written or pushed" in err and "data/x.csv" in err and "data/y.csv" not in err
-    assert "mintd data pull" in err
+    # No cache holds the bytes and S3 doesn't at the key, so a pull can't fetch them; adding the file again can.
+    assert "mintd data add data/x.csv" in err and "mintd data pull" not in err
     assert dvc.push_calls == []
     assert {p: (proj / "data" / p).read_bytes() for p in before} == before
+
+
+def test_check_a_stage_out_in_no_cache_and_not_on_s3_names_the_stage_to_run_again(
+    moto_push, tmp_path, monkeypatch, capsys,
+) -> None:
+    """Stage a's bytes are in no cache and not at their S3 key: a pull would fail the same way, so the hint
+    names the stage to run again. Mutation: suggest `mintd data pull` for it again -> red."""
+    dvc, s3, bucket = moto_push
+    proj = _moto_pipeline(tmp_path, s3, bucket)
+    cache_path_for(proj / ".dvc" / "cache", _bytes_md5(b"a\n")).unlink()
+    monkeypatch.chdir(proj)
+    assert cli.main(["data", "push"]) == 1
+    err = _err(capsys)
+    assert "nothing was written or pushed" in err and "data/a.csv" in err
+    assert "dvc repro dvc.yaml:a" in err and "mintd data pull" not in err
+    assert dvc.push_calls == []
+
+
+def test_the_stuck_hint_names_what_puts_each_out_back() -> None:
+    """One line per out, not per file: a stage out's stage (in its own pipeline), a `.dvc` out's path, a folder
+    whose tree isn't cached the same as any other (no pull: a version-aware remote never stores the tree). Each
+    line pastes as printed: a space in a path or a pipeline's folder is quoted. Mutations: name the file inside
+    the folder -> red; leave the path, or the repro target, unquoted -> red."""
+    import shlex
+
+    from mintd._pin_proof import Entry, Out
+    from mintd._push_verify import _stuck_hint
+
+    outs: list[Entry | Out] = [
+        Entry("sub/dvc.lock", "fan@a", "sub/out", "f1.csv", "0" * 32, 1, "k1"),
+        Entry("sub/dvc.lock", "fan@a", "sub/out", "f2.csv", "1" * 32, 1, "k2"),
+        Entry("data/x.csv.dvc", None, "data/x.csv", None, "2" * 32, 1, "k3"),
+        Entry("data/d.dvc", None, "data/d", "inner.csv", "3" * 32, 1, "k4"),
+        Out("data/raw.dvc", None, 0, "data/raw")]
+    assert _stuck_hint(outs) == (
+        "run the stage again, or add the file again with its bytes in place, then push:\n"
+        "dvc repro sub/dvc.yaml:fan@a\nmintd data add data/d\nmintd data add data/raw\nmintd data add data/x.csv")
+    spaced = _stuck_hint([Entry("data/my file.csv.dvc", None, "data/my file.csv", None, "4" * 32, 1, "k5"),
+                          Entry("my pipe/dvc.lock", "deep", "my pipe/out.csv", None, "5" * 32, 1, "k6")])
+    assert [shlex.split(line) for line in spaced.splitlines()[1:]] == [
+        ["dvc", "repro", "my pipe/dvc.yaml:deep"], ["mintd", "data", "add", "data/my file.csv"]]
 
 
 def test_check_dvc_commit_f_is_reattached_with_no_upload(moto_push, tmp_path, monkeypatch, capsys) -> None:

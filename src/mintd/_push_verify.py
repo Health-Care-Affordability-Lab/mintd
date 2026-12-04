@@ -8,7 +8,8 @@ the uploads: after them ``restore`` puts back any pointer record DVC wasn't
 asked to change; if they fail or are interrupted, every pointer file goes back
 byte for byte as it was before ``prepare`` wrote anything.
 ``judge`` then HEADs every pinned version in gate scope and proves its bytes,
-and only its verdict may print a ✓.
+and only its verdict may print a ✓. When it can't, ``put_back_unverified``
+puts the pointer files back as they were before the push too.
 """
 
 from __future__ import annotations
@@ -16,12 +17,13 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import shlex
 import sqlite3
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 
 from ._dvc_state import abbreviate, dvc_cache_dir
@@ -233,6 +235,9 @@ class Prepared:
     _tmp: tempfile.TemporaryDirectory
     memo: ProofMemo | None = None
     selection: frozenset[str] | None = None
+    #: each pointer file's bytes as the uploads left them, for
+    #: ``put_back_unverified`` to tell the push's writes from a later edit
+    pushed_bytes: dict[str, bytes] = field(default_factory=dict)
 
     @property
     def proven(self) -> set[tuple]:
@@ -303,8 +308,8 @@ def prepare(
     scope = publishable_scope(root, remote=name, prefix=prefix, cache_dir=cache.cache_dir,
                               dvc_files=dvc_files)
     repair = tuple(e for e in scope.entries if _in_selection(e, selection))
-    stuck = [f"{o.path} (its folder tree isn't in the local cache)" for o in scope.unrecoverable
-             if _in_selection(o, selection)]
+    folders = [o for o in scope.unrecoverable if _in_selection(o, selection)]
+    stuck = [f"{o.path} (its folder tree isn't in the local cache)" for o in folders]
     memo = None
     if memo_path:
         try:
@@ -317,14 +322,9 @@ def prepare(
         raise PushRefused(
             f"nothing was written or pushed: {len(stuck)} file(s) are not provably on S3 at their "
             f"current path and can't be re-uploaded: {abbreviate(stuck)}",
-            hint="get the files (mintd data pull, or copy them in), then push",
+            hint=_stuck_hint([*(e for e, _ in plan.unrecoverable), *folders]),
         )
-    pointer_bytes: dict[str, bytes] = {}
-    for rel in [*dvc_files, *_lockfiles(root)]:
-        try:
-            pointer_bytes[rel] = (root / rel).read_bytes()
-        except OSError:  # missing: nothing to put back
-            continue
+    pointer_bytes = _bytes_of(root, [*dvc_files, *_lockfiles(root)])
     try:
         write_repair(root, plan, name)
         snapshot: dict[str, Any] = {}
@@ -346,6 +346,16 @@ def prepare(
         before={_identity(e): (e.version_id, e.etag) for e in scope.entries},
         env={"DVC_SITE_CACHE_DIR": tmp.name}, _tmp=tmp, memo=memo,
     )
+
+
+def _stuck_hint(outs: list[Entry | Out]) -> str:
+    """Push's hint for outs it can't prove or re-upload: what puts their bytes back in the cache, each command
+    quoted to paste as printed. A pull can't: no cache holds the bytes and S3 doesn't at their key, and a
+    version-aware remote never stores a folder's tree, so a folder whose tree isn't cached can't be pulled."""
+    again = sorted({f"dvc repro {shlex.quote(Path(o.pointer).with_name('dvc.yaml').as_posix() + ':' + o.stage)}"
+                    if o.stage else f"mintd data add {shlex.quote(o.out if isinstance(o, Entry) else o.path)}"
+                    for o in outs})
+    return "run the stage again, or add the file again with its bytes in place, then push:\n" + "\n".join(again)
 
 
 def in_subrepo(root: Path, rel: str) -> bool:
@@ -383,6 +393,17 @@ def _lockfiles(root: Path) -> list[str]:
                        and not os.path.isdir(os.path.join(dirpath, d, ".dvc"))]
         if "dvc.lock" in filenames:
             found.append(_rel(root, Path(dirpath) / "dvc.lock"))
+    return found
+
+
+def _bytes_of(root: Path, rels: list[str]) -> dict[str, bytes]:
+    """Each file's bytes; a missing one is left out: nothing to put back."""
+    found: dict[str, bytes] = {}
+    for rel in rels:
+        try:
+            found[rel] = (root / rel).read_bytes()
+        except OSError:
+            continue
     return found
 
 
@@ -431,8 +452,43 @@ def uploading(prepared: Prepared | None) -> Iterator[None]:
         raise
     else:
         restore(prepared)
+        prepared.pushed_bytes = _bytes_of(prepared.root, list(prepared.pointer_bytes))
     finally:
         prepared.close()
+
+
+class PutBack(NamedTuple):
+    """What ``put_back_unverified`` did with each pointer file the push rewrote."""
+
+    back: list[str]  #: as it was before the push again
+    left: list[str]  #: changed or deleted by someone else since the uploads, so left as it is
+    failed: list[str]  #: couldn't be written, so it still holds what the push wrote
+
+
+def put_back_unverified(prepared: Prepared) -> PutBack:
+    """After a push ``judge`` refused, or whose check didn't finish: every
+    pointer file the push rewrote, back byte for byte as it was before
+    ``prepare`` wrote anything, as ``uploading`` does when the upload fails,
+    so nothing the push wrote is committed by mistake. Records that verified
+    go back too; the rerun re-attaches what reached S3. A file whose bytes
+    changed again after the uploads, or that is gone (dvc never deletes one),
+    is someone else's doing and stays as it is. A file that can't be written
+    is named, never raised: the verdict must still print."""
+    now = _bytes_of(prepared.root, list(prepared.pointer_bytes))
+    done = PutBack([], [], [])
+    for rel, raw in prepared.pointer_bytes.items():
+        if now.get(rel) == raw:
+            continue
+        if rel not in now or now[rel] != prepared.pushed_bytes.get(rel):
+            done.left.append(rel)
+            continue
+        try:
+            _put_back(prepared.root, {rel: raw})
+        except OSError:
+            done.failed.append(rel)
+        else:
+            done.back.append(rel)
+    return done
 
 
 def restore(prepared: Prepared) -> list[str]:

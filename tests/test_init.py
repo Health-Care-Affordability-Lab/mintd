@@ -484,6 +484,50 @@ def test_init_project_licensed_uses_slug_at_bucket_root(tmp_path: Path) -> None:
     assert fake.remote_add_calls[0]["url"] == "s3://cooper-globus/optum/data_optumtest/"
 
 
+@pytest.mark.parametrize("tier, slug, prefix", [("labonly", None, "lab/"), ("public", None, "pub/"),
+                                                ("licensed", "acme", "acme/")], ids=["labonly", "public", "licensed"])
+@pytest.mark.parametrize("project_type", ["data", "code"])
+def test_init_writes_the_chosen_tier_to_metadata_json(
+    tmp_path: Path, tier: str, slug: str | None, prefix: str, project_type: str,
+) -> None:
+    """The tier chosen at the prompt set the S3 prefix, while metadata.json said "private" whatever was chosen.
+    Mutation: drop the tier from the storage block's rewrite of metadata.json -> "private", red."""
+    project_path, _ = init_project(
+        project_type=project_type,  # type: ignore[arg-type]
+        name="foo",
+        target_dir=tmp_path,
+        classification=tier,
+        slug=slug,
+        bucket="example-bucket",
+        endpoint="",
+        ops=_FakeInitOps(),
+    )
+    m = _read_metadata(project_path)
+    assert m.governance.classification == tier
+    assert m.storage is not None and m.storage.prefix.startswith(prefix)
+
+
+def test_a_resumed_init_records_the_tier_chosen_on_the_rerun(tmp_path: Path) -> None:
+    """A run cut short after choosing Public, rerun choosing Licensed: the rerun's tier and prefix, never the first
+    run's tier beside the second run's prefix. Mutation: record the tier only when rendering -> "public", red."""
+    kwargs = dict(project_type="data", name="foo", target_dir=tmp_path, bucket="example-bucket", endpoint="")
+    with pytest.raises(InitOpError, match="dvc_remote_add"):
+        init_project(ops=_FakeInitOps(fail_on={"dvc_remote_add"}), classification="public", **kwargs)  # type: ignore[arg-type]
+
+    project_path, _ = init_project(ops=_FakeInitOps(), classification="licensed", slug="acme", **kwargs)  # type: ignore[arg-type]
+
+    m = _read_metadata(project_path)
+    assert m.governance.classification == "licensed"
+    assert m.storage is not None and m.storage.prefix == "acme/data_foo/"
+
+
+def test_an_enclave_records_no_tier_of_its_own(tmp_path: Path) -> None:
+    """An enclave has no tier prompt, so its metadata.json keeps the renderer's "private". Mutation: record a tier
+    when none was chosen -> red."""
+    project_path, _ = init_project(project_type="enclave", name="foo", target_dir=tmp_path, ops=_FakeInitOps())
+    assert _read_metadata(project_path).governance.classification == "private"
+
+
 def test_init_project_rollback_on_remote_add_failure(tmp_path: Path) -> None:
     """If dvc_remote_add raises, .dvc/ is removed and the exception
     re-raises. metadata.json is intentionally left in place."""

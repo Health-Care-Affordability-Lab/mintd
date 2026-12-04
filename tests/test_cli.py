@@ -1413,7 +1413,7 @@ def test_no_notice_on_the_newest_release(release_cache, capsys, monkeypatch: pyt
 
 @pytest.mark.parametrize(
     "config",
-    [b"bogus: 1\n", b"author: Jos\xe9\n", "author: x\n".encode("utf-16")],  # unknown key, Latin-1, UTF-16
+    [b"timeouts: 5\n", b"author: Jos\xe9\n", "author: x\n".encode("utf-16")],  # a bad value, Latin-1, UTF-16
 )
 def test_version_works_with_a_broken_config(release_cache, capsys, config: bytes) -> None:
     from mintd import __version__
@@ -1423,6 +1423,22 @@ def test_version_works_with_a_broken_config(release_cache, capsys, config: bytes
     assert cli.main(["--version"]) == 0
     out, err = capsys.readouterr()
     assert (out, err) == (f"mintd {__version__}\n", "")
+
+
+def test_version_with_a_newer_config_key_warns_as_every_command_does(release_cache, capsys) -> None:
+    """`--version` loads the config before a command's log bridge is up, so
+    the unknown-key warning came out bare, without `warning: `.
+
+    Mutation: no bridge around that load -> red."""
+    from mintd import __version__, _config
+
+    cfg = release_cache(__version__)
+    (cfg / "config.yaml").write_text((cfg / "config.yaml").read_text(encoding="utf-8") + "endpoint_allowlist: []\n")
+    _config._warn_once.cache_clear()
+    assert cli.main(["--version"]) == 0
+    out, err = capsys.readouterr()
+    assert out == f"mintd {__version__}\n"
+    assert err == "warning: ignoring config keys this mintd doesn't know: endpoint_allowlist (from another mintd version, or typos)\n"
 
 
 def test_the_verbose_and_quiet_help_say_what_each_shows() -> None:
@@ -3133,7 +3149,7 @@ def test_cli_config_show_prints_yaml(
 def test_cli_config_show_prints_no_credentials(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], json_out: bool,
 ) -> None:
-    """Mutation: print the rendered config without `strip_userinfo` -> red."""
+    """Mutation: render the config without `for_display` -> red."""
     p = tmp_path / "cfg.yaml"
     p.write_text("registry_url: https://x-access-token:s3cr3tTOKEN@e.com/r.git\n")
     assert cli.main([*(["--json"] if json_out else []), "config", "show", "--path", str(p)]) == 0
@@ -3157,11 +3173,57 @@ def test_cli_config_validate_invalid_yaml_exits_one(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     p = tmp_path / "cfg.yaml"
-    p.write_text("dvc_timeout: oranges\n")
+    p.write_text("timeouts: oranges\n")
     rc = cli.main(["config", "validate", "--path", str(p)])
     assert rc == 1
     out = capsys.readouterr().out
     assert "✗ schema" in out
+
+
+def test_cli_config_setup_from_a_file_with_a_newer_key_warns_once_and_saves(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Through the CLI: exit 0, one warning line naming the key, and the
+    saved config without it. Mutation: `extra="forbid"` back -> red."""
+    from mintd import _config
+
+    source = tmp_path / "lab.yaml"
+    source.write_text("registry_url: https://example.org/r.git\nendpoint_allowlist: [https://s3.example.org]\n")
+    target = tmp_path / "cfg.yaml"
+    _config._warn_once.cache_clear()
+    assert cli.main(["config", "setup", "--path", str(target), "--from", str(source)]) == 0
+    err = capsys.readouterr().err
+    assert err.count("warning: ignoring config keys this mintd doesn't know: endpoint_allowlist") == 1, err
+    assert "endpoint_allowlist" not in target.read_text(encoding="utf-8")
+
+
+def test_cli_config_setup_from_says_it_replaces_the_whole_config() -> None:
+    """`--from` replaces the config, so a setting FILE lacks (your `author`,
+    say) is unset; its help said only "Read full config from FILE".
+
+    Mutation: the old help back -> red."""
+    import argparse
+
+    config = next(a for a in cli._build_parser()._actions if isinstance(a, argparse._SubParsersAction)).choices["config"]
+    setup = next(a for a in config._actions if isinstance(a, argparse._SubParsersAction)).choices["setup"]
+    helps = {a.dest: a.help for a in setup._actions}
+    assert helps["from_file"] == "Replace the whole config with FILE's ('-' reads stdin): a setting FILE doesn't have is unset."
+
+
+def test_cli_config_validate_passes_the_schema_of_a_config_with_a_newer_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """validate reads the config as every command does: the schema step
+    passes and the warning names the key. Mutation: `extra="forbid"` back -> red."""
+    from mintd import _config
+
+    p = tmp_path / "cfg.yaml"
+    p.write_text("registry_url: https://example.org/r.git\nendpoint_allowlist: []\n")
+    _config._warn_once.cache_clear()
+    cli.main(["config", "validate", "--path", str(p)])
+    out, err = capsys.readouterr()
+    assert "✓ schema: config parses cleanly (2 fields)" in out
+    assert "warning: ignoring config keys this mintd doesn't know: endpoint_allowlist" in err
 
 
 def test_cli_config_setup_dry_run_does_not_write(
@@ -3277,7 +3339,9 @@ def test_cli_config_setup_from_unreadable_input_exits_1_and_keeps_the_config(
 # ---------------------------------------------------------------------------
 
 
-def _register_with_storage(client: InMemoryCatalogClient, name: str = "demo-map") -> None:
+def _register_with_storage(
+    client: InMemoryCatalogClient, name: str = "demo-map", endpoint: str = "https://s3.example.com",
+) -> None:
     """Register an entry with a versioned storage block so `data ls` reaches
     the S3 listing path."""
     data = json.loads(MINIMAL.read_text(encoding="utf-8"))
@@ -3288,7 +3352,7 @@ def _register_with_storage(client: InMemoryCatalogClient, name: str = "demo-map"
         "provider": "s3",
         "bucket": "test-bucket",
         "prefix": "products/example",
-        "endpoint": "https://s3.example.com",
+        "endpoint": endpoint,
         "versioning": True,
         "dvc": {"remote_name": name},
     }
@@ -3393,6 +3457,35 @@ def test_cli_data_ls_shows_status_during_listing(
     cli.main(["data", "ls", "demo-map"])
     statuses = [e[1] for e in recording_reporter.events_of("status")]
     assert any("Listing demo-map on S3" in s for s in statuses)
+
+
+def test_cli_data_ls_names_an_endpoint_it_cant_reach(
+    monkeypatch: pytest.MonkeyPatch, patched_clients, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The entry's storage.endpoint answers nothing: here a port nothing
+    listens on, as for a typo in the host or no network, and a credential in
+    the URL. Real boto3 raised botocore's EndpointConnectionError, which the
+    listing didn't catch, and `data ls` ended in a traceback that printed the
+    credential. It is one error naming the endpoint without it, and where to
+    fix it. Mutation: drop the new catch in `list_product_objects` -> the
+    traceback, red."""
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    client, _ = patched_clients
+    _register_with_storage(client, endpoint=f"http://user:s3cret@127.0.0.1:{port}")
+    for var, value in {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test",
+                       "AWS_DEFAULT_REGION": "us-east-1", "AWS_MAX_ATTEMPTS": "1"}.items():
+        monkeypatch.setenv(var, value)
+
+    assert cli.main(["data", "ls", "demo-map"]) == 1
+    err = capsys.readouterr().err
+    assert (f"error: the S3 endpoint http://127.0.0.1:{port} did not answer when listing bucket 'test-bucket' "
+            "(EndpointConnectionError)\n") in err
+    assert "hint: check storage.endpoint in the producer's metadata.json, and your network" in err
+    assert "s3cret" not in err and "Traceback" not in err
 
 
 def test_cli_enclave_bump_shows_status(
@@ -5448,6 +5541,33 @@ def test_a_missing_dvc_exits_2_with_the_install_hint(
     err = " ".join(capsys.readouterr().err.split())
     assert "error: mintd's bundled dvc is missing" in err
     assert "hint: install DVC: pip install 'dvc[s3]'" in err
+
+
+def test_a_missing_dvc_beside_a_pipeline_exits_2_from_push_and_pull(
+    patched_clients, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Push lists each pipeline's stages before writing anything, and pull lists them to skip stale lock entries.
+    With dvc missing, push said "dvc can't read dvc.yaml … fix dvc.yaml" at exit 1; both now say to install dvc.
+    Mutation: push catches DvcOpError around the stage list again -> rc 1, red."""
+    import yaml
+
+    from mintd._dvc_ops import DvcNotInstalled
+
+    _, dvc_ops = patched_clients
+    missing = DvcNotInstalled("mintd's bundled dvc is missing — reinstall mintd.")
+    dvc_ops.stage_names_raises = dvc_ops.pull_raises = dvc_ops.push_raises = missing
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".dvc").mkdir()
+    (tmp_path / ".dvc" / "config").write_text('[core]\n    remote = origin\n[remote "origin"]\n    url = s3://b/p\n')
+    (tmp_path / "dvc.yaml").write_text("stages:\n  build:\n    cmd: echo b > b.csv\n    outs: [b.csv]\n")
+    (tmp_path / "dvc.lock").write_text(yaml.safe_dump({"schema": "2.0", "stages": {"build": {
+        "cmd": "echo b > b.csv", "outs": [{"path": "b.csv", "hash": "md5", "md5": "0" * 32, "size": 2}]}}}))
+
+    for argv in (["data", "push"], ["data", "pull"]):
+        assert cli.main(argv) == 2, argv
+        err = " ".join(capsys.readouterr().err.split())
+        assert "error: mintd's bundled dvc is missing" in err and "hint: install DVC: pip install 'dvc[s3]'" in err
+        assert "fix dvc.yaml" not in err
 
 
 @pytest.mark.parametrize("how", ["rev-metadata-read", "dvc-clone"])

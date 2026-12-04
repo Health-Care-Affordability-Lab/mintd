@@ -52,7 +52,7 @@ from ._fast_sync_ops import FastSyncOps
 from . import _s3
 from ._s3 import S3AccessDenied
 from .errors import MintdError, strip_userinfo, unreachable_repo_hint
-from ._push_verify import judge as judge_push
+from ._push_verify import Gate, Prepared, PutBack, judge as judge_push, put_back_unverified
 from ._registry_git_ops import RegistryGitOps, SubprocessRegistryGitOps
 from .catalog import (
     CatalogAlreadyExists,
@@ -85,6 +85,7 @@ from .data_ops import (
 )
 from ._s3_listing_ops import (
     BucketNotFound,
+    EndpointUnreachable,
     S3ListingResult,
     list_product_objects,
 )
@@ -157,10 +158,13 @@ def _release_notice(args: argparse.Namespace) -> None:
         return
     from ._release_check import newest_release, release_notice
 
+    args._reporter.install_log_bridge()  # a config warning reads as it does for every command
     try:
         cache_dir = Config.load().resolved_cache_dir()
     except (ConfigError, OSError):
         return
+    finally:
+        args._reporter.uninstall_log_bridge()
     notice, update = release_notice(__version__, *newest_release(cache_dir, __version__))
     if notice and update:
         where = ", in PowerShell" if os.name == "nt" else ""
@@ -534,7 +538,7 @@ def _add_import_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     p_import.add_argument("--jobs", type=int, help="DVC parallelism")
     p_import.add_argument(
         "--timeout", type=float, default=None,
-        help="Wall-clock cap in seconds for the import (default: unbounded)",
+        help="Seconds each slow git or dvc call (dvc import) may run, not the whole import; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)",
     )
     p_import.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
@@ -578,7 +582,7 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     )
     p_clone.add_argument("--jobs", type=int, help="DVC parallelism")
     p_clone.add_argument("--timeout", type=float, default=None,
-                         help="Wall-clock cap in seconds for the clone+pull (default: unbounded)")
+                         help="Seconds each slow git or dvc call (git clone, dvc pull or checkout) may run, not the whole clone; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)")
     p_clone.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
         help="Append an arg to the underlying `dvc` invocation. "
@@ -896,7 +900,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     setup_group.add_argument(
         "--from", dest="from_file", type=str, metavar="FILE",
-        help="Read full config from FILE; '-' reads stdin.",
+        help="Replace the whole config with FILE's ('-' reads stdin): a setting FILE doesn't have is unset.",
     )
     p_config_setup.add_argument(
         "--migrate-v1", action=_Removed,
@@ -1201,6 +1205,59 @@ def _skipped_line(skipped: list[str]) -> str:
     return f"skipped {', '.join(skipped)}: DVC never pushes or pulls {it}, because .gitignore rules exclude {it}"
 
 
+def _put_back_lines(done: PutBack) -> list[str]:
+    """What a push that isn't verified did with the pointer files it rewrote (``put_back_unverified``)."""
+    return [line for files, line in (
+        (done.back, f"put back as before the push: {abbreviate(done.back)}; the rerun re-attaches what reached S3"),
+        (done.left, f"left as is, since someone else changed or deleted it during the push: {abbreviate(done.left)}"),
+        (done.failed, "couldn't be put back, so they still hold what the push wrote; rerun mintd data push before "
+                      f"committing: {abbreviate(done.failed)}"),
+    ) if files]
+
+
+def _judged(reporter: Reporter, prepared: Prepared, pointers: list[str] | None, uploaded_nothing: bool,
+            git_ops: RegistryGitOps, root: Path) -> Gate:
+    """``judge``'s verdict on this push. A check that doesn't finish (S3 refuses its HEADs, Ctrl-C, any
+    error) leaves the push unverified too, so the pointer files it rewrote go back first, and it says so."""
+    try:
+        head: dict[str, str | None] = {}
+        for p in pointers or []:
+            try:
+                head[p] = git_ops.head_text(root, p)
+            except GitOpError:
+                head[p] = None  # unreadable: judge every out it records
+        return judge_push(prepared, pointers, head=head, dvc_uploaded_nothing=uploaded_nothing)
+    except BaseException as e:
+        lines = _put_back_lines(put_back_unverified(prepared))
+        if isinstance(e, S3AccessDenied):
+            raise MintdError(f"S3 refused to show the pinned versions: {e}",
+                             hint="\n".join([*lines, "check AWS credentials: mintd config validate"])) from e
+        for line in lines:
+            reporter.warn(line)
+        raise
+
+
+def _unverified(reporter: Reporter, gate: Gate, prepared: Prepared, remote: str, git_ops: RegistryGitOps,
+                root: Path, skipped: list[str]) -> int:
+    """The push isn't verified: put back the pointer files it rewrote, say so, exit 1."""
+    done = put_back_unverified(prepared)
+    if reporter.json_mode:
+        try:
+            pointers: list[str] | None = [p for p in git_ops.uncommitted_pointers(root) if p not in skipped]
+        except GitOpError:
+            pointers = None
+        reporter.result({"remote": remote, "verify": gate.counts, "errors": gate.lines,
+                         "uncommitted_pointers": pointers, "put_back": done.back, "left_as_is": done.left,
+                         "not_put_back": done.failed})
+        return 1
+    reporter.error(
+        f"the push isn't verified on {gate.location}: " + "; ".join(gate.lines),
+        hint="\n".join([*_put_back_lines(done),
+                        "nothing was committed. Re-run mintd data push; if a file is named as not in this push, push it too"]),
+    )
+    return 1
+
+
 def _handle_data_push(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
@@ -1253,28 +1310,9 @@ def _handle_data_push(args: argparse.Namespace) -> int:
         # pinned version this push answers for resolves and holds its bytes.
         for line in prepared.report:
             reporter.info(line)
-        try:
-            head: dict[str, str | None] = {}
-            for p in pointers or []:
-                try:
-                    head[p] = git_ops.head_text(root, p)
-                except GitOpError:
-                    head[p] = None  # unreadable: judge every out it records
-            gate = judge_push(prepared, pointers, head=head, dvc_uploaded_nothing=summary.up_to_date)
-        except S3AccessDenied as e:
-            raise MintdError(f"S3 refused to show the pinned versions: {e}",
-                             hint="check AWS credentials: mintd config validate") from e
+        gate = _judged(reporter, prepared, pointers, summary.up_to_date, git_ops, root)
         if not gate.ok:
-            if reporter.json_mode:
-                reporter.result({"remote": summary.remote, "verify": gate.counts, "errors": gate.lines,
-                                 "uncommitted_pointers": pointers})
-                return 1
-            reporter.error(
-                f"the push isn't verified on {gate.location}: " + "; ".join(gate.lines),
-                hint="nothing was committed. Re-run mintd data push; if a file is named as not in "
-                     "this push, push it too",
-            )
-            return 1
+            return _unverified(reporter, gate, prepared, summary.remote, git_ops, root, skipped)
     if pointers and not args.no_commit:
         with reporter.status("Committing and pushing pointer files..."):
             outcome = commit_pushed_pointers(
@@ -1818,6 +1856,7 @@ def _handle_data_ls(args: argparse.Namespace) -> int:
     with (
         _hint(ValueError, exit_code=2),
         _hint(BucketNotFound, "check storage.bucket / storage.endpoint in the producer's metadata.json"),
+        _hint(EndpointUnreachable, "check storage.endpoint in the producer's metadata.json, and your network"),
         reporter.status(f"Listing {args.name} on S3..."),
     ):
         result = listing_fn(
@@ -2892,7 +2931,7 @@ def _handle_release(args: argparse.Namespace) -> int:
 def _handle_config_show(args: argparse.Namespace) -> int:
     config = Config.load(args.path) if args.path is not None else Config.load()
     # A registry_url can carry a token; the shown config never does.
-    text = strip_userinfo(config_ops.render_config(config, json_out=args.json_out))
+    text = config_ops.render_config(config, json_out=args.json_out, for_display=True)
     # YAML emits a trailing newline already; JSON does not. Use print's
     # default newline only when the rendered text doesn't carry one.
     print(text, end="" if text.endswith("\n") else "\n")
@@ -2913,7 +2952,7 @@ def _handle_config_setup(args: argparse.Namespace) -> int:
         config = config_ops.interactive_setup(args.path, write=write)
     if args.dry_run:
         print("# dry-run: would write the following:")
-    print(config_ops.render_config(config), end="")
+    print(config_ops.render_config(config, for_display=True), end="")  # the file keeps a URL's credentials; the echo doesn't
     return 0
 
 
@@ -2928,7 +2967,7 @@ def _handle_config_validate(args: argparse.Namespace) -> int:
         if s3_step is not None and s3_step.status == "ok":
             try:
                 config = Config.load(args.path)
-                endpoint = config.storage_endpoint or "default AWS endpoint"
+                endpoint = config_ops.shown(config.storage_endpoint or "default AWS endpoint")
                 profile = _s3.resolve_profile({}, config.aws_profile_name)[0] or "default"
             except Exception:
                 endpoint, profile = "default AWS endpoint", "default"

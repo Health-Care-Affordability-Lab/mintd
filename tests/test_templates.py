@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -525,26 +526,25 @@ def test_fresh_data_scaffold_commits_its_schema_where_the_catalog_entry_points(
     assert no_data.returncode != 0, no_data.stdout + no_data.stderr
     assert _git(["status", "--porcelain", "--", "schemas"], cwd=root) == ""
 
-# Columns a number would change, and a plain number. `{iso}` adds a column holding the text NA (Namibia) where
-# ingest keeps it as written; Python's ingest still reads pandas' NA words as empty cells.
-_RAW_TEXT = ("county_fips,state,amount,big_id,note{iso}\n"
-             "09001, CT ,95000,12345678901234567890,{na}\n"
-             "36061,NY,1.10,12345678901234567891, x {us}\n")
-_FINAL_TEXT = ("county_fips,state,amount,big_id,note{iso}\n"
-               "09001,CT,95000,12345678901234567890,{na}\n"
-               "36061,NY,1.10,12345678901234567891,x{us}\n")
+# Columns a number would change, a plain number, and the text NA (Namibia) in iso2.
+_RAW_TEXT = ("county_fips,state,amount,big_id,note,iso2\n"
+             "09001, CT ,95000,12345678901234567890,,NA\n"
+             "36061,NY,1.10,12345678901234567891, x ,US\n")
+_FINAL_TEXT = ("county_fips,state,amount,big_id,note,iso2\n"
+               "09001,CT,95000,12345678901234567890,,NA\n"
+               "36061,NY,1.10,12345678901234567891,x,US\n")
 
 
 @pytest.mark.parametrize("language", ["python", "r", "stata"])
 def test_ingest_and_validate_keep_leading_zeros_and_type_them_as_text(tmp_path: Path, language: str) -> None:
     """From data/raw to data/final, a FIPS code keeps its zero and two 20-digit IDs every digit, and the schema
     types them `string`; a plain number stays `number`. Python and R ship the file as written (whitespace
-    stripped, an empty cell empty, R's text NA kept); Stata stores those columns as text. Python's ingest runs
+    stripped, an empty cell empty, the text NA kept); Stata stores those columns as text. Python's ingest runs
     with DeprecationWarning as an error, which pandas 3's warning for `select_dtypes(include=["object"])` is.
 
     The R and Stata cells need their runtimes and skip in CI; the template guard below covers them there.
 
-    Mutations: read without `dtype=str` (Python), `col_character()` or `na = ""` (R), or `stringcols(_all)`
+    Mutations: read without `dtype=str` or `keep_default_na=False` (Python), `col_character()` or `na = ""` (R), or `stringcols(_all)`
     or the destring guard (Stata); drop the rule from a schema writer; R's write without `na = ""`; put back
     `select_dtypes(include=["object"])` -> red.
     """
@@ -553,10 +553,8 @@ def test_ingest_and_validate_keep_leading_zeros_and_type_them_as_text(tmp_path: 
     if language == "stata" and _STATA is None:
         pytest.skip("Stata is not installed")
     root = _scaffold(tmp_path, language)
-    na = {} if language == "python" else {"iso": ",iso2", "na": ",NA", "us": ",US"}
-    cols = {"iso": "", "na": "", "us": "", **na}
     (root / "data" / "raw").mkdir(parents=True, exist_ok=True)
-    (root / "data" / "raw" / "t.csv").write_bytes(_RAW_TEXT.format(**cols).encode())
+    (root / "data" / "raw" / "t.csv").write_bytes(_RAW_TEXT.encode())
     ingest = {"python": [sys.executable, "-W", "error::DeprecationWarning", "ingest.py"],
               "r": ["Rscript", "ingest.R"], "stata": ["sh", "run_stata.sh", "ingest", str(_STATA)]}[language]
 
@@ -574,10 +572,32 @@ def test_ingest_and_validate_keep_leading_zeros_and_type_them_as_text(tmp_path: 
         assert got["iso2"].tolist() == ["NA", "US"]
         assert pd.api.types.is_numeric_dtype(got["amount"])
     else:
-        assert (final / "t.csv").read_bytes().replace(b"\r\n", b"\n") == _FINAL_TEXT.format(**cols).encode()
+        assert (final / "t.csv").read_bytes().replace(b"\r\n", b"\n") == _FINAL_TEXT.encode()
     assert _committed_types((root / "schemas" / "v1" / "schema.json").read_bytes()) == {
         "county_fips": "string", "state": "string", "amount": "number", "big_id": "string", "note": "string",
-        **({"iso2": "string"} if na else {})}
+        "iso2": "string"}
+
+
+def test_python_ingest_keeps_pandas_missing_value_words_as_written(tmp_path: Path) -> None:
+    """NA is Namibia's code, and N/A, null or nan can be a survey's real answer: the Python ingest writes each
+    one as the raw file holds it. Only an empty cell is missing, so a row of empty cells is still dropped.
+
+    Mutations: drop `keep_default_na=False` (the words come out empty), `na_values=[""]` (the empty row stays),
+    or add any one word to `na_values` -> red.
+    """
+    root = _scaffold(tmp_path, "python")
+    # pandas 3.0.3's default missing-value words, less the empty cell.
+    words = ["#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN",
+             "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null"]
+    rows = "".join(f"{w},{i}\n" for i, w in enumerate(words))
+    (root / "data" / "raw").mkdir(parents=True, exist_ok=True)
+    (root / "data" / "raw" / "t.csv").write_bytes(f"country,n\n{rows},\n,7\n".encode())
+
+    run = subprocess.run([sys.executable, "ingest.py"], cwd=root / "code", capture_output=True, text=True)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    got = (root / "data" / "intermediate" / "t.csv").read_bytes().replace(b"\r\n", b"\n")
+    assert got == f"country,n\n{rows},7\n".encode()
 
 
 def test_the_scaffold_reads_as_text_and_carries_one_rule_for_text(tmp_path: Path) -> None:
@@ -1288,3 +1308,130 @@ _MIN_CONTEXT: dict[str, object] = {
     "mirror_purpose": "",
     "data_products_primary": "",
 }
+
+
+# --- a Python scaffold's environment, set up by its README ----------------------
+
+_README_SETUP = [
+    "uv venv",
+    "uv pip install --python .venv -r requirements.txt",
+    "uv run --python .venv dvc repro",
+]
+
+
+def test_python_data_scaffold_runs_by_its_readme_setup(tmp_path: Path, real_dvc) -> None:
+    """The data README's set-up block is three uv commands, and run as written
+    they build data/final on a PATH with no `python`, `dvc_vars.yaml` untouched.
+    Another environment is active (a decoy `VIRTUAL_ENV`, empty), as conda or a
+    second project leaves one: `--python .venv` is what runs the pipeline in
+    `.venv`.
+
+    Two stand-ins, so CI needs no network. `uv venv` gets this interpreter. The
+    install is `.venv`'s own pip with `--no-index`, which a `.pth` points at this
+    environment's packages: it still fails on a requirement nothing installs.
+    (`uv pip install --offline` needs the index pages a lock-based `uv sync`
+    never fetches, and uv doesn't count `.pth` packages as installed.)
+
+    Mutations: put `rpy2` back in the requirements (the install fails); drop
+    or reorder a README line; drop `--python .venv` from the run line (the
+    decoy, without pandas, runs it) -> red.
+    """
+    uv = shutil.which("uv")
+    if uv is None:
+        if os.environ.get("CI"):
+            pytest.fail("uv isn't on PATH, and CI must run this test")
+        pytest.skip("uv isn't on PATH")
+    root = _scaffold(tmp_path, "python")
+    assert not any((p / "pyproject.toml").exists() for p in root.parents), (
+        "a pyproject.toml above the scaffold makes `uv run` act on that project; use pytest's default tmp_path"
+    )
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    block = re.search(r"Set up a Python environment, then run the pipeline in it:\n```bash\n(.*?)```", readme, re.S)
+    assert block is not None, "the data README has no set-up block"
+    commands = [line for line in block[1].splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    assert commands == _README_SETUP
+
+    argvs = []
+    for command in commands:
+        argv = [uv, *command.split()[1:]]
+        if argv[1] == "venv":
+            argv += ["--python", sys.executable, "--no-python-downloads"]
+        if argv[1:3] == ["pip", "install"]:  # README: uv pip install --python .venv -r requirements.txt
+            assert argv[3:5] == ["--python", ".venv"]
+            in_venv = [uv, "run", "--python", ".venv", "python"]
+            argvs += [[*in_venv, "-m", "ensurepip"], ["<pth>"]]
+            argv = [*in_venv, "-m", "pip", "install", "--no-index", "--disable-pip-version-check", *argv[5:]]
+        argvs.append(argv)
+
+    # PATH: dvc and git, and no python. dvc is this environment's own entry point, copied as the installer's
+    # `uv tool install --with-executables-from dvc` copies it: on Windows a dvc.exe, the only kind `uv run` spawns
+    # (a .cmd stand-in is "program not found").
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    dvc = Path(sysconfig.get_path("scripts")) / ("dvc.exe" if os.name == "nt" else "dvc")
+    shutil.copy2(dvc, tools / dvc.name)
+    git = shutil.which("git")
+    assert git is not None
+    if os.name == "nt":  # git's own folder: Git for Windows' git.exe finds the rest of git relative to itself
+        path = os.pathsep.join([str(tools), os.path.dirname(git), os.path.join(os.environ["SystemRoot"], "System32")])
+    else:
+        (tools / "git").symlink_to(git)
+        path = str(tools)
+    assert shutil.which("python", path=path) is None
+
+    cache = subprocess.run([uv, "cache", "dir"], capture_output=True, text=True, check=True).stdout.strip()
+    decoy = tmp_path / "decoy"
+    subprocess.run([uv, "venv", "--python", sys.executable, "--no-python-downloads", str(decoy)],
+                   capture_output=True, check=True)
+    env = {k: v for k, v in real_dvc.env.items() if k not in ("UV_PROJECT_ENVIRONMENT", "PYTHONPATH", "CONDA_PREFIX")}
+    env.update(PATH=path, VIRTUAL_ENV=str(decoy), UV_CACHE_DIR=cache)
+
+    _git(["init", "-q", "-b", "main"], cwd=root)
+    real_dvc(["init", "-q"], cwd=root, check=True)
+    (root / "data" / "raw" / "claims.csv").write_bytes(_SEED_CSV)
+    for argv in argvs:
+        if argv == ["<pth>"]:  # this environment's packages, visible to `.venv`'s pip and python
+            site = subprocess.run([uv, "run", "--python", ".venv", "python", "-c",
+                                   "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                  cwd=root, env=env, capture_output=True, text=True, check=True).stdout.strip()
+            ours = {sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}
+            (Path(site) / "_test_env.pth").write_text("\n".join(sorted(ours)) + "\n", encoding="utf-8")
+            continue
+        run = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True)
+        assert run.returncode == 0, f"{argv}: {run.stdout}\n{run.stderr}"
+
+    assert (root / "data" / "final" / "claims.csv").is_file()
+    out = subprocess.run([uv, "pip", "list", "--python", str(decoy), "--format", "json"],
+                         env=env, capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == []
+
+
+def test_python_scaffolds_name_the_environment_their_readmes_set_up(tmp_path: Path) -> None:
+    """The data README's replicators run the pipeline the way its set-up does
+    (Python only), the project README installs into `.venv` the same way and
+    runs `run_all.py` there (it starts each script with its own Python), and
+    neither requirements file asks for rpy2, which no Python scaffold uses.
+
+    Mutations: leave a Python replicator line at plain `dvc repro`; put the
+    `uv run` on an R or Stata line; drop the project README's uv lines; run
+    `run_all.py` with a bare `python`; put `rpy2` back in either requirements
+    file; `python_cmd: python3` -> red."""
+    for language in ("python", "r", "stata"):
+        root = tmp_path / f"data-{language}"
+        render_scaffold(project_type="data", name="foo", language=language, target_dir=root)
+        replicators = (root / "README.md").read_text(encoding="utf-8").split("## Instructions to Replicators", 1)[1]
+        replicators = replicators.split("\n## ", 1)[0]
+        runs = re.findall(r"^(?:uv run --python \.venv )?dvc repro.*$", replicators, re.M)
+        prefix = "uv run --python .venv " if language == "python" else ""
+        assert runs == [f"{prefix}dvc repro", f"{prefix}dvc repro ingest      # or: dvc repro validate"], language
+    data = tmp_path / "data-python"
+    assert "\npython_cmd: python\n" in (data / "dvc_vars.yaml").read_text(encoding="utf-8")
+    assert "rpy2" not in (data / "requirements.txt").read_text(encoding="utf-8")
+
+    project = tmp_path / "project-python"
+    render_scaffold(project_type="project", name="foo", language="python", target_dir=project)
+    readme = (project / "README.md").read_text(encoding="utf-8")
+    assert "```bash\nuv venv\nuv pip install --python .venv -r requirements.txt\n```" in readme
+    assert "```bash\nuv run --python .venv python run_all.py\n```" in readme
+    assert "\npython run_all.py" not in readme
+    assert "rpy2" not in (project / "requirements.txt").read_text(encoding="utf-8")

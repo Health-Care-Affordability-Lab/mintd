@@ -41,10 +41,16 @@ The data processing follows a standard three-stage pipeline:
 ## Requirements
 
 {% if language == "python" %}
-Install Python dependencies:
+Set up a Python environment, then run the pipeline in it:
 ```bash
-pip install -r requirements.txt
+uv venv
+uv pip install --python .venv -r requirements.txt
+uv run --python .venv dvc repro
 ```
+`uv` comes with mintd's installer. The pipeline runs `python` (set in
+`dvc_vars.yaml`), which `uv run --python .venv` takes from `.venv`, whatever
+else is active. With `.venv` or a conda environment activated, plain
+`dvc repro` works too.
 {% elif language == "r" %}
 Install R dependencies:
 ```r
@@ -106,13 +112,13 @@ and skips any that are already up to date:
 # it, and dvc repro records it as an input without caching it, so a teammate's
 # clone can't rerun the pipeline. `mintd data add data/raw` tracks it if it
 # should be shared.
-dvc repro
+{% if language == "python" %}uv run --python .venv {% endif %}dvc repro
 ```
 
 To run a single stage:
 
 ```bash
-dvc repro ingest      # or: dvc repro validate
+{% if language == "python" %}uv run --python .venv {% endif %}dvc repro ingest      # or: dvc repro validate
 ```
 
 ## Extending the Pipeline

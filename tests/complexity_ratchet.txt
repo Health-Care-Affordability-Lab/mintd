@@ -10,14 +10,14 @@ _import_rescue_ops.py::_match_out_files 17
 _import_rescue_ops.py::rescue_import_pull 25
 _pin_proof.py::publishable_scope 21
 _pin_proof.py::write_repair 20
-_s3_listing_ops.py::list_product_objects 19
+_s3_listing_ops.py::list_product_objects 17
 _subprocess.py::run_streaming 25
 check.py::_check_remote 21
 check.py::_match_out_md5 18
 check.py::_unreadable_dvc_files 27
 check.py::_untracked_pipeline_inputs 37
 check.py::check_staged 21
-cli.py::_handle_data_push 33
+cli.py::_handle_data_push 29
 config_ops.py::interactive_setup 18
 data.py::clone_and_pull_product 16
 data.py::import_product 26
