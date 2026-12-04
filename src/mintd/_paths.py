@@ -94,6 +94,27 @@ def reads_as_a_drive(name: str) -> bool:
     return name[1:2] == ":"
 
 
+#: Device names Windows reserves, alone or before an extension (`nul.txt`, `aux.tar.gz`), in any case: Microsoft's
+#: list (COM¹ to LPT³ included; not COM0 or LPT0), and the console's CONIN$ and CONOUT$, which git refuses too.
+_RESERVED_ON_WINDOWS = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+                                  *(f"{d}{n}" for d in ("COM", "LPT") for n in "123456789¹²³")})
+
+
+def windows_refuses(path: str) -> str | None:
+    """Why Windows can't check out a file at ``path`` (``/``-separated, as git lists it), or None: a name in it has a
+    character Windows forbids (``<>:"\\|?*`` or a control character), ends in a dot or a space, or is a device name
+    Windows reserves (``CON``, ``nul.txt``, ``aux .txt``, ``COM¹``, ``CONIN$``)."""
+    for part in path.split("/"):
+        bad = sorted({c for c in part if c in '<>:"\\|?*' or ord(c) < 32})
+        if bad:
+            return f"{part!r} has {', '.join(repr(c) for c in bad)}"
+        if part.endswith((".", " ")):
+            return f"{part!r} ends in a {'dot' if part.endswith('.') else 'space'}"
+        if part.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_ON_WINDOWS:
+            return f"{part!r} is a device name Windows reserves"
+    return None
+
+
 def _verdict(found: str, root_ok: bool) -> str | None:
     """A posix path relative to the root: itself (``.``) only with ``root_ok``, never above it."""
     if found == ".":
