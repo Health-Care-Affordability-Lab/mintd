@@ -337,13 +337,17 @@ def test_enclave_pull_wraps_dvc_error_as_enclave_pull_error(tmp_path):
 
 
 
-def test_an_unreachable_producer_keeps_its_own_hint(tmp_path):
+def test_an_unreachable_producer_keeps_its_own_hint(tmp_path, monkeypatch):
     """dvc import refused or unable to reach the producer: the enclave error
     keeps that error's hint (set up gh, or check the network) rather than a
     bare retry, which would be refused again.
     Mutation: drop the DvcImportRepoUnreachable branch -> "retry: …", red."""
     from mintd._dvc_ops import DvcImportRepoUnreachable
     from mintd.enclave import EnclavePullError
+    from tests._harness.access import answer_access_check
+
+    # gh answers from the harness, not the runner; nothing else runs
+    monkeypatch.setattr("mintd._registry_git_ops.subprocess.run", lambda argv, **kw: answer_access_check(argv))
 
     cause = DvcImportRepoUnreachable("dvc import not run: …", "https://github.com/example-lab/demo")
 
