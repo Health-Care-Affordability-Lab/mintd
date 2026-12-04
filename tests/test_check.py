@@ -1001,12 +1001,17 @@ def test_consumer_summary_distinguishes_all_from_primary(tmp_path: Path):
     assert sum("<primary>" in m for m in messages) == 1
 
 
-def test_consumer_walk_resolves_each_producer_view_once(tmp_path: Path):
+def test_consumer_walk_resolves_each_producer_view_once(tmp_path: Path, monkeypatch):
     """P5 made a repo able to hold several rows, and the walk resolved producer
     HEAD once per ROW. `try_at(repo, "")` "always pays the round-trip" by its
     own docstring, so a three-subscription repo tripled the network cost of
     every `check --upgrades` -- and `enclave bump` pays it again."""
     from mintd.enclave import ApprovedProduct, EnclaveManifest
+    from tests._harness.access import REAL_RUN, answer_access_check, is_access_check
+
+    # gh answers from the harness, not the runner; try_at's own git runs
+    monkeypatch.setattr("mintd._registry_git_ops.subprocess.run",
+                        lambda argv, **kw: answer_access_check(argv) if is_access_check(argv) else REAL_RUN(argv, **kw))
 
     _write_metadata(tmp_path)
     manifest_path = tmp_path / "enclave_manifest.yaml"
@@ -2251,11 +2256,15 @@ def test_enclave_head_unreachable_is_labelled_and_not_up_to_date(tmp_path: Path)
     assert ei.value.finding.kind == "drift_unknown"
 
 
-def test_enclave_error_findings_are_labelled_too(tmp_path: Path):
+def test_enclave_error_findings_are_labelled_too(tmp_path: Path, monkeypatch):
     """An unreachable repo with three subscription rows otherwise prints
     three identical unlabeled error lines — `_error_finding_for` kept the
     twin of the defect D-D fixed in the up-to-date and degrade arms."""
     from mintd.enclave import ApprovedProduct, EnclaveManifest
+    from tests._harness.access import answer_access_check
+
+    # gh answers from the harness, not the runner; nothing else runs
+    monkeypatch.setattr("mintd._registry_git_ops.subprocess.run", lambda argv, **kw: answer_access_check(argv))
 
     _write_metadata(tmp_path)
     manifest_path = tmp_path / "enclave_manifest.yaml"
