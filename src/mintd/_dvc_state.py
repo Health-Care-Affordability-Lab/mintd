@@ -1426,8 +1426,21 @@ def _nested_pipeline_outs(root: Path, remote_name: str) -> list[DvcOut]:
     return found
 
 
+def spelled_whole(root: Path, out: DvcOut) -> str | None:
+    """``out`` spelled from ``root`` the way dvc pushes, fetches or pulls it
+    whole: a ``dvc.lock`` out as ``<dir>/dvc.yaml:<stage>``, a pointer out as
+    its ``.dvc`` file; None for an out with neither."""
+    if out.stage is not None:
+        lock = Path(os.path.relpath(out.dvc_file, root)) if out.dvc_file is not None else Path("dvc.lock")
+        return f"{lock.with_name('dvc.yaml').as_posix()}:{out.stage}"
+    if out.dvc_file is not None:
+        return Path(os.path.relpath(root / out.dvc_file, root)).as_posix()
+    return None
+
+
 def push_targets(
-    project_path: Path, targets: list[str], remote_name: str, *, cwd: Path
+    project_path: Path, targets: list[str], remote_name: str, *, cwd: Path,
+    outs: list[DvcOut] | None = None,
 ) -> tuple[list[list[str]], frozenset[str]]:
     """``(argv groups, selection)`` for ``dvc push`` run from the project root.
 
@@ -1447,14 +1460,16 @@ def push_targets(
     (an escaping one stays absolute). The groups are ``.dvc`` paths, stage
     keys, then the rest, never mixed in one argv (see
     ``data_ops._shape_groups``). The selection holds the ``.dvc`` paths and
-    stage keys: what this push uploads whole.
+    stage keys: what this push uploads whole. ``outs``, when given, is every
+    out of the project (pointers, ``dvc.lock`` and nested pipelines), read
+    once by a caller that asks about many targets.
     """
     root = Path(os.path.normpath(project_path))
     here = Path(os.path.normpath(cwd))
     dvc_files: dict[str, None] = {}
     stages: dict[str, None] = {}
     rest: dict[str, None] = {}
-    all_outs: list[DvcOut] | None = None
+    all_outs = outs
     for t in targets:
         absolute = os.path.normpath(here / t)
         try:
@@ -1483,13 +1498,64 @@ def push_targets(
         elif not matched:
             rest[t if here == root else rel] = None
         for o in matched:
-            if o.stage is not None:
-                lock = Path(os.path.relpath(o.dvc_file, root)) if o.dvc_file is not None else Path("dvc.lock")
-                stages[f"{lock.with_name('dvc.yaml').as_posix()}:{o.stage}"] = None
-            elif o.dvc_file is not None:
-                dvc_files[Path(os.path.relpath(root / o.dvc_file, root)).as_posix()] = None
+            if (whole := spelled_whole(root, o)) is not None:
+                (stages if o.stage is not None else dvc_files)[whole] = None
     groups = [list(g) for g in (dvc_files, stages, rest) if g]
     return groups, frozenset([*dvc_files, *stages])
+
+
+def _stage_outs(root: Path, target: str, remote_name: str) -> list[DvcOut]:
+    """``target``'s outs when it names a pipeline or a stage in one:
+    ``[<dir>/]dvc.yaml`` is every stage in it, ``[<dir>/]dvc.yaml:<stage>``
+    that stage, and a bare name a stage of the root ``dvc.yaml``, which dvc
+    3.67.1 reads a bare name as before it tries a path. They are read from
+    that pipeline's ``dvc.lock`` alone, as dvc reads a stage. A ``foreach``
+    or ``matrix`` group (``fan``) is each of its members, which the lock keys
+    as ``fan@a``. ``[]`` for any other target."""
+    pipeline, colon, name = target.rpartition(":")
+    if not colon:
+        pipeline, name = (target, "") if Path(target).name == "dvc.yaml" else ("dvc.yaml", target)
+    if Path(pipeline).name != "dvc.yaml" or (name and not _names_a_stage(root / pipeline, name)):
+        return []
+    base = Path(pipeline).parent.as_posix()
+    outs = [o for o in parse_dvc_lock_outs(root / base, remote_name) if o.stage is not None
+            and (not name or o.stage == name or ("@" not in name and o.stage.startswith(f"{name}@")))]
+    if base == ".":
+        return outs
+    return [dataclasses.replace(o, path=f"{base}/{o.path}", target=f"{base}/{o.target}") for o in outs]
+
+
+def outs_a_pull_reaches(
+    project_path: Path, targets: list[str], remote_name: str, *, widened: bool = False,
+) -> dict[str, list[DvcOut]]:
+    """Each of ``targets``, read from the root, with the outs ``dvc pull`` of
+    it checks out. A target with its own ``.dvc`` file is that pointer's outs,
+    as ``data_pull`` reads it, and a pipeline or stage its ``dvc.lock``
+    entries (``_stage_outs``), so a damaged pointer elsewhere in the project
+    stops neither, as it stops neither for dvc. Any other spelling (a path
+    inside or above an out) is what ``push_targets`` resolves it to, each
+    spelling read back to its outs; reading the project's outs for it stops
+    at a damaged pointer, as push does. A target read to no out is read as
+    every out of the project, so a spelling read wrong fails closed: it is
+    checked against everything dvc could check out, never passed on unseen.
+    So is every target when ``widened``: the pull carries dvc args that may
+    reach outs no target names (``--with-deps``, a target of their own)."""
+    root = Path(os.path.normpath(project_path))
+    outs: list[DvcOut] | None = None
+    by_whole: dict[str, list[DvcOut]] = {}
+    reached: dict[str, list[DvcOut]] = {}
+    for t in targets:
+        if not widened and (own := outs_for_target(root, t, remote_name) or _stage_outs(root, t, remote_name)):
+            reached[t] = own
+            continue
+        if outs is None:
+            outs = [*_all_dvc_outs(root, remote_name), *_nested_pipeline_outs(root, remote_name)]
+            for o in outs:
+                if (whole := spelled_whole(root, o)) is not None:
+                    by_whole.setdefault(whole, []).append(o)
+        wholes = [] if widened else sorted(push_targets(root, [t], remote_name, cwd=root, outs=outs)[1])
+        reached[t] = [o for w in wholes for o in by_whole.get(w, [])] or outs
+    return reached
 
 
 # ---------------------------------------------------------------------------

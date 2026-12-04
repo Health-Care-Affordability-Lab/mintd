@@ -119,6 +119,42 @@ def test_subprocess_pull_appends_extra_args_after_typed_flags(
     ]
 
 
+def test_fetch_asks_the_remote_it_is_given(tmp_path: Path, real_dvc, caplog: pytest.LogCaptureFixture) -> None:
+    """``fetch(remote=...)`` reads that remote, not the project's default: a
+    folder pushed only to ``other`` comes back into the cache from it. Pull
+    passes its own ``--remote`` here, so a folder on the remote it names is
+    not refused as missing, and its ``--jobs``, as the fetch does the
+    download. Mutations: drop ``--remote`` from fetch's argv -> dvc asks the
+    empty default and the list stays missing, red; drop ``--jobs`` -> red."""
+    import logging
+    import os
+    import stat
+
+    import yaml
+
+    from mintd._config import Timeouts
+    from mintd._dvc_state import cache_path_for
+
+    ws = tmp_path / "ws"
+    (ws / "data" / "d").mkdir(parents=True)
+    (ws / "data" / "d" / "one.csv").write_text("1\n")
+    real_dvc(["init", "--no-scm", "-q"], cwd=ws, check=True)
+    for name in ("default", "other"):
+        (tmp_path / name).mkdir()
+        real_dvc(["remote", "add", *(["-d"] if name == "default" else []), name, str(tmp_path / name)], cwd=ws, check=True)
+    real_dvc(["add", "-q", "data/d"], cwd=ws, check=True)
+    real_dvc(["push", "-q", "-r", "other"], cwd=ws, check=True)
+    folder_list = cache_path_for(ws / ".dvc" / "cache", yaml.safe_load((ws / "data" / "d.dvc").read_text())["outs"][0]["md5"])
+    os.chmod(folder_list, stat.S_IWRITE)  # dvc leaves its cache read-only, and Windows won't delete a read-only file
+    folder_list.unlink()
+
+    caplog.set_level(logging.DEBUG, logger="mintd._subprocess")
+    SubprocessDvcOps(timeouts=Timeouts()).fetch(cwd=ws, targets=["data/d.dvc"], remote="other", jobs=3)
+
+    assert folder_list.is_file()
+    assert [r.getMessage() for r in caplog.records if " fetch " in r.getMessage() and "--jobs 3 -- data/d.dvc" in r.getMessage()]
+
+
 def test_subprocess_pull_extra_args_none_keeps_legacy_argv(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -893,21 +929,37 @@ def test_a_cwd_that_is_a_regular_file_does_not_escape_as_a_traceback(
 
 
 class _CannedStderrDvcOps(SubprocessDvcOps):
-    """`import_` with `_spawn` replaced by a canned failing result — the
-    stderr classifier is the unit under test, no subprocess involved."""
+    """`import_` or `fetch` with `_spawn` replaced by a canned failing result
+    — the stderr classifier is the unit under test, no subprocess involved.
+    A list is dvc's stderr as mintd reads it, one line per item."""
 
-    def __init__(self, stderr: str) -> None:
+    def __init__(self, stderr: str | list[str]) -> None:
         from mintd._config import Timeouts
 
         super().__init__(timeouts=Timeouts())
-        self._stderr = stderr
+        self._stderr = stderr if isinstance(stderr, list) else [stderr]
 
     def _spawn(self, cmd, **kwargs):  # type: ignore[override]
         from types import SimpleNamespace
 
         return SimpleNamespace(
-            returncode=1, stderr_lines=[self._stderr], stdout_lines=[]
+            returncode=1, stderr_lines=self._stderr, stdout_lines=[]
         )
+
+
+def test_a_failed_fetch_keeps_a_break_between_dvcs_wrapped_lines(tmp_path: Path) -> None:
+    """dvc wraps a long error over lines, which mintd reads one by one
+    without their newlines: the fetch's error keeps a break between them, so
+    the reason a pull quotes doesn't run two words together. Mutation: join
+    the lines with ``''`` -> ``following targets:data/d``, red."""
+    from mintd._dvc_ops import DvcFetchError
+
+    ops = _CannedStderrDvcOps(["ERROR: failed to fetch data from the cloud - Checkout failed for following", "targets:", "data/d"])
+
+    with pytest.raises(DvcFetchError) as raised:
+        ops.fetch(cwd=tmp_path, targets=["data/d.dvc"])
+
+    assert "for following targets: data/d" in " ".join(str(raised.value).split())
 
 
 GIT_IGNORED_STDERR = "ERROR: bad DVC file name 'final/final.dvc' is git-ignored."

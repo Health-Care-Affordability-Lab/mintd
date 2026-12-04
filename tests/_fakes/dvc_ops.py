@@ -81,6 +81,13 @@ class DvcPullCall(NamedTuple):
     extra_args: list[str] | None = None
 
 
+class DvcFetchCall(NamedTuple):
+    cwd: Path
+    targets: list[str]
+    remote: str | None
+    jobs: int | None
+
+
 class DvcAddCall(NamedTuple):
     cwd: Path
     path: Path
@@ -124,6 +131,15 @@ class _FakeDvcOps:
         # A successful real `dvc pull` writes the target's workspace path(s);
         # False models the zero-exit pull that materializes nothing.
         self.pull_materializes: bool = True
+        # Called as on_pull(cwd, targets) before the pull checks anything out:
+        # a test's stand-in for what dvc's pull brings into the cache.
+        self.on_pull: Any = None
+        self.fetch_calls: list[DvcFetchCall] = []
+        self.fetch_raises: Exception | None = None
+        # Called as on_fetch(cwd, targets) before fetch returns: a test's
+        # stand-in for what dvc brings into the cache. The workspace is never
+        # touched, as real dvc's fetch never touches it (the contract test).
+        self.on_fetch: Any = None
         # A successful real `dvc import` lands the payload at the out. Producer
         # paths listed here model the zero-exit import that lands nothing (an
         # unpinned `.dir` out on a version-aware remote).
@@ -294,9 +310,18 @@ class _FakeDvcOps:
                 extra_args=extra_args,
             )
         )
+        if self.on_pull is not None:
+            self.on_pull(cwd, targets)
         if self.pull_materializes:
             for t in targets or []:
                 self._materialize_target(t, root=cwd, as_pull=True)
+
+    def fetch(self, *, cwd: Path, targets: list[str], remote: str | None = None, jobs: int | None = None) -> None:
+        self.fetch_calls.append(DvcFetchCall(cwd=cwd, targets=targets, remote=remote, jobs=jobs))
+        if self.fetch_raises:
+            raise self.fetch_raises
+        if self.on_fetch is not None:
+            self.on_fetch(cwd, targets)
 
     def add(self, path: Path, *, cwd: Path) -> Path:
         if self.add_raises:
