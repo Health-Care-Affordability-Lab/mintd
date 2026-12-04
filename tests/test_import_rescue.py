@@ -807,12 +807,12 @@ def test_a_full_disk_reading_the_producer_is_this_computers_failure_not_an_unrea
     import tempfile
 
     from mintd._producer_git_ops import GitArchiveFetcher
-    from tests._harness.access import REAL_RUN, is_access_check
+    from tests._harness.access import answer_access_check, is_access_check
     from tests._harness.failed_here import GIT_DISK_FULL, GITHUB_NO_ARCHIVE
 
     def git(argv, **kwargs):
-        if is_access_check(argv):
-            return REAL_RUN(argv, **kwargs)
+        if is_access_check(argv):  # answered, not run: a slow gh on the runner read as "didn't answer in time"
+            return answer_access_check(argv)
         stderr = GITHUB_NO_ARCHIVE if "archive" in argv else GIT_DISK_FULL
         return subprocess.CompletedProcess(argv, 128, stdout="" if kwargs.get("text") else b"",
                                            stderr=stderr if kwargs.get("text") else stderr.encode())
