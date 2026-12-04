@@ -444,9 +444,17 @@ def test_a_registry_clone_that_fails_on_this_computer_says_so(
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes anywhere")
 @pytest.mark.parametrize("step", ["clone", "fetch", "reset"])
-def test_a_registry_folder_this_account_cant_write_says_so(tmp_path: Path, step: str) -> None:
+def test_a_registry_folder_this_account_cant_write_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str,
+) -> None:
     """Real git, each step of a catalog refresh: the clone's folder, the clone's objects, its working tree.
     Mutation: drop the check for a write this account can't make -> the GitHub class hint, red."""
+    # No maintenance in the background: git's own `fetch` starts it, and it writes, then removes, a lock among
+    # the objects this test takes write access from.
+    for i, (key, value) in enumerate([("maintenance.auto", "false"), ("gc.auto", "0")]):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
     served = tmp_path / "registry.git"
     seed = tmp_path / "seed"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(served)], check=True)
