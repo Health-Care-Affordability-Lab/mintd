@@ -1265,6 +1265,29 @@ def test_the_other_readers_of_dvcs_pipes_read_them_in_utf8(reader: str, tmp_path
         assert _fast_sync_ops._check_dvc() == (False, "dvc version probe failed (exit 1)")
 
 
+def test_a_name_dvc_prints_with_a_byte_that_isnt_utf8_reaches_mintd_as_a_replacement() -> None:
+    """On Linux a file name may hold a byte that isn't UTF-8 (é in Latin-1),
+    which Python holds as a lone surrogate. Printed to stdout with the error
+    handler dvc_env sets, surrogateescape, the byte goes out as it came in,
+    as Python does in the plain C locale, and mintd reads it as U+FFFD.
+    Strict, the print raises and dvc fails. A stand-in dvc prints
+    'caf\\udce9', so the test runs the same on every OS.
+
+    Mutation: PYTHONIOENCODING=utf-8 with no error handler -> red.
+    """
+    import sys
+
+    from mintd._dvc_invoke import dvc_env
+    from mintd._subprocess import run_streaming
+
+    r = run_streaming(
+        [sys.executable, "-c", "print('caf\\udce9')"], env=dvc_env(),
+        on_stdout=lambda _: None, on_stderr=lambda _: None,
+    )
+
+    assert (r.returncode, r.stdout_lines) == (0, ["caf�"]), r.stderr_lines
+
+
 def test_strip_userinfo_stays_linear_on_long_tokens() -> None:
     """It runs over every printed line and every `--json` result, and a
     producer controls descriptions. Mutation: start a match at `\\b` -> slow, red."""
