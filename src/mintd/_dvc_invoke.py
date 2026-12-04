@@ -68,7 +68,10 @@ def dvc_env() -> dict[str, str]:
     # English Windows), and dvc's logger crashes, exit 255, on a name the code
     # page lacks: a combining accent, CJK. Not PYTHONUTF8: this sets only the
     # pipes, and outranks a PYTHONIOENCODING the user exported, which it doesn't.
-    env["PYTHONIOENCODING"] = "utf-8"
+    # surrogateescape, as Python uses in the plain C locale: a name holding a
+    # byte that isn't UTF-8 goes out as that byte, where an encoding alone
+    # would make stdout strict and the print crash dvc.
+    env["PYTHONIOENCODING"] = "utf-8:surrogateescape"
     env["DVC_NO_ANALYTICS"] = "1"
     return env
 
