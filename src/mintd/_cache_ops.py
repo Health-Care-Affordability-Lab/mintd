@@ -42,6 +42,7 @@ from ._dvc_state import (
 )
 from ._s3 import ClientError, create_client as _create_s3_client, check_bucket_versioning, retry_transient
 from ._s3_listing_ops import (
+    NoS3Listing,
     S3ListingError,
     S3ListingResult,
     list_product_objects,
@@ -437,8 +438,8 @@ def _list_or_cache_error(
     except S3ListingError as exc:
         raise CacheError(
             f"could not list the repo file cache (S3): {exc}",
-            hint="check the project's remote url in .dvc/config and AWS credentials "
-            "(mintd config validate)",
+            hint=exc.hint if isinstance(exc, NoS3Listing) else "check the project's remote url in .dvc/config and "
+            "AWS credentials (mintd config validate)",
         ) from exc
 
 

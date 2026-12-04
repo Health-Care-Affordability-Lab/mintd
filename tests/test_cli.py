@@ -33,6 +33,7 @@ from mintd._dvc_ops import DvcPullError
 from mintd._registry_git_ops import GitOpError
 from tests._dvc_fixtures import stage_dvc_project, stage_undeliverable_primary, write_pointer
 from tests._enclave_fixtures import stage_enclave_manifest
+from tests._http_fixtures import PAGE, answering  # noqa: F401
 from tests._fakes.dvc_ops import _FakeDvcOps
 
 
@@ -3516,6 +3517,27 @@ def test_cli_data_ls_names_an_endpoint_it_cant_reach(
     assert "hint: check storage.endpoint in the producer's metadata.json, and your network" in err
     assert "s3cret" not in err and "Traceback" not in err
 
+
+
+def test_cli_data_ls_refuses_a_page_that_isnt_an_s3_listing(
+    monkeypatch: pytest.MonkeyPatch, patched_clients, capsys: pytest.CaptureFixture[str], answering,  # noqa: F811
+) -> None:
+    """The entry's storage.endpoint answers 200 with a web page, as a captive portal or a wrong host does.
+    `data ls` said "(no objects)" and exited 0, as if the product had no data. It is one error naming the
+    endpoint without the credential in its URL. Mutation: drop the check in `_pages` -> "(no objects)", red."""
+    endpoint = answering(PAGE)
+    client, _ = patched_clients
+    _register_with_storage(client, endpoint=endpoint.replace("http://", "http://user:s3cret@"))
+    for var, value in {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test",
+                       "AWS_DEFAULT_REGION": "us-east-1", "AWS_MAX_ATTEMPTS": "1"}.items():
+        monkeypatch.setenv(var, value)
+
+    assert cli.main(["data", "ls", "demo-map"]) == 1
+    out, err = capsys.readouterr()
+    assert (f"error: the S3 endpoint {endpoint} answered the listing of bucket 'test-bucket' with something "
+            "that isn't an S3 listing (text/html)\n") in err
+    assert "hint: sign in to the network if it asks, or check the endpoint" in err
+    assert "(no objects)" not in out and "s3cret" not in out + err and "Traceback" not in err
 
 def test_cli_enclave_bump_shows_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_clients, recording_reporter,

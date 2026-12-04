@@ -1,0 +1,1 @@
++51: data ls and the repo file cache (S3) refuse an endpoint reply that is not S3's, each as one error naming the endpoint: a web page, in HTML or any other form (was "(no objects)", exit 0, or a server error), a server error (was "check AWS credentials") and a redirect away from S3, chased or not (was a RecursionError, or "check AWS credentials")
