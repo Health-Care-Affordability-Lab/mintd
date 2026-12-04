@@ -94,18 +94,27 @@ _REFUSED = (
     (re.compile(r"(?:cannot stat|unable to create file|cannot create directory at) '?(.+?)'?: File ?name too long\s*$",
                 re.MULTILINE), "is too long for"),
 )
+#: git's own error line for a write this account may not make here. An SSH
+#: refusal ("git@github.com: Permission denied (publickey).") isn't one.
+_CANT_WRITE = re.compile(r"^(?:error|fatal): .*(?:: Permission denied|: Read-only file system|insufficient permission)",
+                         re.MULTILINE)
 
 
-def failed_here_hint(stderr: str, folder: str, *, tmp: bool) -> str | None:
+def failed_here_hint(stderr: str, folder: str, *, tmp: bool = False, producer: bool = True) -> str | None:
     """What to do when ``stderr`` shows a clone failed on this computer, or
     None when it shows no such cause. ``folder`` is where the clone went: with
-    ``tmp``, the temporary folder, which TMPDIR moves. A line git passes on
-    from the producer's side starts ``remote:``, and is not this computer's."""
+    ``tmp``, the temporary folder, which TMPDIR moves. Not ``producer``: a
+    repository such as the catalog's, without the producer's remedies. A line
+    git passes on from the other side starts ``remote:``, and is not this
+    computer's."""
     here = "\n".join(line for line in stderr.split("\n") if not line.startswith("remote:"))
     if _DISK_FULL in here:
         room = "set TMPDIR to a folder on a disk with room" if tmp else "clone to a disk with room: --dest <dir>"
-        return f"the disk holding {folder} is full\nfree space there, or {room}"
+        return f"the disk holding {folder} is full\nfree space there" + (f", or {room}" if producer else "")
     for refused, why in _REFUSED:
         if bad := refused.search(here):
-            return f"git won't write '{bad[1]}' from the producer's repo:\nits name {why} this computer\nask the producer to rename it"
+            source, who = ("the producer's repo", "the producer") if producer else ("its repo", "whoever keeps it")
+            return f"git won't write '{bad[1]}' from {source}:\nits name {why} this computer\nask {who} to rename it"
+    if _CANT_WRITE.search(here):
+        return f"this account can't write in {folder}\ncheck the permissions there"
     return None
