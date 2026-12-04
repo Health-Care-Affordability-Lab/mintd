@@ -21,6 +21,7 @@ from mintd.data import (
     ImportDestinationExists,
     MissingPrimaryDataProduct,
     UnknownProductPath,
+    UnreadablePointer,
     import_product,
 )
 from mintd.model import Metadata
@@ -1547,6 +1548,35 @@ def test_a_pointer_that_cant_be_read_is_refused_as_not_a_pointer(tmp_path: Path,
     assert (str(refused.value), refused.value.hint) == (message, hint)
     assert fake.calls == [] and _snapshot(pointer) == before
     assert [p.name for p in pointer.parent.iterdir()] == ["core_rows.dvc"]
+
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="no POSIX modes, or root reads anything")
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
+def test_an_import_pointer_the_user_cant_read_is_refused_saying_why(tmp_path: Path, force: bool) -> None:
+    """This output's own import pointer, mode 000: "can't read <it>: permission denied", before dvc runs and with
+    nothing touched. Not "not a `dvc import` pointer" with "move it" as its hint: it is one, and moving it loses
+    its pin, so the next import records whatever commit is newest. Mutation: the index folding it back into "not a
+    pointer" -> red."""
+    client = InMemoryCatalogClient()
+    _register(client, mutate=_with_primary("outputs/core_rows/"))
+    fake = _FakeDvcOps()
+    folder = tmp_path / "data" / "imports" / "data_demo_map" / "outputs"
+    folder.mkdir(parents=True)
+    pointer = folder / "core_rows.dvc"
+    _an_import_of(pointer, "outputs/core_rows/")
+    before = pointer.read_bytes()
+    pointer.chmod(0)
+    try:
+        with pytest.raises(UnreadablePointer) as refused:
+            import_product(client, fake, "demo_map", cwd=tmp_path, dest_root=tmp_path / "data" / "imports", force=force)
+    finally:
+        pointer.chmod(0o644)
+
+    assert (str(refused.value), refused.value.hint) == (
+        f"can't read {pointer}: permission denied; nothing was imported", None)
+    assert fake.calls == [] and pointer.read_bytes() == before
+    assert [p.name for p in folder.iterdir()] == ["core_rows.dvc"]
 
 
 def test_another_products_pointer_with_no_folder_is_refused_even_with_force(tmp_path: Path) -> None:

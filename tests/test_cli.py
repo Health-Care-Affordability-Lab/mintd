@@ -4887,6 +4887,8 @@ _EXPECTED_HINTS: dict[str, str | None] = {
     # visible to a scan of data.py.
     "GitOpError": "check GitHub access with `gh auth status`",
     "ImportDestinationExists": None,
+    # A pointer in the product's folder that can't be read: named with why, and no hint to move it away.
+    "UnreadablePointer": None,
     # D16 made the stale-backup refusal reachable from the PLAIN import arm as
     # well as `--bump`. Its own type, and its own hint, because the general
     # arm's advice ("remove the existing directory") names the backup holding

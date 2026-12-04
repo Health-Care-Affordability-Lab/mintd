@@ -50,7 +50,8 @@ from .producer import (
 )
 
 #: A `.dvc` that isn't an import: `dvc add` wrote it, or it can't be read at all (YAML that doesn't parse, bytes
-#: that aren't UTF-8, a folder or a link to nothing at its path).
+#: that aren't UTF-8, a folder or a link to nothing at its path). A file that is there but can't be read, permission
+#: denied say, is refused when the index reads it (`_imports_index`).
 _NOT_AN_IMPORT = (NotAnImportError, OSError, UnicodeDecodeError, yaml.YAMLError)
 
 if TYPE_CHECKING:
@@ -109,6 +110,12 @@ class ImportDestinationExists(MintdError):
     """A `.dvc` file already exists at the destination (resolved by passing
     `force=True` or removing it), or a folder no pointer records does (resolved
     only by moving or removing it: dvc would import into it, a level down)."""
+
+
+class UnreadablePointer(MintdError):
+    """A `.dvc` in the product's import folder that is there but can't be read (permission denied, say). It may be
+    this output's own import, so it is named with why, never taken for "not a pointer" (whose hint, moving it away,
+    loses its pin) or skipped."""
 
 
 class StaleBackupExists(ImportDestinationExists):
@@ -1563,7 +1570,12 @@ def _imports_index(namespace_dir: Path, *, name: str) -> dict[str, Path]:
     for dvc_path in sorted(namespace_dir.rglob("*.dvc")):
         try:
             dep = DataDependency.from_dvc_file(dvc_path)
-        except _NOT_AN_IMPORT:
+        except _NOT_AN_IMPORT as e:
+            # `UnreadablePointer`; a folder or a link to nothing isn't a file. This is the one read that meets it: the
+            # index reads every pointer under the namespace, this output's at its real path (one outside is refused
+            # before).
+            if isinstance(e, OSError) and dvc_path.is_file():
+                raise UnreadablePointer(f"can't read {dvc_path}: {str(e.strerror).lower()}; nothing was imported") from None
             continue
         key = dep.output_path.rstrip("/")
         if key in index:
