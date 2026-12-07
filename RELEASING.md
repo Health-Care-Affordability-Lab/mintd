@@ -23,10 +23,10 @@ with write access can edit a release):
    Look for entries that would change though their product didn't, holds that the catalog job's open issue
    doesn't list, and any entry losing fields. It exits 1 whenever an entry is held or would change, so read the
    output, not the exit code. On a Mac, run `export TMPDIR=$(cd "${TMPDIR:-/tmp}" && pwd -P)` first: until mintd
-   resolves the temp folder itself, its path through /var gives false holds. If this release carries
-   `clone --all` (#158), set `CLONE_ALL_RELEASE` in the catalog repo's site generator to it before promoting, since
-   the handbook's install fetches `releases/latest`. Until then, each promotion also sets `CURRENT_LINES_RELEASE` in
-   that generator to the promoted release, so the catalog page names the mintd it describes.
+   resolves the temp folder itself, its path through /var gives false holds. The catalog repo's site generator
+   names the mintd whose commands its pages show: `CLONE_ALL_RELEASE` is `v0.19.0`, the first release with
+   `clone --all` (#158), and `CURRENT_LINES_RELEASE` stays `v0.18.0`, the lines before it, which the generator's
+   tests require. A promotion changes neither.
 4. Review deployments → tick `release` → Approve and deploy. Or Reject: nothing reaches users.
 
 One release runs at a time: a second press waits for the first's yes or no. A read-only run of the live tier on the lab Linux box before promoting is still worth doing, as
