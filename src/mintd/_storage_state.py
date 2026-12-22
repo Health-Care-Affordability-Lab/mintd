@@ -28,6 +28,22 @@ from .errors import MintdError
 
 
 SLUG_REGEX = re.compile(r"^[a-zA-Z0-9._-]+$")
+# A licensed slug sits at the bucket root, so it can't be another tier's root or a dot segment.
+RESERVED_SLUGS = frozenset({"pub", "lab", "share", ".", ".."})
+
+
+def path_segment_ok(name: str) -> bool:
+    """``name`` is safe as one S3 key segment: SLUG_REGEX whole (no trailing newline), and not ``.``/``..``."""
+    return bool(SLUG_REGEX.fullmatch(name)) and name not in (".", "..")
+
+
+def slug_problem(slug: str) -> str | None:
+    """Why ``slug`` can't be a licensed slug, or None."""
+    if not SLUG_REGEX.fullmatch(slug):
+        return f"licensed slug {slug!r} must match {SLUG_REGEX.pattern}"
+    if slug.lower() in RESERVED_SLUGS:
+        return f"licensed slug {slug!r} is reserved: pub, lab, share, ., .."
+    return None
 
 
 class StorageState(StrEnum):
@@ -219,10 +235,8 @@ def compute_storage_prefix(
     if classification == "licensed":
         if not slug:
             raise ValueError("classification 'licensed' requires a slug")
-        if not SLUG_REGEX.match(slug):
-            raise ValueError(
-                f"licensed slug {slug!r} must match {SLUG_REGEX.pattern}"
-            )
+        if problem := slug_problem(slug):
+            raise ValueError(problem)
         return f"{slug}/{project_name}/"
     raise ValueError(
         f"unknown classification {classification!r}; expected one of "

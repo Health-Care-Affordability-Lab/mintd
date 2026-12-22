@@ -21,7 +21,7 @@ from ._console import Reporter
 from .errors import MintdError
 from ._init_ops import InitNonInteractive, InitOpError, InitOps, SubprocessInitOps
 from ._paths import inside
-from ._storage_state import SLUG_REGEX, compute_storage_prefix
+from ._storage_state import compute_storage_prefix, slug_problem
 from ._templates import (
     InitNameInvalid,
     project_full_name,
@@ -144,10 +144,8 @@ def _prompt_classification(
             if not slug:
                 reporter.warn("Slug is required for licensed tier.")
                 continue
-            if not SLUG_REGEX.match(slug):
-                reporter.warn(
-                    f"Invalid slug {slug!r}. Must match {SLUG_REGEX.pattern}."
-                )
+            if problem := slug_problem(slug):
+                reporter.warn(problem)
                 continue
             break
 

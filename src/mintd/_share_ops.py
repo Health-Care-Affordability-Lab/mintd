@@ -57,7 +57,7 @@ from mintd._s3 import (
     retry_transient,
 )
 from mintd._s3_listing_ops import _normalise_sub_path
-from mintd._storage_state import SLUG_REGEX
+from mintd._storage_state import path_segment_ok
 from mintd.errors import MintdError
 
 # The botocore network-layer exceptions retry_transient itself classifies
@@ -461,10 +461,8 @@ def resolve_share_user(config: Config) -> tuple[str, Literal["share_user", "auth
     never AWS identity (the shared ``[mintd]`` profile is identical for every
     lab member)."""
     if config.share_user:
-        # SLUG_REGEX matches "." and "..", which would build keys like
-        # share/../f — reject them so no share user can ever normalise outside
-        # share/<user>/ (mirrors _validate_filename).
-        if not SLUG_REGEX.fullmatch(config.share_user) or config.share_user in (".", ".."):
+        # "." and ".." would build keys like share/../f, outside share/<user>/.
+        if not path_segment_ok(config.share_user):
             raise ShareError(
                 f"invalid share_user {config.share_user!r}",
                 hint="share_user must match [a-zA-Z0-9._-]+ (mintd config setup)",
@@ -472,7 +470,7 @@ def resolve_share_user(config: Config) -> tuple[str, Literal["share_user", "auth
         return config.share_user, "share_user"
     if config.author:
         slug = _slugify_author(config.author)
-        if slug and slug not in (".", "..") and SLUG_REGEX.fullmatch(slug):
+        if path_segment_ok(slug):
             return slug, "author"
     raise ShareError(
         "cannot determine share user",
@@ -559,10 +557,8 @@ def parse_share_ref(ref: str) -> tuple[str, str, str]:
             hint="refs are <user>/<sub>/<file> — the first segment is the sender's share_user",
         )
     user = segments[0]
-    # SLUG_REGEX matches "." and "..", so reject them explicitly — otherwise a
-    # ref like "../secret.parquet" would build key share/../secret.parquet,
-    # falsifying the "impossible to normalise outside share/<user>/" invariant.
-    if not SLUG_REGEX.fullmatch(user) or user in (".", ".."):
+    # A ref like "../secret.parquet" would build share/../secret.parquet, outside share/<user>/.
+    if not path_segment_ok(user):
         raise ShareError(
             f"invalid share user in ref: {user!r}",
             hint="the first ref segment is the sender's share_user",
