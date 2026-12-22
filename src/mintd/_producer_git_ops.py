@@ -12,8 +12,7 @@ import re
 import subprocess
 
 from ._git_invoke import git_env
-from ._registry_git_ops import _credentials_out
-from .errors import CloneFailedHere, failed_here_hint
+from .errors import CloneFailedHere, _credentials_out, failed_here_hint
 import tarfile
 import tempfile
 from enum import StrEnum

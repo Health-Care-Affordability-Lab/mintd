@@ -33,8 +33,7 @@ from ._producer_git_ops import (
     GitArchiveFetcher,
 )
 from .model import DataProductOutput, Metadata
-from ._registry_git_ops import _credentials_out
-from .errors import MintdError
+from .errors import MintdError, _credentials_out
 
 __all__ = [
     "FetchError",
