@@ -941,7 +941,7 @@ def _resolve_catalog_client(config: Config, *, reporter: Reporter | None = None)
     return GitCatalogClient(
         registry_repo_url=config.registry_url,
         work_dir=config.resolved_cache_dir() / "registry",
-        git_ops=SubprocessRegistryGitOps(reporter=reporter),  # git's live output through the reporter's filter
+        reporter=reporter,  # git's live output through the reporter's filter
     )
 
 
