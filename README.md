@@ -218,18 +218,28 @@ These v0.18.0 commands are gone or do something else now. What to run instead:
 - `mintd import NAME --all` now brings everything the product's DVC tracks, raw
   and intermediate data included. For declared outputs only, name each with
   `--path`; `--all` and `--path` can't be combined.
+- `mintd import NAME --force` over a `.dvc` that isn't this import (another
+  product's import, this product's import of another output, or data added
+  with `dvc add`): refused now, with or without `--force`. The message names
+  what is there and what to run.
 - `mintd publish` and `mintd registry update`: push the data with
   `mintd data push` and merge to the default branch, and the registry's catalog
   job updates the entry. `mintd release` sets a numbered version on a branch you
   merge. `publish`'s `-y` and `-m` have no replacement: release asks nothing, and
   its commit message is always `release vX.Y.Z`.
 - `mintd registry register [path]`: run `mintd register [path]`.
-- A version's `v<version>` tag: `mintd release` makes none, so pin a version by
-  its commit (`--rev`). Tags from older releases still work.
+- A version's `v<version>` tag: `mintd release` makes none, so pin an import to
+  a version by its full commit (`mintd import NAME --rev COMMIT`), as the
+  catalog's `source.version_commit` records it; a short commit isn't found.
+  `mintd clone --rev` takes a branch or tag only. Tags from older releases
+  still work.
 - `mintd check --remote --all`: still runs, and `--all` changes nothing. Plain
   `mintd check` asks S3 already; `--remote` fails when S3 can't be asked.
 - `mintd data pull --dvc-arg`: only `-v`, `-j N` and `-r NAME` reach dvc, and
   anything else, `--force` included, is refused.
+- A relative `cache_dir` in the config (`cache_dir: mintd-cache`): refused now.
+  Write an absolute path or one starting with `~`; `$HOME` and other variables
+  in it are expanded.
 - `mintd update metadata` and `mintd config setup --migrate-v1`: this mintd
   doesn't migrate v1. Each prints the `uvx` line that runs mintd 0.18.0 once to
   do it.
