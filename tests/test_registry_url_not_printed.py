@@ -153,11 +153,14 @@ def test_the_raw_slash_rule_takes_a_password_out_and_leaves_a_path_alone(url: st
     ("see https://example.invalid:/lab/r@v1 then", "see https://example.invalid:/lab/r@v1 then"),
     ("see https://[::1]/lab/r@v1 then", "see https://[::1]/lab/r@v1 then"),
     ("see https://someone:made/up@token@example.invalid/lab/r@v1 then", "see https://example.invalid/lab/r@v1 then"),
-], ids=["raw-slash-password", "a-port", "an-empty-port", "an-ipv6-host", "a-raw-slash-and-at-password-then-a-path-at"])
+    ("see https://example.invalid:8443?mail=a@b.org then", "see https://example.invalid:8443?mail=a@b.org then"),
+    ("see https://example.invalid:8443#frag@x then", "see https://example.invalid:8443#frag@x then"),
+], ids=["raw-slash-password", "a-port", "an-empty-port", "an-ipv6-host", "a-raw-slash-and-at-password-then-a-path-at",
+        "a-port-then-a-query-at", "a-port-then-a-fragment-at"])
 def test_the_last_step_filter_takes_out_a_password_with_a_raw_slash(text: str, shown: str) -> None:
     """git's own line holds the URL as given; the filter everything mintd prints goes through takes the password
-    out by the same rule. Mutations: drop the rule; read a port, an empty port or an IPv6 host as a password; read
-    to the last `@` in the word, or only to the first -> a row each, red."""
+    out by the same rule. Mutations: drop the rule; read a port, an empty port or an IPv6 host as a password, or a
+    port ending at a `?` or `#`; read to the last `@` in the word, or only to the first -> a row each, red."""
     from mintd.errors import strip_userinfo
 
     assert strip_userinfo(text) == shown
