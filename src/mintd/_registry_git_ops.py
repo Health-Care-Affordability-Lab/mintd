@@ -177,14 +177,18 @@ def _credentials_out(url: str) -> str:
         # a "#" or "?" a password may hold.
         scheme, _, rest = url.partition("://")
         authority = rest.split("/", 1)[0]
+        http = scheme.lower() in ("http", "https", "git+http", "git+https")
+        if http and ":" in authority and "@" not in authority and "@" in rest and not authority.rpartition(":")[2].isdigit():
+            # "user:pw/more@host/...": a password with a raw "/", which git can't use either; to the last "@".
+            userinfo, _, after = rest.rpartition("@")
+            authority = f"{userinfo}@{after.split('/', 1)[0]}"
         userinfo, at, hostport = authority.rpartition("@")
         if not at:
             return url
-        http = scheme.lower() in ("http", "https", "git+http", "git+https")
         login = "" if http else f"{userinfo.split(':', 1)[0]}@"
         return f"{scheme}://{login}{hostport}{rest[len(authority):]}"
     userinfo, at, rest = url.rpartition("@")
-    if at and ":" in rest and "/" not in userinfo:  # scp-like with userinfo; not an "@" in a path
+    if at and ":" in rest and "/" not in userinfo and " " not in url:  # scp-like; not an "@" in a path or prose
         return f"{userinfo.split(':', 1)[0]}@{rest}"
     return url
 

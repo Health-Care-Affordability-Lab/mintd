@@ -112,6 +112,17 @@ def test_streaming_logs_argv_at_debug_level(caplog):
     assert "dvc checkout data/final.dvc" in argv_lines[0]
 
 
+def test_the_argv_line_prints_a_word_with_a_space_as_given(caplog):
+    """A commit message is one word of argv; read as an scp URL, `fix: mail me@x.org: thanks` printed as
+    `fix@x.org: thanks`. Only the printed line, never what runs. Mutation: drop the space check -> red."""
+    import logging
+
+    with caplog.at_level(logging.DEBUG, logger="mintd._subprocess"):
+        run_streaming(["git", "commit", "-m", "fix: mail me@x.org: thanks"],
+                      popen_factory=lambda *a, **k: FakeProcess(stdout_text=""))
+    assert "git commit -m 'fix: mail me@x.org: thanks'" in caplog.text, caplog.text
+
+
 def test_crlf_lines_are_captured_not_emptied():
     """Windows. dvc and git terminate lines with `\\r\\n`, and the re-wrap in
     `run_streaming` keeps `\\r` on purpose so progress ticks survive. Hunting
