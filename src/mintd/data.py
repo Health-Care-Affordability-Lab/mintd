@@ -820,6 +820,33 @@ def _remove_clone(dest: Path, *, created_here: bool) -> None:
             _remove_payload(child)
 
 
+def _check_out_rev(git_ops: RegistryGitOps, dest: Path, rev: str, *, repo_url: str, created_here: bool) -> None:
+    """The fresh clone ``dest`` checked out at ``rev``. Not ``clone --branch``, which takes only a branch or tag
+    name: a released version is a commit. A rev the producer lacks is a missing pin, and the clone goes."""
+    try:
+        git_ops.checkout_rev(dest, rev)
+    except RevNotFound as exc:
+        _remove_clone(dest, created_here=created_here)
+        raise ProducerError.pin_missing(repo_url, rev, exc.stderr.strip()) from exc
+    except GitOpError as exc:
+        raise _checkout_failure(exc, repo_url=repo_url, rev=rev, dest=dest, created_here=created_here) from exc
+
+
+def _checkout_failure(exc: GitOpError, *, repo_url: str, rev: str, dest: Path, created_here: bool) -> MintdError:
+    """A `checkout_rev` that failed for a reason other than a missing rev. One that failed on this computer (a
+    name too long, a full disk) says so, and a checkout that failed otherwise says only that: both keep the clone,
+    as a failed clone's checkout does. Only its fetch reaches the producer, so only a failed fetch is an
+    unreachable producer, and that clone, of the default branch rather than the rev, goes."""
+    if (here := failed_here_hint(exc.stderr, str(dest.parent), tmp=False)) is not None:
+        return CloneFailedHere(f"checking out {rev} in {dest} failed on this computer; clone left in place: {exc}",
+                               hint=here)
+    if "fetch" not in exc.command[:2]:
+        return MintdError(f"checking out {rev} in {dest} failed; clone left in place: {exc}",
+                          hint="git downloaded the repo, and its checkout failed\ngit's message above says why")
+    _remove_clone(dest, created_here=created_here)
+    return ProducerError.unreachable(repo_url, rev, exc.stderr.strip())
+
+
 def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Path) -> MintdError:
     """A failed `git clone` of the producer's default branch (the rev, if any, is checked out after it, by
     `checkout_rev`): an unreachable producer. First, a clone that failed on this computer (a full disk, a name
@@ -1024,14 +1051,7 @@ def clone_and_pull_product(
     except GitOpError as exc:
         raise _clone_failure(exc, repo_url=repo_url, rev=rev, dest=resolved_dest) from exc
     if rev:  # an empty --rev is the default, as `clone --branch=""` never was: a plain clone
-        # Not `clone --branch`, which takes only a branch or tag name: a released version is a commit.
-        try:
-            registry_git_ops.checkout_rev(resolved_dest, rev)
-        except GitOpError as exc:
-            _remove_clone(resolved_dest, created_here=dest_created_here)
-            not_found = isinstance(exc, RevNotFound)
-            raise (ProducerError.pin_missing if not_found else ProducerError.unreachable)(
-                repo_url, rev, exc.stderr.strip()) from exc
+        _check_out_rev(registry_git_ops, resolved_dest, rev, repo_url=repo_url, created_here=dest_created_here)
 
     unverified: list[str] = []
     if not all_outputs:

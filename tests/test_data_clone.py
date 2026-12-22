@@ -1162,7 +1162,16 @@ def producer_revs(tmp_path: Path) -> tuple[str, dict[str, str]]:
     _git("tag", "both", first, cwd=src)
     _git("branch", "both", feature, cwd=src)
     _git("checkout", "-q", "main", cwd=src)
-    return f"file://{src}", {"first": first, "tip": tip, "feature": feature, "hidden": hidden}
+    # A file name no computer can write (300 characters), made without writing it: git's own objects.
+    import subprocess
+
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=src, input="x\n", capture_output=True,
+                          text=True, check=True).stdout.strip()
+    tree = subprocess.run(["git", "mktree"], cwd=src, input=f"100644 blob {blob}\t{'n' * 300}\n",
+                          capture_output=True, text=True, check=True).stdout.strip()
+    long_name = _out(*ident, "commit-tree", "-p", tip, "-m", "a name too long", tree, cwd=src)
+    _git("branch", "long-name", long_name, cwd=src)
+    return f"file://{src}", {"first": first, "tip": tip, "feature": feature, "hidden": hidden, "long": long_name}
 
 
 @pytest.mark.parametrize(("rev", "expect"), [
@@ -1171,6 +1180,7 @@ def producer_revs(tmp_path: Path) -> tuple[str, dict[str, str]]:
     ("v1", "first"),             # a tag
     ("hidden", "hidden"),        # a full commit only a fetch reaches
     ("HEAD", "tip"),             # the clone as it is
+    ("@", "tip"),                # the same, as git spells it
     ("main~1", "first"),         # a branch's parent: a commit, not a branch
     ("main^", "first"),
 ])
@@ -1189,6 +1199,8 @@ def test_clone_rev_checks_out_a_commit_or_tag(producer_revs: tuple[str, dict[str
     ops.checkout_rev(dest, given)
     assert _out("rev-parse", "HEAD", cwd=dest) == commits[expect]
     assert _out("status", "--porcelain", cwd=dest) == ""
+    if given in ("HEAD", "@"):  # left as cloned: still on the default branch
+        assert _out("symbolic-ref", "HEAD", cwd=dest) == "refs/heads/main"
 
 
 @pytest.mark.parametrize("branch", ["feature", "both"])
@@ -1211,7 +1223,7 @@ def test_clone_rev_on_a_branch_stays_on_it(producer_revs: tuple[str, dict[str, s
 
 
 @pytest.mark.parametrize("rev", ["nosuch", "0123456789abcdef0123456789abcdef01234567", "abcdef1", "",
-                                 "feature:zz"])
+                                 "feature:zz", "main@{1}"])
 def test_clone_rev_that_is_no_branch_tag_or_commit_is_refused(producer_revs: tuple[str, dict[str, str]],
                                                               tmp_path: Path, rev: str) -> None:
     """Refused, and as `RevNotFound`, the missing pin: an empty rev (git would fetch nothing and detach), or one
@@ -1247,6 +1259,23 @@ def test_clone_rev_fetch_from_an_unreachable_origin_is_not_a_missing_rev(
     with pytest.raises(GitOpError) as ei:
         ops.checkout_rev(dest, "0123456789abcdef0123456789abcdef01234567")
     assert not isinstance(ei.value, RevNotFound), ei.value
+
+
+def test_clone_rev_whose_tree_this_computer_cant_write_says_so(producer_revs: tuple[str, dict[str, str]],
+                                                               tmp_path: Path) -> None:
+    """A commit holding a 300-character file name: the checkout fails here, and git's message is one
+    `failed_here_hint` reads, not a missing rev."""
+    from mintd._registry_git_ops import RevNotFound, SubprocessRegistryGitOps
+    from mintd.errors import failed_here_hint
+
+    url, commits = producer_revs
+    dest = tmp_path / "clone"
+    ops = SubprocessRegistryGitOps()
+    ops.clone(url, dest, shallow=False)
+    with pytest.raises(GitOpError) as ei:
+        ops.checkout_rev(dest, commits["long"])
+    assert not isinstance(ei.value, RevNotFound)
+    assert failed_here_hint(ei.value.stderr, str(tmp_path)) is not None, ei.value.stderr
 
 
 def test_clone_rev_short_commit_not_found_says_what_to_give(producer_revs: tuple[str, dict[str, str]],
@@ -1332,6 +1361,36 @@ def test_a_rev_fetch_that_fails_for_another_reason_is_an_unreachable_producer(
         clone_and_pull_product(client, _FakeDvcOps(), _Unreachable(), _fast(), name="demo-map", rev="abc1234")
     assert ei.value.reason == ProducerError.Reason.UNREACHABLE
     assert not (tmp_path / "data_demo-map").exists()
+
+
+_TOO_LONG_HERE = f"error: unable to create file {'n' * 300}: File name too long"
+
+
+@pytest.mark.parametrize(("stderr", "kind"), [
+    (_TOO_LONG_HERE, "here"),
+    ("error: external filter 'git-lfs filter-process' failed\nfatal: big.bin: smudge filter lfs failed", "checkout"),
+])
+def test_a_rev_checkout_that_fails_keeps_the_clone_and_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str, kind: str,
+) -> None:
+    """A checkout touches no network: one that failed on this computer says so, one that failed otherwise gives
+    git's message, and neither is an unreachable producer; the clone stays, as a failed clone's checkout leaves
+    it. Mutation: read every failure that isn't a missing rev as unreachable -> red."""
+    from mintd.errors import CloneFailedHere, MintdError
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+
+    class _CheckoutFails(_NoopCloneGitOps):
+        def checkout_rev(self, repo_dir: Path, rev: str) -> None:
+            raise GitOpError(["git", "checkout", "--quiet", "--detach", rev], stderr)
+
+    with pytest.raises(MintdError) as ei:
+        clone_and_pull_product(client, _FakeDvcOps(), _CheckoutFails(), _fast(), name="demo-map", rev="abc1234")
+    assert not isinstance(ei.value, ProducerError)
+    assert isinstance(ei.value, CloneFailedHere) == (kind == "here")
+    assert (tmp_path / "data_demo-map").is_dir()
 
 
 def test_an_empty_rev_is_a_plain_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

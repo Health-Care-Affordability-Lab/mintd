@@ -801,14 +801,14 @@ class SubprocessRegistryGitOps:
     def checkout_rev(self, repo_dir: Path, rev: str) -> None:
         """Check the fresh clone ``repo_dir`` out at ``rev``, read as ``git clone --branch`` reads it and then as a
         commit: a branch of origin (a local branch tracking it, as ``--branch`` makes), a tag (detached at it), a
-        commit the clone holds, full or short (detached), or a full commit only a fetch reaches. ``HEAD`` is the
-        clone as it is. Raises ``RevNotFound`` when ``rev`` isn't a plain rev or git says origin lacks it, and
+        commit the clone holds, full or short (detached), or a full commit only a fetch reaches. ``HEAD`` (or
+        ``@``) is the clone as it is. Raises ``RevNotFound`` when ``rev`` isn't a plain rev or git says origin lacks it, and
         ``GitOpError`` when the fetch fails for another reason."""
         from ._producer_git_ops import NOT_A_PLAIN_REV, FetchError, _classify_stderr, is_plain_rev
 
         if not is_plain_rev(rev):
             raise RevNotFound(["git", "checkout"], f"{rev!r} is not a branch, tag or commit: {NOT_A_PLAIN_REV}")
-        if rev == "HEAD":
+        if rev in ("HEAD", "@"):
             return
 
         def commit_of(ref: str) -> str | None:
@@ -829,7 +829,9 @@ class SubprocessRegistryGitOps:
             try:
                 self._git(["fetch", "--quiet", "origin", rev], cwd=repo_dir, slow=True)
             except GitOpError as exc:
-                if _classify_stderr(exc.stderr) is not FetchError.Reason.PIN_MISSING:
+                # `main@{1}` and the like reach origin as a refspec git can't read: no rev of origin's either.
+                if _classify_stderr(exc.stderr) is not FetchError.Reason.PIN_MISSING \
+                        and "invalid refspec" not in exc.stderr:
                     raise
                 raise RevNotFound(exc.command, f"{rev!r} is not a branch, tag or commit of origin. A short commit must "
                                   "be unique and on a branch or tag; otherwise give the full commit") from exc
