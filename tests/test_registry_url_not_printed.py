@@ -128,11 +128,51 @@ def test_git_s_live_output_during_the_registry_clone_never_prints_the_password(
     ("https://someone:made/up-token@example.invalid/lab/r.git", "https://example.invalid/lab/r.git"),
     ("https://example.invalid:8443/lab/r@v1", "https://example.invalid:8443/lab/r@v1"),
     ("https://example.invalid/lab/r@v1", "https://example.invalid/lab/r@v1"),
-], ids=["raw-slash-password", "a-port-then-an-at-in-the-path", "an-at-in-the-path"])
+    ("https://example.invalid:/lab/r@v1", "https://example.invalid:/lab/r@v1"),
+    ("https://[::1]/lab/r@v1", "https://[::1]/lab/r@v1"),
+    ("https://someone:pw@example.invalid/lab/r@v1", "https://example.invalid/lab/r@v1"),
+    ("https://someone:made/up@token@example.invalid/lab/r.git", "https://example.invalid/lab/r.git"),
+    ("ssh://git:pw/x@example.invalid/r", "ssh://git:pw/x@example.invalid/r"),
+], ids=["raw-slash-password", "a-port-then-an-at-in-the-path", "an-at-in-the-path", "an-empty-port", "an-ipv6-host",
+        "a-password-then-an-at-in-the-path", "a-raw-slash-and-at-password", "ssh-is-left-alone"])
 def test_the_raw_slash_rule_takes_a_password_out_and_leaves_a_path_alone(url: str, shown: str) -> None:
-    """Only a `:` before the first `/` that isn't a port starts a password that runs past it. Mutations: read a
-    port as a password, or a host with no `:` -> the path rows, red."""
+    """Only a `:` before the first `/` that isn't a port (nor empty, nor in an IPv6 literal) starts a password that
+    runs past it, to the last `@`, for http(s) only. Mutations: read a port, an empty port, an IPv6 host or a host
+    with no `:` as a password; drop the "no `@` before the first `/`" check; read to the first `@`; apply it to
+    ssh -> a row each, red."""
     from mintd._registry_git_ops import _credentials_out
 
     assert _credentials_out(url) == shown
+
+
+@pytest.mark.parametrize(("text", "shown"), [
+    ("fatal: unable to access 'https://someone:made/up-token@example.invalid/lab/r.git/': URL rejected",
+     "fatal: unable to access 'https://example.invalid/lab/r.git/': URL rejected"),
+    ("see https://example.invalid:8443/lab/r@v1 then", "see https://example.invalid:8443/lab/r@v1 then"),
+    ("see https://example.invalid:/lab/r@v1 then", "see https://example.invalid:/lab/r@v1 then"),
+    ("see https://[::1]/lab/r@v1 then", "see https://[::1]/lab/r@v1 then"),
+], ids=["raw-slash-password", "a-port", "an-empty-port", "an-ipv6-host"])
+def test_the_last_step_filter_takes_out_a_password_with_a_raw_slash(text: str, shown: str) -> None:
+    """git's own line holds the URL as given; the filter everything mintd prints goes through takes the password
+    out by the same rule. Mutations: drop the rule, or read a port, an empty port or an IPv6 host as a password
+    -> a row each, red."""
+    from mintd.errors import strip_userinfo
+
+    assert strip_userinfo(text) == shown
+
+
+def test_git_s_own_lines_never_print_a_password_holding_a_raw_slash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No `insteadOf`: git gets the URL itself, rejects it, and prints it, live and in mintd's error. Mutation: drop
+    the filter's raw-`/` rule -> red."""
+    _configure(tmp_path, monkeypatch, None, "https://someone:made/up-token@example.invalid/lab/r.git")
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+
+    rc = cli.main(["-v", "data", "clone", "no-such-product"])
+
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert "unable to access" in err, err
+    _no_credentials(err)
 
