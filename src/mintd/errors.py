@@ -17,8 +17,8 @@ import shlex
 _HTTP_USERINFO = re.compile(r"(?i)\b(https?://)[^/\s@'\"#?,]+@")
 _PASSWORD = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://[^/\s:@'\"#?,]+):[^/\s@'\"#?,]+@")
 # A password with a raw "/", which git can't use either: a ":" before the first "/" that isn't a port (nor an
-# IPv6 literal's), then the userinfo up to the last "@" before a space or a quote.
-_SLASH_PASSWORD = re.compile(r"(?i)\b(https?://)[^/\s@'\"\[:]+:(?!\d*/)[^\s'\"]*@")
+# IPv6 literal's), then the userinfo to its first "@" and on through any "@" before the next "/".
+_SLASH_PASSWORD = re.compile(r"(?i)\b(https?://)[^/\s@'\"\[:]+:(?!\d*/)[^\s'\"]*?@(?:[^/\s'\"@]*@)*")
 
 
 def strip_userinfo(text: str) -> str:
