@@ -977,3 +977,11 @@ def test_a_clone_that_fails_here_names_the_repo_without_its_credentials(
         ProducerView.at("https://someone:pw#9x@example.invalid/lab/p", PIN, fetcher=GitArchiveFetcher(), cache_dir=tmp_path / "cache")
     printed = strip_userinfo(str(raised.value))
     assert printed.startswith(f"git couldn't write https://example.invalid/lab/p @ {PIN} into "), printed
+
+
+def test_the_registry_helper_is_the_one_in_errors() -> None:
+    """One rule for taking credentials out of a URL: `_registry_git_ops` re-exports `errors`' helper rather
+    than keeping a copy, so a fix to one can't leave the other printing the old way."""
+    from mintd import _registry_git_ops, errors
+
+    assert _registry_git_ops._credentials_out is errors._credentials_out
