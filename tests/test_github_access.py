@@ -489,6 +489,99 @@ def test_a_registry_folder_this_account_cant_write_says_so(
     assert failed.value.hint == f"this account can't write in {where}\ncheck the permissions there"
 
 
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="Windows and root read a file without read permission")
+def test_a_file_refused_outside_the_registry_folder_is_named_not_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real git, with a config file it includes that this account can't read. The refused file isn't in the
+    registry's folder, so the hint names git's path. Mutation: name the folder for any refusal -> red."""
+    clone, refused = tmp_path / "registry", tmp_path / "elsewhere" / "shared.gitconfig"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    refused.parent.mkdir()
+    refused.write_text("[core]\n")
+    refused.chmod(0)
+    (tmp_path / "gitconfig").write_text(f"[include]\n\tpath = {refused}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    try:
+        with pytest.raises(GitOpError) as failed:
+            SubprocessRegistryGitOps().reset_hard(clone, "HEAD")
+    finally:
+        refused.chmod(0o600)
+
+    assert f"unable to access '{refused}': Permission denied" in failed.value.stderr, failed.value.stderr
+    assert failed.value.hint == f"this account was refused '{refused}'\ncheck its permissions"
+
+
+@pytest.mark.usefixtures("github")
+@pytest.mark.parametrize("said", [
+    "remote: the nightly mirror timed out; it retries by itself\nfatal: the remote end hung up unexpectedly\n",
+    f"fatal: unable to access '{_REGISTRY}/notes/timed out/': The requested URL returned error: 500\n",
+], ids=["the-remote-says-it", "in-a-quoted-path"])
+def test_network_words_from_the_remote_or_in_a_path_get_no_network_advice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: str,
+) -> None:
+    """Only git's own words name a network that didn't carry the call. Mutations: match the words anywhere in
+    git's text -> both rows, red; keep a quoted path -> the second row, red."""
+    _stand_in_git(tmp_path, monkeypatch, "clone", said)
+
+    failed = _clone_fails(_REGISTRY, tmp_path / "registry")
+
+    assert "network" not in (failed.hint or ""), failed.hint
+
+
+@pytest.mark.usefixtures("github")
+@pytest.mark.parametrize(("said", "hint"), [
+    (f"fatal: unable to access '{_REGISTRY}/': Could not resolve proxy: proxy.example.invalid\n",
+     f"check your network, then the repository's URL:\n{_REGISTRY}"),
+    (f"fatal: unable to access '{_REGISTRY}/': CONNECT tunnel failed, response 407\n",
+     "your proxy wants a login: put its user and password\nin http.proxy or HTTPS_PROXY"),
+    (f"fatal: unable to access '{_REGISTRY}/': Received HTTP code 407 from proxy after CONNECT\n",
+     "your proxy wants a login: put its user and password\nin http.proxy or HTTPS_PROXY"),
+    ("fatal: unable to access 'http://example.invalid/lab/registry.git/': The requested URL returned error: 407\n",
+     "your proxy wants a login: put its user and password\nin http.proxy or HTTPS_PROXY"),
+    (f"fatal: unable to access '{_REGISTRY}/': SSL certificate problem: self signed certificate\n",
+     f"git doesn't trust the certificate of\n{_REGISTRY}\ncheck the URL, or set http.sslCAInfo to your CA's file"),
+    (f"fatal: unable to access '{_REGISTRY}/': server certificate verification failed. CAfile: none CRLfile: none\n",
+     f"git doesn't trust the certificate of\n{_REGISTRY}\ncheck the URL, or set http.sslCAInfo to your CA's file"),
+    (f"fatal: unable to access '{_REGISTRY}/': schannel: SEC_E_UNTRUSTED_ROOT (0x80090325) - The certificate chain"
+     " was issued by an authority that is not trusted.\n",
+     f"git doesn't trust the certificate of\n{_REGISTRY}\ncheck the URL, or set http.sslCAInfo to your CA's file"),
+    (f"fatal: unable to access '{_REGISTRY}/': SSL: no alternative certificate subject name matches target host"
+     " name 'example.invalid'\n",
+     f"git doesn't trust the certificate of\n{_REGISTRY}\ncheck the URL, or set http.sslCAInfo to your CA's file"),
+], ids=["proxy-unresolved", "proxy-407-https", "proxy-407-older-curl", "proxy-407-http", "certificate-openssl",
+        "certificate-gnutls", "certificate-schannel", "certificate-name"])
+def test_a_proxy_or_a_certificate_gets_advice_of_its_own_not_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: str, hint: str,
+) -> None:
+    """git's and curl's words (OpenSSL, GnuTLS, Windows' schannel, older curl) for a proxy that doesn't resolve
+    or wants a login, and a certificate git won't trust. None is the host turning git away. Mutations: drop
+    "Could not resolve proxy", the proxy check, or the certificate check -> "check your access", red."""
+    _stand_in_git(tmp_path, monkeypatch, "clone", said)
+
+    failed = _clone_fails(_REGISTRY, tmp_path / "registry")
+
+    assert failed.hint == hint
+
+
+def test_a_local_call_that_times_out_gets_no_network_advice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `reset` reaches no remote, so its timeout isn't the network's. Mutation: give a local call a remote
+    -> network advice, red."""
+    from mintd._config import Timeouts
+
+    clone = tmp_path / "registry"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", _REGISTRY], check=True)
+    _stand_in_git(tmp_path, monkeypatch, "reset", hangs=True)
+
+    with pytest.raises(GitOpError) as failed:
+        SubprocessRegistryGitOps(timeouts=Timeouts(fast=0.5)).reset_hard(clone, "HEAD")
+
+    assert failed.value.stderr == "timed out after 0.5s"
+    assert "network" not in failed.value.hint, failed.value.hint
+
+
 def test_no_ssh_t_advice_anywhere_in_mintd() -> None:
     """A user without an SSH key was told to run `ssh -T`; gh is the one way now."""
     src = Path(cli.__file__).parent
