@@ -516,7 +516,7 @@ def test_a_file_refused_outside_the_registry_folder_is_named_not_the_folder(
 @pytest.mark.usefixtures("github")
 @pytest.mark.parametrize("said", [
     "remote: the nightly mirror timed out; it retries by itself\nfatal: the remote end hung up unexpectedly\n",
-    f"fatal: unable to access '{_REGISTRY}/notes/timed out/': The requested URL returned error: 500\n",
+    f"fatal: unable to access '{_REGISTRY}/docs/timed out/': The requested URL returned error: 500\n",
 ], ids=["the-remote-says-it", "in-a-quoted-path"])
 def test_network_words_from_the_remote_or_in_a_path_get_no_network_advice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: str,
