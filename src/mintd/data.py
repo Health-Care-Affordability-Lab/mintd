@@ -34,7 +34,7 @@ from ._dvc_state import (
     require_default_remote, workspace_path_for,
 )
 from ._fast_sync_ops import FastSyncOps
-from ._registry_git_ops import GitHubAccessMissing, GitOpError, RegistryGitOps
+from ._registry_git_ops import GitHubAccessMissing, GitOpError, RegistryGitOps, RevNotFound
 from ._storage_state import inspect_storage
 from ._templates import project_full_name
 from .catalog import CatalogClient, CatalogNotFound
@@ -42,7 +42,6 @@ from .check import CheckFinding, _head_unreadable_finding, check_project, consum
 from .data_ops import _dvc_stage_names, data_pull
 from .errors import CloneFailedHere, MintdError, failed_here_hint, unreachable_repo_hint
 from .imports import DataDependency, NotAnImportError
-from ._producer_git_ops import _classify_stderr
 from .producer import (
     FetchError,
     GitArchiveFetcher,
@@ -822,12 +821,10 @@ def _remove_clone(dest: Path, *, created_here: bool) -> None:
 
 
 def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Path) -> MintdError:
-    """A failed `git clone`, sorted the way every other producer read is: a
-    branch, tag or SHA the reachable repo lacks is a missing pin; anything
-    else is an unreachable producer. First, a clone that failed on this
-    computer (a full disk, a name git won't check out here) says so, and one
-    whose checkout failed for another reason says only that: a smudge filter
-    (git-lfs's download) fails there too, and that is not this computer's."""
+    """A failed `git clone` of the producer's default branch (the rev, if any, is checked out after it, by
+    `checkout_rev`): an unreachable producer. First, a clone that failed on this computer (a full disk, a name
+    git won't check out here) says so, and one whose checkout failed for another reason says only that: a smudge
+    filter (git-lfs's download) fails there too, and that is not this computer's."""
     if isinstance(exc, GitHubAccessMissing):  # refused before git ran: nothing was cloned
         return ProducerError.unreachable(repo_url, rev or "HEAD", str(exc))
     detail = f"clone to {dest} failed; partial clone left in place: {exc}"
@@ -835,8 +832,6 @@ def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Pat
         return CloneFailedHere(f"clone to {dest} failed on this computer; partial clone left in place: {exc}", hint=here)
     if "Clone succeeded, but checkout failed" in exc.stderr:
         return MintdError(detail, hint="git downloaded the repo, and its checkout failed\ngit's message above says why")
-    if _classify_stderr(exc.stderr) is FetchError.Reason.PIN_MISSING:
-        return ProducerError.pin_missing(repo_url, rev or "HEAD", detail)
     return ProducerError.unreachable(repo_url, rev or "HEAD", detail)
 
 
@@ -1028,13 +1023,15 @@ def clone_and_pull_product(
             registry_git_ops.clone(repo_url, resolved_dest, shallow=False)
     except GitOpError as exc:
         raise _clone_failure(exc, repo_url=repo_url, rev=rev, dest=resolved_dest) from exc
-    if rev is not None:
+    if rev:  # an empty --rev is the default, as `clone --branch=""` never was: a plain clone
         # Not `clone --branch`, which takes only a branch or tag name: a released version is a commit.
         try:
             registry_git_ops.checkout_rev(resolved_dest, rev)
         except GitOpError as exc:
             _remove_clone(resolved_dest, created_here=dest_created_here)
-            raise ProducerError.pin_missing(repo_url, rev, exc.stderr.strip()) from exc
+            not_found = isinstance(exc, RevNotFound)
+            raise (ProducerError.pin_missing if not_found else ProducerError.unreachable)(
+                repo_url, rev, exc.stderr.strip()) from exc
 
     unverified: list[str] = []
     if not all_outputs:

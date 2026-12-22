@@ -76,6 +76,11 @@ class GitOpError(MintdError):
         self.stderr = stderr
 
 
+
+class RevNotFound(GitOpError):
+    """A ``--rev`` that is no branch, tag or commit of the producer (``checkout_rev``): a missing pin, not an
+    unreachable producer."""
+
 # ---------------------------------------------------------------------------
 # GitHub access: through gh, the one supported way
 # ---------------------------------------------------------------------------
@@ -796,10 +801,15 @@ class SubprocessRegistryGitOps:
     def checkout_rev(self, repo_dir: Path, rev: str) -> None:
         """Check the fresh clone ``repo_dir`` out at ``rev``, read as ``git clone --branch`` reads it and then as a
         commit: a branch of origin (a local branch tracking it, as ``--branch`` makes), a tag (detached at it), a
-        commit the clone holds, full or short (detached), or a full commit only a fetch reaches. Raises
-        ``GitOpError`` when it is none of these, or starts with ``-``, which git would read as an option."""
-        if rev.startswith("-"):
-            raise GitOpError(["git", "checkout", rev], f"{rev!r} is not a branch, tag or commit: it starts with '-'")
+        commit the clone holds, full or short (detached), or a full commit only a fetch reaches. ``HEAD`` is the
+        clone as it is. Raises ``RevNotFound`` when ``rev`` isn't a plain rev or git says origin lacks it, and
+        ``GitOpError`` when the fetch fails for another reason."""
+        from ._producer_git_ops import NOT_A_PLAIN_REV, FetchError, _classify_stderr, is_plain_rev
+
+        if not is_plain_rev(rev):
+            raise RevNotFound(["git", "checkout"], f"{rev!r} is not a branch, tag or commit: {NOT_A_PLAIN_REV}")
+        if rev == "HEAD":
+            return
 
         def commit_of(ref: str) -> str | None:
             try:
@@ -807,7 +817,11 @@ class SubprocessRegistryGitOps:
             except GitOpError:
                 return None
 
-        if commit_of(f"refs/remotes/origin/{rev}") is not None:
+        try:  # the exact branch, so `main~1` or `main^` is read as a commit below
+            self._git(["show-ref", "--verify", "--quiet", f"refs/remotes/origin/{rev}"], cwd=repo_dir)
+        except GitOpError:
+            pass
+        else:
             self._git(["checkout", "--quiet", "-B", rev, "--track", f"origin/{rev}"], cwd=repo_dir)
             return
         sha = commit_of(rev)  # a tag before a commit, in git's own order
@@ -815,7 +829,10 @@ class SubprocessRegistryGitOps:
             try:
                 self._git(["fetch", "--quiet", "origin", rev], cwd=repo_dir, slow=True)
             except GitOpError as exc:
-                raise GitOpError(exc.command, f"{rev!r} is not a branch, tag or commit of origin: {exc.stderr.strip()}") from exc
+                if _classify_stderr(exc.stderr) is not FetchError.Reason.PIN_MISSING:
+                    raise
+                raise RevNotFound(exc.command, f"{rev!r} is not a branch, tag or commit of origin. A short commit must "
+                                  "be unique and on a branch or tag; otherwise give the full commit") from exc
             sha = "FETCH_HEAD"
         self._git(["checkout", "--quiet", "--detach", sha], cwd=repo_dir)
 
