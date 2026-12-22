@@ -25,9 +25,13 @@ request more per file goes red at any N; a small N is enough. Measured on main
 - pull: N+2 HEAD and N+2 GET, through mintd's own downloads (boto3 downloads
   with a HEAD, then a GET; the 2 are the product's other outputs), and one
   check of the bucket's versioning;
-- second push: 2N+20 HEAD and one version listing.
-Below N=16 the second push's HEADs aren't linear in N, and from N=40 it sends
-two version listings, so N sits between.
+- second push: 2N+20 HEAD and one or two version listings. The second is
+  dvc's: it checks that each pinned version is still there (N+2 of them) with
+  HEADs in batches of 4 x CPUs - 1, and lists a folder alongside them whenever
+  that takes more than one batch, so it is sent on a 4-CPU runner at N=24 but
+  not on 10. It is at most one only because the key refuses it, which ends
+  that check's listing; a key allowed to list versions would list each folder.
+Below N=16 the second push's HEADs aren't linear in N, so N sits above.
 
 Not caught here: a listing that stops at 1,000 keys. None of these commands
 lists objects, and the tier with more than 1,000 files does.
@@ -38,8 +42,6 @@ from __future__ import annotations
 import collections
 import shutil
 
-import pytest
-
 from tests._harness.expect import assert_landed_match_pointers, md5, s3_state
 from tests._harness.git import _git
 
@@ -49,12 +51,10 @@ BUDGET = {
     "push": {"HEAD": (4, 6), "PUT": (1, 0), "LIST versions": (0, 1)},
     "import": {"HEAD": (1, 0), "GET": (1, 0)},
     "pull": {"HEAD": (1, 2), "GET": (1, 2), "GET bucket?versioning": (0, 1)},
-    "second push": {"HEAD": (2, 20), "LIST versions": (0, 1)},
+    "second push": {"HEAD": (2, 20), "LIST versions": (0, 2)},
 }
 
 
-@pytest.mark.xfail(raises=AssertionError, strict=False,
-                   reason="the second push makes one more LIST versions request than the budget allows")
 def test_a_many_file_product_moves_in_a_set_number_of_requests(
     product, fresh_project, mintd, s3_server, tmp_path,
 ) -> None:
