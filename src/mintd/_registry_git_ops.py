@@ -179,7 +179,7 @@ def _credentials_out(url: str) -> str:
         authority = rest.split("/", 1)[0]
         http = scheme.lower() in ("http", "https", "git+http", "git+https")
         _, colon, port = authority.rpartition(":")  # not a port, an empty one, nor an IPv6 literal's
-        if http and colon and port and not port.isdigit() and not authority.startswith("[") and "@" in rest and "@" not in authority:
+        if http and colon and port and not port.isdigit() and not authority.startswith("[") and "@" in rest:
             # "user:pw/more@host/...": a password with a raw "/", which git can't use either; to the "@" before
             # the host, the last before the next "/".
             userinfo, _, after = rest.partition("@")

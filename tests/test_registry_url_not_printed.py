@@ -140,8 +140,7 @@ def test_git_s_live_output_during_the_registry_clone_never_prints_the_password(
 def test_the_raw_slash_rule_takes_a_password_out_and_leaves_a_path_alone(url: str, shown: str) -> None:
     """Only a `:` before the first `/` that isn't a port (nor empty, nor in an IPv6 literal) starts a password that
     runs past it, through the `@` before the host, for http(s) only. Mutations: read a port, an empty port, an IPv6
-    host or a host with no `:` as a password; drop the "no `@` before the first `/`" check; read to the last `@`;
-    apply it to ssh -> a row each, red."""
+    host or a host with no `:` as a password; read to the last `@`; apply it to ssh -> a row each, red."""
     from mintd._registry_git_ops import _credentials_out
 
     assert _credentials_out(url) == shown
