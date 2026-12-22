@@ -1438,6 +1438,48 @@ def test_a_rev_checkout_that_fails_part_way_leaves_nothing(tmp_path: Path, monke
     assert not (tmp_path / "data_demo-map").exists()
 
 
+def test_a_rev_checkout_whose_clone_cannot_be_removed_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real git: `.git` turns read-only between the clone and the checkout, so the checkout fails here and the
+    clean-up can't delete `.git`. The error says the clone is still there and to delete it, not that it was
+    removed, and its hint names the clone's folder, where git couldn't write. Mutations: say 'clone removed'
+    regardless -> red; the hint naming the clone's parent -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    src = tmp_path / "producer"
+    src.mkdir()
+    _git("init", "-q", "-b", "main", cwd=src)
+    (src / "a.dvc").write_text("a\n")
+    _git("add", ".", cwd=src)
+    _git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "tip", cwd=src)
+    _git("branch", "feature", cwd=src)
+    locked: list[Path] = []
+
+    class _LocalProducer(SubprocessRegistryGitOps):
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(f"file://{src}", dest, **kw)
+
+        def checkout_rev(self, repo_dir: Path, rev: str) -> None:
+            locked.extend(p for p in [repo_dir / ".git", *(repo_dir / ".git").rglob("*")] if p.is_dir())
+            for d in locked:
+                d.chmod(0o555)
+            super().checkout_rev(repo_dir, rev)
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    dest = (tmp_path / "data_demo-map").resolve()
+    try:
+        with pytest.raises(MintdError) as exc:
+            clone_and_pull_product(client, _FakeDvcOps(), _LocalProducer(), _fast(), name="demo-map", rev="feature")
+    finally:
+        for d in locked:
+            d.chmod(0o755)
+    assert "clone removed" not in str(exc.value)
+    assert f"clone could not be removed; delete {dest} before retrying" in str(exc.value)
+    assert (dest / ".git").exists()
+    assert exc.value.hint is not None and str(dest) in exc.value.hint
+
+
 def test_an_empty_rev_is_a_plain_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`--rev ""` clones the default branch, as main did, and never reaches `checkout_rev`."""
     monkeypatch.chdir(tmp_path)

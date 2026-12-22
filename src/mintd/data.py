@@ -832,7 +832,9 @@ def _check_out_rev(git_ops: RegistryGitOps, dest: Path, rev: str, *, repo_url: s
         _remove_clone(dest, created_here=created_here)
         if isinstance(exc, RevNotFound):
             raise ProducerError.pin_missing(repo_url, rev, exc.stderr.strip()) from exc
-        said = _failed_here_or_checkout(exc, what=f"checking out {rev} in {dest}", left="clone removed",
+        gone = not dest.exists() or not any(dest.iterdir())
+        left = "clone removed" if gone else f"clone could not be removed; delete {dest} before retrying"
+        said = _failed_here_or_checkout(exc, what=f"checking out {rev} in {dest}", left=left,
                                         folder=str(dest), checkout="fetch" not in exc.command[:2])
         raise (said or ProducerError.unreachable(repo_url, rev, exc.stderr.strip())) from exc
 
