@@ -33,6 +33,7 @@ from ._producer_git_ops import (
     GitArchiveFetcher,
 )
 from .model import DataProductOutput, Metadata
+from ._registry_git_ops import _credentials_out
 from .errors import MintdError
 
 __all__ = [
@@ -76,7 +77,7 @@ class ProducerError(MintdError):
         pin: str,
         detail: str = "",
     ) -> None:
-        super().__init__(f"{reason}: repo={repo} pin={pin} detail={detail}")
+        super().__init__(f"{reason}: repo={_credentials_out(repo)} pin={pin} detail={detail}")
         self.reason = reason
         self.repo = repo
         self.pin = pin
@@ -285,6 +286,6 @@ class ProducerView:
         primary = self.metadata.data_products.primary
         if not primary:
             raise MissingPrimaryDataProduct(
-                f"producer {self.repo}@{self.pin} has no data_products.primary"
+                f"producer {_credentials_out(self.repo)}@{self.pin} has no data_products.primary"
             )
         return primary

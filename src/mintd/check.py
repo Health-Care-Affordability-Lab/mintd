@@ -2422,7 +2422,7 @@ def _error_finding_for(
         hint = unreachable_repo_hint(err.repo)
     elif err.reason == ProducerError.Reason.PIN_MISSING:
         severity = "error"
-        message = f"producer pin missing: {err.pin[:7]} not found in {err.repo}"
+        message = f"producer pin missing: {err.pin[:7]} not found in {_credentials_out(err.repo)}"
         kind = "pin_missing"
     elif err.reason == ProducerError.Reason.METADATA_MISSING:
         severity = "error"

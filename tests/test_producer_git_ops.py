@@ -952,3 +952,28 @@ def test_a_producer_url_on_ext_runs_nothing_where_git_allows_ext(
         GitArchiveFetcher(timeout=30).fetch_metadata_at_head(url)
     assert not marker.exists(), "git ran the command an ext:: URL names"
     assert "transport 'ext' not allowed" in str(refused.value)
+
+
+def test_a_fetch_error_names_the_repo_without_its_credentials() -> None:
+    """Mutation: the repo as given -> red."""
+    from mintd.errors import strip_userinfo
+
+    err = FetchError(FetchError.Reason.UNREACHABLE, "https://someone:pw#9x@example.invalid/lab/p", PIN)
+    assert strip_userinfo(str(err)) == f"unreachable: repo=https://example.invalid/lab/p pin={PIN} detail="
+
+
+def test_a_clone_that_fails_here_names_the_repo_without_its_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The full-disk case above, from a URL with a password. Mutation: the repo as given -> red."""
+    from mintd.errors import CloneFailedHere, strip_userinfo
+    from mintd.producer import ProducerView
+
+    _install(monkeypatch, _Dispatcher({
+        "archive": {"returncode": 128, "stderr": GITHUB_NO_ARCHIVE},
+        "clone": {"returncode": 128, "stderr": GIT_DISK_FULL},
+    }))
+    with pytest.raises(CloneFailedHere) as raised:
+        ProducerView.at("https://someone:pw#9x@example.invalid/lab/p", PIN, fetcher=GitArchiveFetcher(), cache_dir=tmp_path / "cache")
+    printed = strip_userinfo(str(raised.value))
+    assert printed.startswith(f"git couldn't write https://example.invalid/lab/p @ {PIN} into "), printed

@@ -12,6 +12,7 @@ import re
 import subprocess
 
 from ._git_invoke import git_env
+from ._registry_git_ops import _credentials_out
 from .errors import CloneFailedHere, failed_here_hint
 import tarfile
 import tempfile
@@ -37,7 +38,7 @@ class FetchError(Exception):
         pin: str,
         detail: str = "",
     ) -> None:
-        super().__init__(f"{reason}: repo={repo} pin={pin} detail={detail}")
+        super().__init__(f"{reason}: repo={_credentials_out(repo)} pin={pin} detail={detail}")
         self.reason = reason
         self.repo = repo
         self.pin = pin
@@ -254,7 +255,8 @@ class GitArchiveFetcher:
         if result.returncode != 0:
             stderr_text = result.stderr
             if (here := failed_here_hint(stderr_text, os.path.dirname(into), tmp=True)) is not None:
-                raise CloneFailedHere(f"git couldn't write {repo} @ {pin} into {into}: {stderr_text.strip()}", hint=here)
+                raise CloneFailedHere(f"git couldn't write {_credentials_out(repo)} @ {pin} into {into}: {stderr_text.strip()}",
+                                      hint=here)
             if _classify_path_missing(stderr_text, path):
                 raise FetchError.path_missing(repo, pin, detail=stderr_text.strip())
             classified = _classify_stderr(stderr_text)

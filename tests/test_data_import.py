@@ -2195,3 +2195,13 @@ def test_a_bump_over_another_products_import_names_it_without_either_urls_creden
         _require_owner(_secret_import(tmp_path, _OTHER_SECRET_URL), _SECRET_URL, name="demo", cwd=tmp_path)
     assert "lab/another.git, not https://example.invalid/lab/producer.git" in str(raised.value)
     assert _leaked(str(raised.value)) == []
+
+
+def test_a_producer_whose_head_has_no_primary_is_named_without_its_credentials() -> None:
+    """`data bump` raises this. Mutation: the repo as given -> red."""
+    from mintd.data import PrimaryRemovedAtHead
+    from mintd.errors import strip_userinfo
+
+    err = PrimaryRemovedAtHead("demo", "https://someone:pw#9x@example.invalid/lab/p")
+    assert strip_userinfo(str(err)) == (
+        "producer 'https://example.invalid/lab/p' HEAD has no data_products.primary; cannot bump 'demo'")

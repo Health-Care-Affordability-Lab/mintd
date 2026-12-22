@@ -207,7 +207,7 @@ class PrimaryRemovedAtHead(MintdError):
 
     def __init__(self, name: str, repo: str) -> None:
         super().__init__(
-            f"producer {repo!r} HEAD has no data_products.primary; cannot bump {name!r}"
+            f"producer {_credentials_out(repo)!r} HEAD has no data_products.primary; cannot bump {name!r}"
         )
         self.name = name
         self.repo = repo

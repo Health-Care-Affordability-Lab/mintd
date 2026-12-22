@@ -872,7 +872,7 @@ def test_a_producer_that_cant_be_resolved_is_named_without_its_credentials(fetch
     """Mutation, per case: its reason or hint printing the URL as given -> red."""
     producer, err = _resolve_producer(_dep(repo=_SECRET_URL), fetcher=fetcher, aws_profile_name=None, cache={})
     assert producer is None and err is not None
-    assert "example.invalid/lab/producer.git" in err.reason
+    assert "(https://example.invalid/lab/producer.git)" in err.reason, err.reason
     assert _leaked(err.reason, err.hint) == []
 
 
@@ -933,5 +933,5 @@ def test_a_rescue_names_the_producer_without_its_credentials(producer_bucket, tm
     rep = RecordingReporter()
     result = rescue_import_pull(consumer, TARGET, dvc_ops=fake, reporter=rep, fetcher=_ReadsLocally(producer))
     infos = [e[1] for e in rep.events_of("info")]
-    assert not result.ok and any("example.invalid/lab/producer.git" in m for m in infos)
+    assert not result.ok and any("https://example.invalid/lab/producer.git" in m for m in infos), infos
     assert _leaked(*infos, result.reason, result.hint) == []
