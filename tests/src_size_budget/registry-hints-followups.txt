@@ -1,1 +1,1 @@
-+5: the register hint's PR check names the registry, a password with a raw / is taken out of printed URLs, and the registry client's live git output goes through mintd's reporter
++6: the register hint's PR check names the registry, a password with a raw / is taken out of printed URLs, and the registry client's live git output goes through mintd's reporter
