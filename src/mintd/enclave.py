@@ -718,7 +718,7 @@ def enclave_pull(
             scope = f" {repo}" if repo is not None else ""
             reporter.warn(
                 f"{len(missing)} recorded download(s) missing on disk — a fresh "
-                f"clone, or files pruned after transfer; nothing is re-fetched "
+                f"clone, files pruned after transfer, or a pull that didn't finish; nothing is re-fetched "
                 f"unasked. To re-fetch: mintd enclave pull --force{scope}"
             )
     return manifest_path, written
