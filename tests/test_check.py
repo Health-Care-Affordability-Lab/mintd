@@ -3294,3 +3294,13 @@ def test_an_imports_summary_line_names_the_producer_without_its_credentials() ->
                          contract_pin="a" * 40, output_path="data/final", local_path="final")
     printed = strip_userinfo(_summary_finding(dep).message)
     assert printed == "imported final from https://example.invalid/lab/p@aaaaaaa (path: data/final)"
+
+
+def test_a_git_error_with_nothing_on_stderr_names_its_command_without_credentials() -> None:
+    """With no stderr, `check` names the failed command. mintd's last-step filter stops at the "#" in this
+    password. Mutation: the command joined as given -> red."""
+    from mintd.check import _git_error_summary
+    from mintd.errors import strip_userinfo
+
+    exc = GitOpError(["git", "clone", "https://someone:pw#9x@example.invalid/lab/registry.git", "cache"], "")
+    assert strip_userinfo(_git_error_summary(exc)) == "git clone https://example.invalid/lab/registry.git cache"

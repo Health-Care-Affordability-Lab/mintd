@@ -1771,7 +1771,7 @@ def _git_error_summary(exc: GitOpError) -> str:
         for ln in (exc.stderr or "").splitlines()
         if ln.strip() and not ln.strip().startswith("Cloning into")
     ]
-    return lines[0] if lines else " ".join(exc.command)
+    return lines[0] if lines else " ".join(map(_credentials_out, exc.command))
 
 
 def _resolve_approved_product_url(client: CatalogClient, ap: ApprovedProduct) -> str:
