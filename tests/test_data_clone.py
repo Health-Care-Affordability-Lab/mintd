@@ -21,6 +21,7 @@ from mintd.data import (
     _resolve_paths,
     clone_and_pull_product,
 )
+from mintd.errors import MintdError
 from mintd.model import Metadata
 from mintd.producer import ProducerError
 
@@ -1370,12 +1371,12 @@ _TOO_LONG_HERE = f"error: unable to create file {'n' * 300}: File name too long"
     (_TOO_LONG_HERE, "here"),
     ("error: external filter 'git-lfs filter-process' failed\nfatal: big.bin: smudge filter lfs failed", "checkout"),
 ])
-def test_a_rev_checkout_that_fails_keeps_the_clone_and_says_why(
+def test_a_rev_checkout_that_fails_removes_the_clone_and_says_why(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str, kind: str,
 ) -> None:
     """A checkout touches no network: one that failed on this computer says so, one that failed otherwise gives
-    git's message, and neither is an unreachable producer; the clone stays, as a failed clone's checkout leaves
-    it. Mutation: read every failure that isn't a missing rev as unreachable -> red."""
+    git's message, and neither is an unreachable producer; the clone goes, since it isn't at the rev. Mutations:
+    read every failure that isn't a missing rev as unreachable; keep the clone -> red."""
     from mintd.errors import CloneFailedHere, MintdError
 
     monkeypatch.chdir(tmp_path)
@@ -1390,7 +1391,51 @@ def test_a_rev_checkout_that_fails_keeps_the_clone_and_says_why(
         clone_and_pull_product(client, _FakeDvcOps(), _CheckoutFails(), _fast(), name="demo-map", rev="abc1234")
     assert not isinstance(ei.value, ProducerError)
     assert isinstance(ei.value, CloneFailedHere) == (kind == "here")
-    assert (tmp_path / "data_demo-map").is_dir()
+    assert "clone removed" in str(ei.value)
+    assert not (tmp_path / "data_demo-map").exists()
+
+
+def test_a_rev_checkout_that_fails_part_way_leaves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real git: the rev changes one pointer, drops one and adds one, and a file whose smudge filter fails comes
+    after them, so the checkout fails having written part of the rev over the default branch. Nothing of that
+    mix is left to pull from, and the retry isn't refused for a non-empty folder. Mutation: keep the clone on
+    a checkout failure -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    src = tmp_path / "producer"
+    src.mkdir()
+    ident = ["-c", "user.email=t@t", "-c", "user.name=t"]
+    _git("init", "-q", "-b", "main", cwd=src)
+    (src / "a.dvc").write_text("old\n")
+    (src / "old.dvc").write_text("old\n")
+    _git("add", ".", cwd=src)
+    _git(*ident, "commit", "-q", "-m", "tip", cwd=src)
+    tip = _out("rev-parse", "HEAD", cwd=src)
+    (src / "a.dvc").write_text("new\n")
+    (src / "old.dvc").unlink()
+    (src / "new.dvc").write_text("new\n")
+    (src / ".gitattributes").write_text("z.bin filter=boom\n")
+    (src / "z.bin").write_text("data\n")
+    _git("add", "-A", cwd=src)
+    _git(*ident, "commit", "-q", "-m", "the rev", cwd=src)
+    rev = _out("rev-parse", "HEAD", cwd=src)
+    _git("reset", "-q", "--hard", tip, cwd=src)
+    _git("update-ref", "refs/tags/the-rev", rev, cwd=src)
+    for i, (key, value) in enumerate([("filter.boom.smudge", "false"), ("filter.boom.required", "true")]):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+
+    class _LocalProducer(SubprocessRegistryGitOps):
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(f"file://{src}", dest, **kw)
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    with pytest.raises(MintdError, match="clone removed"):
+        clone_and_pull_product(client, _FakeDvcOps(), _LocalProducer(), _fast(), name="demo-map", rev=rev[:12])
+    assert not (tmp_path / "data_demo-map").exists()
 
 
 def test_an_empty_rev_is_a_plain_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

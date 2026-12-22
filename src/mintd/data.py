@@ -822,44 +822,42 @@ def _remove_clone(dest: Path, *, created_here: bool) -> None:
 
 def _check_out_rev(git_ops: RegistryGitOps, dest: Path, rev: str, *, repo_url: str, created_here: bool) -> None:
     """The fresh clone ``dest`` checked out at ``rev``. Not ``clone --branch``, which takes only a branch or tag
-    name: a released version is a commit. A rev the producer lacks is a missing pin, and the clone goes."""
+    name: a released version is a commit. On any failure the clone goes, since it holds the default branch, or
+    that with part of the rev written over it: a rev the producer lacks is a missing pin; a checkout that failed
+    here, or failed otherwise, says so; only a failed fetch, the one step that reaches the producer, is an
+    unreachable producer."""
     try:
         git_ops.checkout_rev(dest, rev)
-    except RevNotFound as exc:
-        _remove_clone(dest, created_here=created_here)
-        raise ProducerError.pin_missing(repo_url, rev, exc.stderr.strip()) from exc
     except GitOpError as exc:
-        raise _checkout_failure(exc, repo_url=repo_url, rev=rev, dest=dest, created_here=created_here) from exc
+        _remove_clone(dest, created_here=created_here)
+        if isinstance(exc, RevNotFound):
+            raise ProducerError.pin_missing(repo_url, rev, exc.stderr.strip()) from exc
+        said = _failed_here_or_checkout(exc, what=f"checking out {rev} in {dest}", left="clone removed",
+                                        folder=str(dest), checkout="fetch" not in exc.command[:2])
+        raise (said or ProducerError.unreachable(repo_url, rev, exc.stderr.strip())) from exc
 
 
-def _checkout_failure(exc: GitOpError, *, repo_url: str, rev: str, dest: Path, created_here: bool) -> MintdError:
-    """A `checkout_rev` that failed for a reason other than a missing rev. One that failed on this computer (a
-    name too long, a full disk) says so, and a checkout that failed otherwise says only that: both keep the clone,
-    as a failed clone's checkout does. Only its fetch reaches the producer, so only a failed fetch is an
-    unreachable producer, and that clone, of the default branch rather than the rev, goes."""
-    if (here := failed_here_hint(exc.stderr, str(dest.parent), tmp=False)) is not None:
-        return CloneFailedHere(f"checking out {rev} in {dest} failed on this computer; clone left in place: {exc}",
-                               hint=here)
-    if "fetch" not in exc.command[:2]:
-        return MintdError(f"checking out {rev} in {dest} failed; clone left in place: {exc}",
+def _failed_here_or_checkout(exc: GitOpError, *, what: str, left: str, folder: str, checkout: bool) -> MintdError | None:
+    """``what`` failed on this computer (a full disk, a name git won't write here), with what to do; else, when
+    git's ``checkout`` failed, only that, with git's message, since a smudge filter (git-lfs's download) fails
+    there too and is not this computer's; else None. ``left`` says what became of the clone."""
+    if (here := failed_here_hint(exc.stderr, folder, tmp=False)) is not None:
+        return CloneFailedHere(f"{what} failed on this computer; {left}: {exc}", hint=here)
+    if checkout:
+        return MintdError(f"{what} failed; {left}: {exc}",
                           hint="git downloaded the repo, and its checkout failed\ngit's message above says why")
-    _remove_clone(dest, created_here=created_here)
-    return ProducerError.unreachable(repo_url, rev, exc.stderr.strip())
+    return None
 
 
 def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Path) -> MintdError:
     """A failed `git clone` of the producer's default branch (the rev, if any, is checked out after it, by
-    `checkout_rev`): an unreachable producer. First, a clone that failed on this computer (a full disk, a name
-    git won't check out here) says so, and one whose checkout failed for another reason says only that: a smudge
-    filter (git-lfs's download) fails there too, and that is not this computer's."""
+    `checkout_rev`): an unreachable producer, unless it failed on this computer or in its checkout
+    (`_failed_here_or_checkout`)."""
     if isinstance(exc, GitHubAccessMissing):  # refused before git ran: nothing was cloned
         return ProducerError.unreachable(repo_url, rev or "HEAD", str(exc))
-    detail = f"clone to {dest} failed; partial clone left in place: {exc}"
-    if (here := failed_here_hint(exc.stderr, str(dest.parent), tmp=False)) is not None:
-        return CloneFailedHere(f"clone to {dest} failed on this computer; partial clone left in place: {exc}", hint=here)
-    if "Clone succeeded, but checkout failed" in exc.stderr:
-        return MintdError(detail, hint="git downloaded the repo, and its checkout failed\ngit's message above says why")
-    return ProducerError.unreachable(repo_url, rev or "HEAD", detail)
+    said = _failed_here_or_checkout(exc, what=f"clone to {dest}", left="partial clone left in place",
+                                    folder=str(dest.parent), checkout="Clone succeeded, but checkout failed" in exc.stderr)
+    return said or ProducerError.unreachable(repo_url, rev or "HEAD", f"clone to {dest} failed; partial clone left in place: {exc}")
 
 
 #: Files that hold a folder in git, or are DVC's own there: none of them is a kept primary's data.
