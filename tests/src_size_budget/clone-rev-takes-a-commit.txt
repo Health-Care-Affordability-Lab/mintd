@@ -1,0 +1,1 @@
++24: clone --rev takes a commit, as a released version is one: checkout_rev resolves a branch, tag or commit inside the clone, and a rev the producer lacks removes the clone

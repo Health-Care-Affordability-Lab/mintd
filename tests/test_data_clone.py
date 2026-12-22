@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -52,6 +53,9 @@ def _register(
 
 class _NoopCloneGitOps(_FakeRegistryGitOps):
     """Records clone calls and `mkdir`s the dest; does NOT shell out to git."""
+
+    def checkout_rev(self, repo_dir: Path, rev: str) -> None:
+        self.checkout_rev_calls.append((Path(repo_dir), rev))
 
     #: Tracked outputs the cloned repo carries, as `<path>.dvc` pointers.
     tracks: tuple[str, ...] = ()
@@ -175,7 +179,8 @@ def test_clone_and_pull_product_with_rev(
         client, dvc, git, _fast(), all_outputs=True, name="demo-map", rev="v1.2",
     )
 
-    assert git.clone_calls[0].branch == "v1.2"
+    assert git.clone_calls[0].branch is None
+    assert git.checkout_rev_calls == [((tmp_path / "data_demo-map").resolve(), "v1.2")]
 
 
 def test_clone_and_pull_product_all_pulls_everything_dvc_tracks(
@@ -1148,6 +1153,122 @@ def test_a_clone_at_a_rev_the_reachable_producer_lacks_is_a_missing_pin(tmp_path
 
     err = _clone_failure(ei.value, repo_url=url, rev=rev, dest=dest)
     assert err.reason == ProducerError.Reason.PIN_MISSING, err
+
+
+def _out(*args: str, cwd: Path) -> str:
+    import subprocess
+
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def producer_revs(tmp_path: Path) -> tuple[str, dict[str, str]]:
+    """A producer repo with `main` two commits deep, a branch `feature`, a tag `v1` on main's first commit, and a
+    commit only `refs/pull/1/head` reaches (as GitHub keeps a pull request's head): its URL and each commit."""
+    src = tmp_path / "producer"
+    src.mkdir()
+    ident = ["-c", "user.email=t@t", "-c", "user.name=t"]
+    _git("init", "-q", "-b", "main", cwd=src)
+    _git("config", "uploadpack.allowReachableSHA1InWant", "true", cwd=src)
+    _git(*ident, "commit", "-q", "--allow-empty", "-m", "first", cwd=src)
+    first = _out("rev-parse", "HEAD", cwd=src)
+    _git("tag", "v1", cwd=src)
+    _git(*ident, "commit", "-q", "--allow-empty", "-m", "second", cwd=src)
+    tip = _out("rev-parse", "HEAD", cwd=src)
+    _git("checkout", "-q", "-b", "feature", first, cwd=src)
+    _git(*ident, "commit", "-q", "--allow-empty", "-m", "on feature", cwd=src)
+    feature = _out("rev-parse", "HEAD", cwd=src)
+    hidden = _out(*ident, "commit-tree", "-p", tip, "-m", "only a pull request reaches it", f"{tip}^{{tree}}", cwd=src)
+    _git("update-ref", "refs/pull/1/head", hidden, cwd=src)
+    _git("checkout", "-q", "main", cwd=src)
+    return f"file://{src}", {"first": first, "tip": tip, "feature": feature, "hidden": hidden}
+
+
+@pytest.mark.parametrize(("rev", "expect"), [
+    ("first", "first"),          # a full commit no branch or tag points at: a released version
+    ("first:short", "first"),    # the same, short
+    ("v1", "first"),             # a tag
+    ("hidden", "hidden"),        # a full commit only a fetch reaches
+])
+def test_clone_rev_checks_out_a_commit_or_tag(producer_revs: tuple[str, dict[str, str]], tmp_path: Path,
+                                               rev: str, expect: str) -> None:
+    """`--rev` takes a commit, which `git clone --branch` can't. Mutations: drop the commit lookup (the full and
+    short commits go red), or the fetch (the commit only a pull request reaches goes red)."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    url, commits = producer_revs
+    name, _, short = rev.partition(":")
+    given = commits[name][:10] if short else commits.get(name, name)
+    dest = tmp_path / "clone"
+    ops = SubprocessRegistryGitOps()
+    ops.clone(url, dest, shallow=False)
+    ops.checkout_rev(dest, given)
+    assert _out("rev-parse", "HEAD", cwd=dest) == commits[expect]
+    assert _out("status", "--porcelain", cwd=dest) == ""
+
+
+def test_clone_rev_on_a_branch_stays_on_it(producer_revs: tuple[str, dict[str, str]], tmp_path: Path) -> None:
+    """A branch rev ends on a local branch tracking origin's, as `clone --branch` left it, so a push from the
+    clone has a branch to commit to. Mutation: check a branch out detached, like a commit -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    url, commits = producer_revs
+    dest = tmp_path / "clone"
+    ops = SubprocessRegistryGitOps()
+    ops.clone(url, dest, shallow=False)
+    ops.checkout_rev(dest, "feature")
+    assert _out("rev-parse", "HEAD", cwd=dest) == commits["feature"]
+    assert _out("symbolic-ref", "--short", "HEAD", cwd=dest) == "feature"
+    assert _out("rev-parse", "--abbrev-ref", "feature@{upstream}", cwd=dest) == "origin/feature"
+
+
+@pytest.mark.parametrize("rev", ["nosuch", "0123456789abcdef0123456789abcdef01234567"])
+def test_clone_rev_that_is_no_branch_tag_or_commit_is_refused(producer_revs: tuple[str, dict[str, str]],
+                                                              tmp_path: Path, rev: str) -> None:
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    url, _ = producer_revs
+    dest = tmp_path / "clone"
+    ops = SubprocessRegistryGitOps()
+    ops.clone(url, dest, shallow=False)
+    with pytest.raises(GitOpError, match=re.escape(repr(rev)) + " is not a branch, tag or commit"):
+        ops.checkout_rev(dest, rev)
+
+
+def test_clone_rev_starting_with_a_dash_is_refused_before_git_reads_it(
+    producer_revs: tuple[str, dict[str, str]], tmp_path: Path,
+) -> None:
+    """A rev git would read as an option is refused before any git command gets it. Mutation: drop the `-`
+    check -> `git fetch` runs the command, red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    url, _ = producer_revs
+    dest, ran = tmp_path / "clone", tmp_path / "ran"
+    ops = SubprocessRegistryGitOps()
+    ops.clone(url, dest, shallow=False)
+    with pytest.raises(GitOpError, match="it starts with '-'"):
+        ops.checkout_rev(dest, f"--upload-pack=touch {ran}")
+    assert not ran.exists()
+
+
+def test_a_clone_at_a_rev_the_producer_lacks_is_a_missing_pin_and_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rev the clone can't check out is the producer's missing pin, and the clone goes, so the corrected retry
+    isn't refused as a non-empty destination. Mutation: keep the clone -> red."""
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+
+    class _NoSuchRev(_NoopCloneGitOps):
+        def checkout_rev(self, repo_dir: Path, rev: str) -> None:
+            raise GitOpError(["git", "checkout"], f"{rev!r} is not a branch, tag or commit of origin: no such ref")
+
+    with pytest.raises(ProducerError) as ei:
+        clone_and_pull_product(client, _FakeDvcOps(), _NoSuchRev(), _fast(), name="demo-map", rev="nosuch")
+    assert ei.value.reason == ProducerError.Reason.PIN_MISSING
+    assert "'nosuch' is not a branch, tag or commit" in str(ei.value)
+    assert not (tmp_path / "data_demo-map").exists()
 
 
 def test_a_clone_of_a_producer_that_refuses_connections_is_unreachable(tmp_path: Path) -> None:

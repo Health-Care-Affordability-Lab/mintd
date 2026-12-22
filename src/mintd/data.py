@@ -811,6 +811,16 @@ def _resolve_clone_dest(
     return Path.cwd() / project_full_name(project_type, base)
 
 
+def _remove_clone(dest: Path, *, created_here: bool) -> None:
+    """Undo a clone this call made, so the corrected retry isn't refused as a non-empty destination: the folder
+    when this call created it, else only its contents (an empty folder of the user's, such as `--dest .`)."""
+    if created_here:
+        shutil.rmtree(dest, ignore_errors=True)
+    else:
+        for child in dest.iterdir():
+            _remove_payload(child)
+
+
 def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Path) -> MintdError:
     """A failed `git clone`, sorted the way every other producer read is: a
     branch, tag or SHA the reachable repo lacks is a missing pin; anything
@@ -1013,15 +1023,18 @@ def clone_and_pull_product(
     try:
         if reporter is not None:
             with reporter.status(f"Cloning {name} repository..."):
-                registry_git_ops.clone(
-                    repo_url, resolved_dest, shallow=False, branch=rev,
-                )
+                registry_git_ops.clone(repo_url, resolved_dest, shallow=False)
         else:
-            registry_git_ops.clone(
-                repo_url, resolved_dest, shallow=False, branch=rev,
-            )
+            registry_git_ops.clone(repo_url, resolved_dest, shallow=False)
     except GitOpError as exc:
         raise _clone_failure(exc, repo_url=repo_url, rev=rev, dest=resolved_dest) from exc
+    if rev is not None:
+        # Not `clone --branch`, which takes only a branch or tag name: a released version is a commit.
+        try:
+            registry_git_ops.checkout_rev(resolved_dest, rev)
+        except GitOpError as exc:
+            _remove_clone(resolved_dest, created_here=dest_created_here)
+            raise ProducerError.pin_missing(repo_url, rev, exc.stderr.strip()) from exc
 
     unverified: list[str] = []
     if not all_outputs:
@@ -1055,11 +1068,7 @@ def clone_and_pull_product(
                 resolved_dest, targets=selection, name=name,
             )
         except UnknownProductPath:
-            if dest_created_here:
-                shutil.rmtree(resolved_dest, ignore_errors=True)
-            else:
-                for child in resolved_dest.iterdir():
-                    _remove_payload(child)
+            _remove_clone(resolved_dest, created_here=dest_created_here)
             raise
 
     pull_summary = data_pull(

@@ -231,8 +231,8 @@ These v0.18.0 commands are gone or do something else now. What to run instead:
 - A version's `v<version>` tag: `mintd release` makes none, so pin an import to
   a version by its full commit (`mintd import NAME --rev COMMIT`), as the
   catalog's `source.version_commit` records it; a short commit isn't found.
-  `mintd clone --rev` takes a branch or tag only. Tags from older releases
-  still work.
+  `mintd clone --rev` takes that commit too, full or short. Tags from older
+  releases still work.
 - `mintd check --remote --all`: still runs, and `--all` changes nothing. Plain
   `mintd check` asks S3 already; `--remote` fails when S3 can't be asked.
 - `mintd data pull --dvc-arg`: only `-v`, `-j N` and `-r NAME` reach dvc, and

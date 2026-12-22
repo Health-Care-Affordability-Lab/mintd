@@ -657,6 +657,7 @@ class RegistryGitOps(Protocol):
         env: dict[str, str] | None = None,
     ) -> None: ...
     def fetch(self, repo_dir: Path) -> None: ...
+    def checkout_rev(self, repo_dir: Path, rev: str) -> None: ...
     def reset_hard(self, repo_dir: Path, ref: str) -> None: ...
     def checkout(self, repo_dir: Path, ref: str, *, force: bool = False) -> None: ...
     def checkout_new_branch(self, repo_dir: Path, branch: str) -> None: ...
@@ -791,6 +792,32 @@ class SubprocessRegistryGitOps:
 
     def fetch(self, repo_dir: Path) -> None:
         self._git(["fetch", "origin"], cwd=repo_dir)
+
+    def checkout_rev(self, repo_dir: Path, rev: str) -> None:
+        """Check the fresh clone ``repo_dir`` out at ``rev``, read as ``git clone --branch`` reads it and then as a
+        commit: a branch of origin (a local branch tracking it, as ``--branch`` makes), a tag (detached at it), a
+        commit the clone holds, full or short (detached), or a full commit only a fetch reaches. Raises
+        ``GitOpError`` when it is none of these, or starts with ``-``, which git would read as an option."""
+        if rev.startswith("-"):
+            raise GitOpError(["git", "checkout", rev], f"{rev!r} is not a branch, tag or commit: it starts with '-'")
+
+        def commit_of(ref: str) -> str | None:
+            try:
+                return self._git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=repo_dir).strip()
+            except GitOpError:
+                return None
+
+        if commit_of(f"refs/remotes/origin/{rev}") is not None:
+            self._git(["checkout", "--quiet", "-B", rev, "--track", f"origin/{rev}"], cwd=repo_dir)
+            return
+        sha = commit_of(rev)  # a tag before a commit, in git's own order
+        if sha is None:
+            try:
+                self._git(["fetch", "--quiet", "origin", rev], cwd=repo_dir, slow=True)
+            except GitOpError as exc:
+                raise GitOpError(exc.command, f"{rev!r} is not a branch, tag or commit of origin: {exc.stderr.strip()}") from exc
+            sha = "FETCH_HEAD"
+        self._git(["checkout", "--quiet", "--detach", sha], cwd=repo_dir)
 
     def require_github_access(self, work_dir: Path, remote: str = "origin", *, push: bool = False) -> None:
         require_github_access(remote, cwd=work_dir, push=push)
