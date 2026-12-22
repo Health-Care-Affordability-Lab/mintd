@@ -579,13 +579,9 @@ _PROXY_LOGIN = ("response 407", "HTTP code 407", "error: 407")
 #: curl's words for a certificate git won't trust: OpenSSL's, GnuTLS's, Windows' own, a name that doesn't match.
 _CERTIFICATE = ("SSL certificate problem", "server certificate verification failed", "SEC_E_UNTRUSTED_ROOT",
                 "certificate subject name")
-#: The lines git, ssh and ``_git``'s timeout write themselves, as against a path or a remote's text in them.
-_OWN_LINE = ("fatal: ", "error: ", "ssh: ", "timed out after ")
-
-
 def _own_words(stderr: str) -> str:
-    """git's, ssh's and mintd's own lines in ``stderr``, each quoted path or URL left out."""
-    return "\n".join(re.sub(r"'[^'\n]*'", "''", line) for line in stderr.split("\n") if line.startswith(_OWN_LINE))
+    """``stderr`` less what the remote said (its ``remote:`` lines), each quoted path or URL left out."""
+    return "\n".join(re.sub(r"'[^'\n]*'", "''", line) for line in stderr.split("\n") if not line.startswith("remote:"))
 
 
 def _failure_hint(target: str | None, stderr: str, *, cwd: Path | None, folder: str, push: bool = False) -> str | None:

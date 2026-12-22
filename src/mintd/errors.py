@@ -97,7 +97,7 @@ _REFUSED = (
 )
 #: git's own error line for a write this account may not make here. An SSH
 #: refusal ("git@github.com: Permission denied (publickey).") isn't one.
-_CANT_WRITE = re.compile(r"^(?:error|fatal): .*(?:: Permission denied|: Read-only file system|insufficient permission.*)$",
+_CANT_WRITE = re.compile(r"^(?:error|fatal): .*(?:: Permission denied|: Read-only file system|insufficient permission.*)",
                          re.MULTILINE)
 #: The path in that line: its last quoted one, or the database git couldn't add to.
 _DENIED_PATH = re.compile(r"'([^'\n]+)'[^'\n]*$|repository database (\S+)")

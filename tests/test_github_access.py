@@ -521,13 +521,50 @@ def test_a_file_refused_outside_the_registry_folder_is_named_not_the_folder(
 def test_network_words_from_the_remote_or_in_a_path_get_no_network_advice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: str,
 ) -> None:
-    """Only git's own words name a network that didn't carry the call. Mutations: match the words anywhere in
-    git's text -> both rows, red; keep a quoted path -> the second row, red."""
+    """What the remote says, or a quoted path, doesn't name a network that didn't carry the call. Mutations: match
+    the words anywhere in git's text -> both rows, red; keep a quoted path -> the second row, red."""
     _stand_in_git(tmp_path, monkeypatch, "clone", said)
 
     failed = _clone_fails(_REGISTRY, tmp_path / "registry")
 
     assert "network" not in (failed.hint or ""), failed.hint
+
+
+@pytest.mark.usefixtures("github")
+@pytest.mark.parametrize("said", [
+    "ssh: connect to host example.invalid port 22: Connection refused\nfatal: Could not read from remote repository.\n",
+    "error: RPC failed; curl 28 Operation timed out after 300000 milliseconds\n",
+    "Connection timed out during banner exchange\nConnection to 192.0.2.1 port 22 timed out\n"
+    "fatal: Could not read from remote repository.\n",
+    "fatal: unable to connect to example.invalid:\nexample.invalid[0: 192.0.2.1]: errno=Connection refused\n",
+], ids=["ssh-refused", "curl-rpc-timeout", "ssh-banner-timeout", "git-protocol-refused"])
+def test_a_network_failure_in_any_line_but_the_remote_s_gets_network_advice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: str,
+) -> None:
+    """ssh's, curl's and git's own words for a network that didn't carry the call, with a prefix or without one.
+    Mutations: read only lines starting `fatal:`/`error:`/`ssh:` -> the two unprefixed rows, red; drop `ssh:` or
+    `error:` from such a list -> its row, red."""
+    _stand_in_git(tmp_path, monkeypatch, "clone", said)
+
+    failed = _clone_fails(_REGISTRY, tmp_path / "registry")
+
+    assert failed.hint == f"check your network, then the repository's URL:\n{_REGISTRY}"
+
+
+@pytest.mark.usefixtures("github")
+def test_the_certificate_hint_shows_the_url_without_its_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutation: the hint shows the URL as git has it -> the user and password, red."""
+    url = "https://someone:made-up-pw@example.invalid/lab/registry.git"
+    _stand_in_git(tmp_path, monkeypatch, "clone",
+                  "fatal: unable to access 'https://example.invalid/lab/registry.git/': SSL certificate problem: "
+                  "self signed certificate\n")
+
+    failed = _clone_fails(url, tmp_path / "registry")
+
+    assert failed.hint == (f"git doesn't trust the certificate of\n{_REGISTRY}\n"
+                           "check the URL, or set http.sslCAInfo to your CA's file")
 
 
 @pytest.mark.usefixtures("github")
