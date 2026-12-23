@@ -93,6 +93,9 @@ class CatalogCache:
         # a failure). The cache is mintd-owned scratch; nothing under it
         # is user data, so force-discarding is safe.
         self._git_ops.checkout(self._work_dir, "main", force=True)
+        # From the config each time: a changed registry_url, a token taken out say, reaches the clone's origin,
+        # and the old URL leaves its .git/config.
+        self._git_ops.set_origin(self._work_dir, self._registry_url)
         self._git_ops.fetch(self._work_dir)
         self._git_ops.reset_hard(self._work_dir, "origin/main")
 

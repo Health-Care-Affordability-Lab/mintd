@@ -1,0 +1,1 @@
++4: a changed registry_url reaches mintd's registry clone, and the old URL, token and all, leaves it
