@@ -930,7 +930,7 @@ def _build_parser() -> argparse.ArgumentParser:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_catalog_client(config: Config) -> CatalogClient:
+def _resolve_catalog_client(config: Config, *, reporter: Reporter | None = None) -> CatalogClient:
     """Build a ``GitCatalogClient`` from config. Tests monkeypatch this
     function to inject fakes."""
     if not config.registry_url:
@@ -941,6 +941,7 @@ def _resolve_catalog_client(config: Config) -> CatalogClient:
     return GitCatalogClient(
         registry_repo_url=config.registry_url,
         work_dir=config.resolved_cache_dir() / "registry",
+        reporter=reporter,  # git's live output through the reporter's filter
     )
 
 
@@ -1079,7 +1080,7 @@ def _handle_check(args: argparse.Namespace) -> int:
     # already validate them. Leaving plain check weaker would mean "check is
     # green" and "release will not be blocked" stop meaning the same thing.
     try:
-        client = _resolve_catalog_client(config)
+        client = _resolve_catalog_client(config, reporter=args._reporter)
     except ConfigError:
         # Let the manifest walker emit `catalog_unresolved` findings —
         # surface what's missing without pre-validating.
@@ -1860,7 +1861,7 @@ def _handle_data_remove(args: argparse.Namespace) -> int:
 def _handle_data_ls(args: argparse.Namespace) -> int:
     reporter = args._reporter
     config = Config.load()
-    client = _resolve_catalog_client(config)
+    client = _resolve_catalog_client(config, reporter=reporter)
     listing_fn = _resolve_s3_listing_ops(config)
     if listing_fn is None:
         raise MintdError("boto3 not installed", hint="pip install 'boto3'", exit_code=2)
@@ -2054,7 +2055,7 @@ def _handle_data_clone(args: argparse.Namespace) -> int:
     config = Config.load()
     effective_timeouts = _timeouts_for(config, args.timeout)
 
-    client = _resolve_catalog_client(config)
+    client = _resolve_catalog_client(config, reporter=reporter)
     dvc_ops = SubprocessDvcOps(
         timeouts=effective_timeouts,
         reporter=reporter,
@@ -2252,7 +2253,7 @@ def _handle_data_import(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
     config = config.model_copy(update={"timeouts": _timeouts_for(config, args.timeout)})
-    client = _resolve_catalog_client(config)
+    client = _resolve_catalog_client(config, reporter=reporter)
     dvc_ops = _resolve_dvc_ops(config, reporter)
     dvc_args = list(args.dvc_args)
     if args.jobs:
@@ -2359,7 +2360,7 @@ def _handle_data_list(args: argparse.Namespace) -> int:
         return 0
 
     config = Config.load()
-    client = _resolve_catalog_client(config)
+    client = _resolve_catalog_client(config, reporter=reporter)
     filter_ = CatalogFilter(project_type=args.project_type) if args.project_type else None
     entries = client.list(filter_)
     catalog_payload: list[dict[str, object]] = [
@@ -2485,7 +2486,7 @@ def _handle_enclave_bump(args: argparse.Namespace) -> int:
     _require_enclave(args.manifest)
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
-    client = _resolve_catalog_client(config)
+    client = _resolve_catalog_client(config, reporter=reporter)
     try:
         with (
             # `--force` skips the check_project reachability gate and resolves
@@ -2522,7 +2523,7 @@ def _handle_enclave_bump(args: argparse.Namespace) -> int:
 def _handle_enclave_add(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
-    client = _resolve_catalog_client(config)
+    client = _resolve_catalog_client(config, reporter=reporter)
     with (
         _hint(
             (ProducerError, ValueError),
@@ -2573,7 +2574,7 @@ def _handle_enclave_add(args: argparse.Namespace) -> int:
 def _handle_enclave_remove(args: argparse.Namespace) -> int:
     _require_enclave(args.manifest)
     config = Config.load()
-    client = _resolve_catalog_client(config)
+    client = _resolve_catalog_client(config, reporter=args._reporter)
     with _hint(ImportNotFound, "'mintd enclave list' to see subscribed repos"):
         enclave_remove(
             client,
@@ -2629,7 +2630,7 @@ def _handle_enclave_pull(args: argparse.Namespace) -> int:
         return 1
     _require_enclave(args.manifest)  # after the cwd guard: a manifest elsewhere gets its cd hint first
     config = Config.load()
-    client = _resolve_catalog_client(config)
+    client = _resolve_catalog_client(config, reporter=reporter)
     dvc_ops = _resolve_dvc_ops(config, reporter)
     with (
         _hint(ValueError),
@@ -2776,7 +2777,7 @@ def _handle_enclave_verify(args: argparse.Namespace) -> int:
 def _handle_register(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
-    client = _resolve_catalog_client(config)
+    client = _resolve_catalog_client(config, reporter=reporter)
     metadata = _load_metadata_with_schema_hint(args.path / "metadata.json")
     findings = check_project(args.path, upgrades=False, client=client)
     error_findings = [f for f in findings if f.severity == "error"]
@@ -2827,7 +2828,8 @@ def _handle_register(args: argparse.Namespace) -> int:
             raise MintdError(
                 f"the registry refused branch {exc.branch} for {name!r}",
                 hint=(
-                    f"check the registry for an open PR: gh pr list --head {exc.branch}\n"
+                    "check the registry for an open PR, from mintd's registry clone:\n"
+                    f"cd {shlex.quote(str(config.resolved_cache_dir() / 'registry'))} && gh pr list --head {exc.branch}\n"
                     "if none is open, delete the branch from mintd's registry clone:\n"
                     f"git -C {shlex.quote(str(config.resolved_cache_dir() / 'registry'))} push origin --delete {exc.branch}\n"
                     "then rerun mintd register; nothing in this project changed"
@@ -2858,7 +2860,7 @@ def _handle_registry_status(args: argparse.Namespace) -> int:
     config = Config.load()
     if args.name:
         # Per-name status needs the catalog client (looks at cache + PRs).
-        client = _resolve_catalog_client(config)
+        client = _resolve_catalog_client(config, reporter=args._reporter)
         status = client.status(args.name)
         line = f"{args.name}: {status.state}"
         if status.pr_number is not None:
@@ -2880,7 +2882,7 @@ def _handle_registry_status(args: argparse.Namespace) -> int:
 def _handle_registry_sync(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
-    client = _resolve_catalog_client(config)
+    client = _resolve_catalog_client(config, reporter=reporter)
     with reporter.status("Refreshing registry cache..."):
         count = client.sync()
     print(f"synced ({count} entries)")
@@ -2922,7 +2924,7 @@ def _handle_release(args: argparse.Namespace) -> int:
     config = Config.load()
     metadata = _load_metadata_with_schema_hint(args.path / "metadata.json")
     try:
-        client = _resolve_catalog_client(config)  # an enclave's approved products resolve through it
+        client = _resolve_catalog_client(config, reporter=reporter)  # an enclave's approved products resolve through it
     except ConfigError:
         client = None
     try:

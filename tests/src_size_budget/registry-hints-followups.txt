@@ -1,0 +1,1 @@
++8: the register hint's PR check runs from mintd's registry clone, a password with a raw / is taken out of printed URLs and git's own lines, and the registry client's live git output goes through mintd's reporter

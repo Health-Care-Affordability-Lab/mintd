@@ -252,7 +252,8 @@ class GitCatalogClient:
     a local state file (`pending_registrations.py`).
 
     All subprocess interaction goes through the injected `RegistryGitOps` —
-    tests pass a fake, production passes the default `SubprocessRegistryGitOps`.
+    tests pass a fake, production passes the default `SubprocessRegistryGitOps`,
+    which writes git's live output through ``reporter`` (its credential filter).
     """
 
     _PENDING_FILE = ".mintd_pending.json"
@@ -263,6 +264,7 @@ class GitCatalogClient:
         *,
         work_dir: Path,
         git_ops: "RegistryGitOps | None" = None,
+        reporter: Any = None,
     ) -> None:
         from ._catalog_cache import CatalogCache
         from ._registry_git_ops import SubprocessRegistryGitOps
@@ -270,7 +272,7 @@ class GitCatalogClient:
 
         self._registry_repo_url = registry_repo_url
         self._work_dir = work_dir
-        self._git_ops = git_ops if git_ops is not None else SubprocessRegistryGitOps()
+        self._git_ops = git_ops if git_ops is not None else SubprocessRegistryGitOps(reporter=reporter)
         self._cache = CatalogCache(
             work_dir=work_dir,
             registry_url=registry_repo_url,

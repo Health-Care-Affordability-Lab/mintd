@@ -16,6 +16,10 @@ import shlex
 # an @ later) is left alone rather than eaten.
 _HTTP_USERINFO = re.compile(r"(?i)\b(https?://)[^/\s@'\"#?,]+@")
 _PASSWORD = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://[^/\s:@'\"#?,]+):[^/\s@'\"#?,]+@")
+# A password with a raw "/", which git can't use either: a ":" before the first "/" that isn't a port (nor an
+# IPv6 literal's), then the userinfo to its first "@" and on through any "@" before the next "/". Digits (or
+# nothing) are a port when a "/" or the end follows, or a "?", "#" or "," with an "@" before any "/".
+_SLASH_PASSWORD = re.compile(r"(?i)\b(https?://)[^/\s@'\"\[:]+:(?!\d*(?:/|$|[?#,][^/\s]*@))[^\s'\"]*?@(?:[^/\s'\"@]*@)*")
 
 
 def strip_userinfo(text: str) -> str:
@@ -25,7 +29,7 @@ def strip_userinfo(text: str) -> str:
     password containing one is left as is."""
     if "://" not in text or "@" not in text:
         return text
-    return _PASSWORD.sub(r"\1@", _HTTP_USERINFO.sub(r"\1", text))
+    return _SLASH_PASSWORD.sub(r"\1", _PASSWORD.sub(r"\1@", _HTTP_USERINFO.sub(r"\1", text)))
 
 
 def unreachable_repo_hint(repo_url: str) -> str:
