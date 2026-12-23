@@ -1,0 +1,1 @@
++39: global output flags are read before or after the command (never moved out of an option's value), a group typed alone prints its own help, each upload command's help names the other two, every flag and argument has a help line, and three check hints put their commands on their own lines

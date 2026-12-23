@@ -209,13 +209,16 @@ def _load_metadata_with_schema_hint(path: Path) -> Metadata:
         ) from exc
 
 
+_GLOBAL_FLAGS = frozenset({"--verbose", "--quiet", "--json", "--no-color"})  # with -v and -q: `_globals_first`
+
+
 def _add_global_output_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-v", "--verbose", action="count", default=0,
                         help="Also show debug lines")
     parser.add_argument("-q", "--quiet", action="count", default=0,
                         help="Hide info lines and progress; warnings, errors and results still show")
     parser.add_argument("--json", dest="json_out", action="store_true",
-                        help="Emit structured JSON to stdout (read-side commands)")
+                        help="print results as JSON on stdout (commands that print results); before or after the command")
     parser.add_argument("--no-color", action="store_true",
                         help="Disable color output (also respects NO_COLOR env)")
 
@@ -300,9 +303,38 @@ def _retired(argv: Sequence[str]) -> str | None:
     return None
 
 
+def _globals_first(argv: Sequence[str], parser: argparse.ArgumentParser) -> list[str]:
+    """``argv`` with the global output flags moved to the front, where the top parser reads them, so each works
+    before or after the command: -v, -q and runs of them (-vv, -vq), --verbose, --quiet, --json, --no-color. Words
+    after ``--`` stay put, and so does the word after an option that takes a value (``data pull --remote -v``):
+    argparse refuses that as it always did, where moving the flag would hand the option the next word instead.
+    A value spelled like a flag is written ``--opt=VALUE``, one word this leaves alone."""
+    end = argv.index("--") if "--" in argv else len(argv)
+    flags: list[str] = []
+    rest: list[str] = []
+    is_value = False  # of the option before it, in the command typed so far
+    for word in argv[:end]:
+        if not is_value and (word in _GLOBAL_FLAGS or re.fullmatch("-[vq]+", word)):
+            flags.append(word)
+            continue
+        rest.append(word)
+        if is_value:
+            is_value = False
+            continue
+        # An option may be typed as any prefix that names only it, so every option the word could be is asked.
+        options = [action for name, action in parser._option_string_actions.items()
+                   if name == word or (word.startswith("--") and name.startswith(word))]
+        is_value = any(o.nargs != 0 and not isinstance(o, _Removed) for o in options)
+        commands = next((a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {})
+        parser = commands.get(word, parser)
+    return [*flags, *rest, *argv[end:]]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _build_parser()
-    retired = _retired(sys.argv[1:] if argv is None else argv)
+    # `mx` is mintd under a shorter name: its usage lines say the name that was typed.
+    parser = _build_parser("mx" if Path(sys.argv[0]).stem.lower() == "mx" else "mintd")
+    argv = _globals_first(sys.argv[1:] if argv is None else argv, parser)
+    retired = _retired(argv)
     if retired is not None:
         parser.exit(64, f"{retired}\n")  # as `_Removed` does, before argparse reads a word
     args = parser.parse_args(argv)
@@ -313,7 +345,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     handler = getattr(args, "_handler", None)
     if handler is None:
-        parser.print_help()
+        getattr(args, "_group", parser).print_help()  # a group with no subcommand prints its own
         if args.command is None:  # bare `mintd`, not `mintd data`
             _release_notice(args)
         return 0
@@ -378,17 +410,20 @@ def _producer_unreachable(e: ProducerError) -> str | None:
 def _add_schema_parser(subs: Any) -> None:
     """Wire ``data schema generate``. Split out of ``_build_parser``, which is
     at the statement cap."""
-    p_schema = subs.add_parser("schema", help="Schema operations")
-    p_schema_sub = p_schema.add_subparsers(dest="schema_command")
+    p_schema_sub = _group(subs, "schema", "Schema operations", dest="schema_command")
     p_schema_gen = p_schema_sub.add_parser(
         "generate",
         help="Generate Frictionless table schemas for data files (requires [schema] extra)",
     )
-    p_schema_gen.add_argument("--project-dir", type=Path, default=None)
-    p_schema_gen.add_argument("--data-dir", type=Path, default=None)
-    p_schema_gen.add_argument("--output", type=Path, default=None)
+    p_schema_gen.add_argument("--project-dir", type=Path, default=None,
+                              help="The project's folder (default: the nearest folder up that holds metadata.json)")
+    p_schema_gen.add_argument("--data-dir", type=Path, default=None,
+                              help="Folder of data files to read (default: data/final in the project)")
+    p_schema_gen.add_argument("--output", type=Path, default=None,
+                              help="File to write the schema to (default: schemas/v1/schema.json in the project)")
     p_schema_gen.add_argument(
         "--recursive", action=argparse.BooleanOptionalAction, default=True,
+        help="Read data files in subfolders too (default: yes)",
     )
     p_schema_gen.add_argument(
         "--allow-numeric-column-names", action="store_true",
@@ -410,13 +445,11 @@ def _add_cache_parser(subs: Any) -> None:
     """Wire the ``cache push/pull/ls`` subparsers. Split out of ``_build_parser``
     so the naming-discipline grep test can scope to exactly the cache surface's
     argparse help strings (SLICE-37: help text rots under prose-only norms)."""
-    p_cache = subs.add_parser(
-        "cache", help="Durable repo file cache (S3): mirror untracked repo files to the repo's prefix"
-    )
-    p_cache_sub = p_cache.add_subparsers(dest="cache_command")
+    p_cache_sub = _group(subs, "cache", "Durable repo file cache (S3): mirror untracked repo files to the repo's prefix",
+                         dest="cache_command")
 
     p_cache_push = p_cache_sub.add_parser(
-        "push", help="Upload untracked working-tree files to the repo file cache (S3)"
+        "push", help="Upload untracked working-tree files to the repo file cache (S3)", **_other_uploads("cache"),
     )
     p_cache_push.add_argument(
         "paths", nargs="+",
@@ -491,12 +524,31 @@ def _brings_epilog(prefix: str, verb: str, rows: list[tuple[str, list[str]]], wi
     return "\n".join(lines) + "\n\n" + other.format(prefix=prefix)
 
 
+#: The three commands that upload, and what each is for: each one's help names the other two.
+_UPLOADS = {
+    "data": "mintd data push    DVC-tracked data, each version pinned",
+    "cache": "mintd cache push   untracked project files, kept on the project's S3 prefix, not pinned",
+    "share": "mintd share put    one file, handed to someone",
+}
+
+
+def _other_uploads(this: str) -> dict[str, Any]:
+    lines = [line for lane, line in _UPLOADS.items() if lane != this]
+    return {"formatter_class": argparse.RawDescriptionHelpFormatter,
+            "epilog": "\n  ".join(["other ways to upload:", *lines])}
+
+
+def _front_door_help(prefix: str, line: str) -> dict[str, str]:
+    """`import` and `clone` are listed once, at the top level: under `data` they get no help line, which is how
+    argparse leaves a subcommand out of its group's help."""
+    return {"help": line} if prefix == "mintd " else {}
+
+
 def _add_import_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     """`import` under `prefix` ("mintd data " or "mintd "): the same arguments,
     defaults and handler under both spellings, so the two can't drift apart."""
     p_import = subs.add_parser(
-        "import",
-        help="Bring a product's primary output into this project, pinned (--path, --all for more)",
+        "import", **_front_door_help(prefix, "Bring a product's primary output into this project, pinned (--path, --all for more)"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=_brings_epilog(
             prefix, "import", _IMPORT_BRINGS, 42,
@@ -555,8 +607,7 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     """`clone` under `prefix` ("mintd data " or "mintd "): the same arguments,
     defaults and handler under both spellings, so the two can't drift apart."""
     p_clone = subs.add_parser(
-        "clone",
-        help="Get a product's whole project in its own folder, with its primary output pulled (--all for everything)",
+        "clone", **_front_door_help(prefix, "Get a product's whole project in its own folder, with its primary output pulled (--all for everything)"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=_brings_epilog(
             prefix, "clone", _CLONE_BRINGS, 37,
@@ -594,9 +645,17 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
     return p_clone
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _group(subs: Any, name: str, help: str, **slot: Any) -> Any:
+    """A command group, returned as the slot its subcommands are added to. Typed with no subcommand it prints its
+    own help, since the group's parser is its own default."""
+    p = subs.add_parser(name, help=help)
+    p.set_defaults(_group=p)
+    return p.add_subparsers(**slot)
+
+
+def _build_parser(prog: str = "mintd") -> argparse.ArgumentParser:
     parser = _MintdArgumentParser(
-        prog="mintd",
+        prog=prog,
         description="mintd: Lightweight data product framework for research labs",
     )
     _add_global_output_flags(parser)
@@ -610,8 +669,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "project_type",
         metavar="type",
         choices=["data", "code", "project", "enclave"],
+        help="The kind of project to scaffold",
     )
-    p_init.add_argument("name")
+    p_init.add_argument("name", help="The project's name; its folder is data_<name>, prj_<name>, enclave_<name>, "
+                                     "or <name> for a code repo")
     p_init.add_argument(
         "--path",
         type=Path,
@@ -647,9 +708,12 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_import_parser(subs, "mintd ")
     _add_clone_parser(subs, "mintd ")
 
-    p_check = subs.add_parser("check", help="Validate a mintd project")
-    p_check.add_argument("path", nargs="?", type=Path, default=Path("."))
-    p_check.add_argument("--upgrades", action="store_true")
+    p_check = subs.add_parser("check", help="Validate a mintd project: local checks, plus S3 when it can be asked",
+                              description="Validate a mintd project: local checks, plus S3 when it can be asked.")
+    p_check.add_argument("path", nargs="?", type=Path, default=Path("."),
+                         help="The project's folder (default: current directory)")
+    p_check.add_argument("--upgrades", action="store_true",
+                         help="also ask each producer's repo whether it has moved past your pins (needs GitHub)")
     s3_mode = p_check.add_mutually_exclusive_group()
     s3_mode.add_argument(
         "--remote", action="store_true",
@@ -665,19 +729,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("--all", action="store_true", help=argparse.SUPPRESS)
     p_check.set_defaults(_handler=_handle_check)
 
-    p_data = subs.add_parser("data", help="Data commands")
-    p_data_sub = p_data.add_subparsers(dest="data_command")
+    # `data import` and `data clone` still run, but help offers one spelling of each: the metavar is the list of
+    # the others, since argparse would name a subcommand with no help line there.
+    p_data_sub = _group(subs, "data", "Data commands", dest="data_command",
+                        metavar="{pull,push,add,verify,remove,schema,list,ls}")
     _add_import_parser(p_data_sub, "mintd data ")
 
-    p_pull = p_data_sub.add_parser("pull", help="Pull DVC data")
+    p_pull = p_data_sub.add_parser("pull", help="Download this project's DVC-tracked data from its remote")
     p_pull.add_argument(
         "targets", nargs="*",
         help="Limit pull to these tracked files/directories, .dvc files or "
              "stage names (default: pull everything tracked)",
     )
-    p_pull.add_argument("--remote")
-    p_pull.add_argument("--jobs", type=int)
-    p_pull.add_argument("--path", type=Path, default=Path("."))
+    p_pull.add_argument("--remote", help="DVC remote to pull from (default: the project's default remote)")
+    p_pull.add_argument("--jobs", type=int, help="DVC parallelism")
+    p_pull.add_argument("--path", type=Path, default=Path("."), help="Project root (default: current directory)")
     p_pull.add_argument(
         "--dvc-arg", action="append", default=[], dest="dvc_args", metavar="ARG",
         help="Append an arg to the underlying `dvc pull`: -v, -j N or -r NAME. "
@@ -690,27 +756,30 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_push = p_data_sub.add_parser(
         "push", help="Upload DVC data, check every pinned S3 version, then commit and push the .dvc / dvc.lock files it rewrote",
+        **_other_uploads("data"),
     )
     p_push.add_argument(
         "targets", nargs="*",
         help="tracked files or folders (each pushes the whole output containing it), "
              ".dvc files or stage names (default: push everything tracked)",
     )
-    p_push.add_argument("--remote")
-    p_push.add_argument("--jobs", type=int)
+    p_push.add_argument("--remote", help="DVC remote to push to (default: the project's default remote)")
+    p_push.add_argument("--jobs", type=int, help="DVC parallelism")
     p_push.add_argument(
         "--no-commit", action="store_true",
         help="upload only; leave the .dvc / dvc.lock files uncommitted",
     )
     p_push.set_defaults(_handler=_handle_data_push)
 
-    p_add = p_data_sub.add_parser("add", help="Add DVC data")
-    p_add.add_argument("path", type=Path)
+    p_add = p_data_sub.add_parser("add", help="Start tracking a file or folder with DVC; writes its .dvc file")
+    p_add.add_argument("path", type=Path, help="The file or folder to track")
     p_add.set_defaults(_handler=_handle_data_add)
 
-    p_verify = p_data_sub.add_parser("verify", help="Verify DVC data")
-    p_verify.add_argument("targets", nargs="*")
-    p_verify.add_argument("--path", type=Path, default=Path("."))
+    p_verify = p_data_sub.add_parser(
+        "verify", help="Compare the tracked data on disk with what the .dvc and dvc.lock files record (dvc status)")
+    p_verify.add_argument("targets", nargs="*", help="Limit the comparison to these tracked files or folders, .dvc "
+                                                     "files or stage names (default: everything tracked)")
+    p_verify.add_argument("--path", type=Path, default=Path("."), help="Project root (default: current directory)")
     p_verify.set_defaults(_handler=_handle_data_verify)
 
     p_remove = p_data_sub.add_parser(
@@ -720,14 +789,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
     _add_schema_parser(p_data_sub)
 
-    p_data_list = p_data_sub.add_parser("list", help="List catalog entries or local imports")
-    p_data_list.add_argument("--imported", action="store_true")
+    p_data_list = p_data_sub.add_parser(
+        "list", help="List the catalog's entries, or with --imported what this project imports")
+    list_what = p_data_list.add_mutually_exclusive_group()
+    list_what.add_argument("--imported", action="store_true",
+                           help="List this project's imports (name, pin, where each landed), not the catalog")
     p_data_list.add_argument("--detailed", action="store_true", help="Show full descriptions (no truncation).")
     p_data_list.add_argument("--width", type=int, default=80, help="Description column width (default: 80).")
-    p_data_list.add_argument(
-        "--type", dest="project_type",
-        choices=["data", "code", "project", "enclave"],
-    )
+    list_what.add_argument("--type", dest="project_type", choices=["data", "code", "project", "enclave"],
+                           help="Only the catalog's entries of this type")
     p_data_list.set_defaults(_handler=_handle_data_list, _parser=p_data_list)
 
     p_data_ls = p_data_sub.add_parser(
@@ -745,10 +815,9 @@ def _build_parser() -> argparse.ArgumentParser:
                            help="Show per-key version count (version_aware buckets only)")
     p_data_ls.set_defaults(_handler=_handle_data_ls, _parser=p_data_ls, recursive=True)
 
-    p_share = subs.add_parser("share", help="Ephemeral handoff lane (drop-zone)")
-    p_share_sub = p_share.add_subparsers(dest="share_command")
+    p_share_sub = _group(subs, "share", "Ephemeral handoff lane (drop-zone)", dest="share_command")
     p_share_put = p_share_sub.add_parser(
-        "put", help="Upload a file to the share drop-zone"
+        "put", help="Upload a file to the share drop-zone", **_other_uploads("share"),
     )
     p_share_put.add_argument("file", type=Path, help="Local file to share")
     p_share_put.add_argument(
@@ -774,36 +843,33 @@ def _build_parser() -> argparse.ArgumentParser:
 
     _add_cache_parser(subs)
 
-    p_enclave = subs.add_parser("enclave", help="Enclave commands")
-    p_enclave_sub = p_enclave.add_subparsers(dest="enclave_command")
+    p_enclave_sub = _group(subs, "enclave", "Enclave commands", dest="enclave_command")
     p_ebump = p_enclave_sub.add_parser("bump", help="Bump approved_products[].pin")
-    p_ebump.add_argument("name")
-    p_ebump.add_argument(
-        "--manifest", type=Path, default=Path("enclave_manifest.yaml")
-    )
-    p_ebump.add_argument("--force", action="store_true")
+    p_ebump.add_argument("name", help="The subscribed product whose pin moves to the producer's HEAD")
+    p_ebump.add_argument("--manifest", type=Path, default=Path("enclave_manifest.yaml"), help="The enclave's manifest (default: enclave_manifest.yaml)")
+    p_ebump.add_argument("--force", action="store_true",
+                         help="Move the pin to the producer's HEAD without the checks a plain bump runs first")
     p_ebump.set_defaults(_handler=_handle_enclave_bump)
 
     p_elist = p_enclave_sub.add_parser("list", help="List manifest entries")
-    p_elist.add_argument("repo", nargs="?")
-    p_elist.add_argument(
-        "--manifest", type=Path, default=Path("enclave_manifest.yaml")
-    )
+    p_elist.add_argument("repo", nargs="?", help="Only this product's entries (default: every entry)")
+    p_elist.add_argument("--manifest", type=Path, default=Path("enclave_manifest.yaml"), help="The enclave's manifest (default: enclave_manifest.yaml)")
     p_elist.set_defaults(_handler=_handle_enclave_list)
 
     p_eadd = p_enclave_sub.add_parser("add", help="Subscribe to a producer")
-    p_eadd.add_argument("repo")
-    p_eadd.add_argument("--pin")
+    p_eadd.add_argument("repo", help="Registered data product name")
+    p_eadd.add_argument("--pin", help="Producer commit to subscribe at (default: the pin this product's other "
+                                      "subscriptions have, or else the producer's HEAD)")
     _eadd_mutex = p_eadd.add_mutually_exclusive_group()
-    _eadd_mutex.add_argument("--source-path", dest="source_path")
-    _eadd_mutex.add_argument("--all", action="store_true", dest="all_outputs")
-    p_eadd.add_argument(
-        "--manifest", type=Path, default=Path("enclave_manifest.yaml")
-    )
+    _eadd_mutex.add_argument("--source-path", dest="source_path",
+                             help="Subscribe to this output path of the product (default: its primary output)")
+    _eadd_mutex.add_argument("--all", action="store_true", dest="all_outputs",
+                             help="Subscribe to every output the product has at the pin")
+    p_eadd.add_argument("--manifest", type=Path, default=Path("enclave_manifest.yaml"), help="The enclave's manifest (default: enclave_manifest.yaml)")
     p_eadd.set_defaults(_handler=_handle_enclave_add)
 
     p_erm = p_enclave_sub.add_parser("remove", help="Unsubscribe from a producer")
-    p_erm.add_argument("repo")
+    p_erm.add_argument("repo", help="The subscribed product")
     _erm_mutex = p_erm.add_mutually_exclusive_group()
     _erm_mutex.add_argument(
         "--source-path", dest="source_path",
@@ -818,58 +884,58 @@ def _build_parser() -> argparse.ArgumentParser:
         help="remove EVERY subscription to this repo (on 'enclave add', "
              "--all means an all-outputs subscription instead)",
     )
-    p_erm.add_argument("--manifest", type=Path, default=Path("enclave_manifest.yaml"))
+    p_erm.add_argument("--manifest", type=Path, default=Path("enclave_manifest.yaml"), help="The enclave's manifest (default: enclave_manifest.yaml)")
     p_erm.set_defaults(_handler=_handle_enclave_remove)
 
     p_epull = p_enclave_sub.add_parser("pull", help="Fetch subscribed data")
-    p_epull.add_argument("repo", nargs="?")
-    p_epull.add_argument("--force", action="store_true")
-    p_epull.add_argument(
-        "--manifest", type=Path, default=Path(_DEFAULT_ENCLAVE_MANIFEST),
-    )
+    p_epull.add_argument("repo", nargs="?", help="Only this product (default: every subscription)")
+    p_epull.add_argument("--force", action="store_true",
+                         help="Fetch again what the manifest already records as downloaded")
+    p_epull.add_argument("--manifest", type=Path, default=Path(_DEFAULT_ENCLAVE_MANIFEST),
+                         help="The enclave's manifest, in the current folder (default: enclave_manifest.yaml)")
     p_epull.set_defaults(_handler=_handle_enclave_pull)
 
     p_epkg = p_enclave_sub.add_parser(
         "package", help="Bundle downloads into a transfer archive"
     )
-    p_epkg.add_argument("repo", nargs="?")
-    p_epkg.add_argument("--output", type=Path, dest="output_archive")
+    p_epkg.add_argument("repo", nargs="?", help="Only this product (default: everything downloaded)")
+    p_epkg.add_argument("--output", type=Path, dest="output_archive",
+                        help="The .tar.gz archive to write (default: a new file in transfers/ beside the manifest)")
     p_epkg.add_argument(
         "--resend",
         action="store_true",
         help="Re-bundle products already recorded in transferred[] (default: "
              "skip them). Use when a bundle was built but never arrived.",
     )
-    p_epkg.add_argument(
-        "--manifest", type=Path, default=Path("enclave_manifest.yaml")
-    )
+    p_epkg.add_argument("--manifest", type=Path, default=Path("enclave_manifest.yaml"), help="The enclave's manifest (default: enclave_manifest.yaml)")
     p_epkg.set_defaults(_handler=_handle_enclave_package)
 
     p_ever = p_enclave_sub.add_parser(
         "verify", help="Reconcile an extracted transfer into the manifest"
     )
-    p_ever.add_argument("extracted_dir", type=Path)
-    p_ever.add_argument(
-        "--manifest", type=Path, default=Path("enclave_manifest.yaml")
-    )
-    p_ever.add_argument("--data-root", type=Path, dest="data_root")
+    p_ever.add_argument("extracted_dir", type=Path, help="The folder the transfer archive was extracted into")
+    p_ever.add_argument("--manifest", type=Path, default=Path("enclave_manifest.yaml"), help="The enclave's manifest (default: enclave_manifest.yaml)")
+    p_ever.add_argument("--data-root", type=Path, dest="data_root",
+                        help="Folder the transferred data lands under (default: data/ beside the manifest)")
     p_ever.set_defaults(_handler=_handle_enclave_verify)
 
-    p_registry = subs.add_parser("registry", help="Catalog commands")
-    p_registry_sub = p_registry.add_subparsers(dest="registry_command")
+    p_registry_sub = _group(subs, "registry", "Catalog commands", dest="registry_command")
 
     p_reg_status = p_registry_sub.add_parser(
         "status", help="Show registration status (or list pending)"
     )
-    p_reg_status.add_argument("name", nargs="?")
+    p_reg_status.add_argument("name", nargs="?",
+                              help="A product's name (default: list the registrations you have pending)")
     p_reg_status.set_defaults(_handler=_handle_registry_status)
 
-    p_reg_sync = p_registry_sub.add_parser("sync", help="Refresh the registry cache")
+    p_reg_sync = p_registry_sub.add_parser(
+        "sync", help="Fetch the registry's catalog again into the local copy mintd reads")
     p_reg_sync.set_defaults(_handler=_handle_registry_sync)
     _add_registry_rebuild_parser(p_registry_sub)
 
     p_register = subs.add_parser("register", help="Add this project to the catalog (opens a pull request)")
-    p_register.add_argument("path", nargs="?", type=Path, default=Path("."))
+    p_register.add_argument("path", nargs="?", type=Path, default=Path("."),
+                            help="The project's folder (default: current directory)")
     p_register.set_defaults(_handler=_handle_register)
 
     p_release = subs.add_parser(
@@ -883,18 +949,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_release.add_argument("--path", type=Path, default=Path("."), help="Project root (default: current directory)")
     p_release.set_defaults(_handler=_handle_release)
 
-    p_config = subs.add_parser("config", help="Inspect, edit, and validate mintd config")
-    p_config_sub = p_config.add_subparsers(dest="config_command")
+    p_config_sub = _group(subs, "config", "Inspect, edit, and validate mintd config", dest="config_command")
 
     p_config_show = p_config_sub.add_parser("show", help="Pretty-print the current config")
-    p_config_show.add_argument("--path", type=Path, default=None)
+    p_config_show.add_argument("--path", type=Path, default=None, help="The config file (default: config.yaml in $MINTD_CONFIG_DIR, or in ~/.config/mintd)")
     p_config_show.set_defaults(_handler=_handle_config_show)
 
     p_config_setup = p_config_sub.add_parser(
         "setup",
         help="Update config fields (interactive when no flags are given)",
     )
-    p_config_setup.add_argument("--path", type=Path, default=None)
+    p_config_setup.add_argument("--path", type=Path, default=None, help="The config file (default: config.yaml in $MINTD_CONFIG_DIR, or in ~/.config/mintd)")
     setup_group = p_config_setup.add_mutually_exclusive_group(required=False)
     setup_group.add_argument(
         "--set", action="append", dest="set_pairs", metavar="KEY=VALUE",
@@ -909,13 +974,14 @@ def _build_parser() -> argparse.ArgumentParser:
         instead=f"mintd {config_ops.LAST_V1_RELEASE}, the last release with it, converts a v1 config once without "
                 f"installing it: {config_ops.LAST_V1_MINTD} config setup --migrate-v1 {{value}}",
     )
-    p_config_setup.add_argument("--dry-run", action="store_true", dest="dry_run")
+    p_config_setup.add_argument("--dry-run", action="store_true", dest="dry_run",
+                                help="Print the config it would write; write nothing")
     p_config_setup.set_defaults(_handler=_handle_config_setup)
 
     p_config_validate = p_config_sub.add_parser(
         "validate", help="Schema + AWS profile + S3 connectivity check"
     )
-    p_config_validate.add_argument("--path", type=Path, default=None)
+    p_config_validate.add_argument("--path", type=Path, default=None, help="The config file (default: config.yaml in $MINTD_CONFIG_DIR, or in ~/.config/mintd)")
     p_config_validate.add_argument(
         "--bucket", default=None,
         help="the S3 bucket to check (default: the config's storage_bucket_prefix)",
@@ -1811,7 +1877,7 @@ def _handle_data_verify(args: argparse.Namespace) -> int:
     reporter = getattr(args, "_reporter", None) or Reporter()
     config = Config.load()
     dvc_ops = _resolve_dvc_ops(config, reporter)
-    with _hint(DvcOpError, "retry with --dvc-arg=-v for verbose DVC output"), reporter.status("Verifying DVC data..."):
+    with _hint(DvcOpError, "for DVC's own output, run in the project:\ndvc status -v"), reporter.status("Verifying DVC data..."):
         status_map = data_verify(
             project_path=args.path,
             targets=args.targets or None,
@@ -2340,10 +2406,6 @@ def _handle_data_import(args: argparse.Namespace) -> int:
 
 def _handle_data_list(args: argparse.Namespace) -> int:
     reporter = args._reporter
-    if args.imported and args.project_type is not None:
-        reporter.error("--imported cannot be combined with --type")
-        return 2
-
     if args.imported:
         deps = scan_imports(Path("."))
         payload = [

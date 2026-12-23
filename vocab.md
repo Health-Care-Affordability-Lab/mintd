@@ -413,6 +413,15 @@ Why: one seam normalizes subprocess failures into typed exceptions and lets impl
 
 `git_env()` and `dvc_env()` both set `GIT_ALLOW_PROTOCOL` (`_git_invoke.allowed_protocols`: file, git, http, https and ssh, or an exported list narrowed to those). It outranks any git config, so a catalog or producer URL on `ext::`, which runs the command it names, is refused even where the machine's git allows ext; a custom remote helper's `<name>::` URL is refused too.
 
+### Command line layout ([src/mintd/cli.py](src/mintd/cli.py))
+
+- **Global output flags** (`-v`, `-q`, `--json`, `--no-color`) are defined once, on the top parser. `cli._globals_first` moves them to the front of argv before parsing, so each works before or after the command; it stops at `--`, and a value spelled like one is written `--opt=VALUE`.
+- **A group typed alone** (`mintd data`, `mintd data schema`) prints its own help and exits 0: `cli._group` makes each group's parser its own `_group` default, which `main` prints when no handler was chosen.
+- **One spelling in help.** `mintd import` and `mintd clone` are the forms help, hints and the README give. `mintd data import` and `mintd data clone` run the same parsers and handlers but have no help line, so `mintd data --help` leaves them out.
+- **Three commands upload**, and each one's help names the other two (`cli._UPLOADS`): `data push`, `cache push`, `share put`.
+- **`mx`** is the same program: `main` sets the usage name to `mx` when that is the name it was run by.
+- Every flag and argument has a help line; one kept out of help on purpose uses `argparse.SUPPRESS`.
+
 ### Terminal output (`Reporter`, `for_terminal`) ([src/mintd/_console.py](src/mintd/_console.py))
 
 Every message line (info, success, warning, error, hint, debug, a logged line), a result's text, the spinner label and the progress description go through `for_terminal`. It drops a URL's credentials, and writes each character a terminal acts on or can't print (`unprintable`: a control, a format character such as a right-to-left override, a lone surrogate, a line or paragraph separator), but a newline and a tab, as Python writes it (`\x1b`, `\u202e`). `--json` output is left to `json.dumps`, which writes those as `\u001b`, so a reader decodes them back. Not covered: what `cli.py` and `config_ops.py` write with `print()`, and a child's own output (git, dvc), which passes through as the child wrote it.

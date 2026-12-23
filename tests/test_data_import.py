@@ -2048,7 +2048,7 @@ def test_a_rev_dvc_would_read_as_a_flag_never_reaches_dvc(tmp_path: Path, monkey
                        path="outputs/main.parquet", rev=rev, cwd=tmp_path, dest_root=tmp_path)
 
     assert f"{rev!r} isn't a plain rev" in str(raised.value)
-    assert (raised.value.hint or "").endswith("mintd data import <name> --rev <rev>")
+    assert (raised.value.hint or "").endswith("mintd import <name> --rev <rev>")
     assert ran == []
 
 

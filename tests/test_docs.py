@@ -56,17 +56,22 @@ def test_relative_doc_links_resolve() -> None:
 
 
 def _verbs(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    """The parser's subcommands that its help lists: one added with no help line (`data import`) is left out."""
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
-            return dict(action.choices)
+            shown = {choice.dest for choice in action._choices_actions}
+            return {name: sub for name, sub in action.choices.items() if name in shown}
     return {}
 
 
 def test_readme_command_reference_matches_cli() -> None:
-    """README's command table lists exactly the groups and verbs the parser has.
+    """README's command table lists exactly the groups and verbs the parser's help shows.
 
     It once omitted `data schema` and nothing noticed. A group with no verbs
-    (`init`, `check`, `register`, `release`) only has to be present.
+    (`init`, `check`, `register`, `release`) only has to be present. `data import`
+    and `data clone` run but are in neither: `mintd import` and `mintd clone` are
+    the one spelling help and the table give. Mutation: give either a help line
+    again, or list it in the table -> red.
     """
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     table = readme.split("## Command reference", 1)[1].split("```")[1]

@@ -158,7 +158,8 @@ with `--all`, or run `mintd data pull` in the clone.
 | `mintd clone <name>` | a full git clone of the producer's repo, with its primary output pulled |
 | `mintd clone <name> --all` | the same clone, with everything DVC tracks pulled, raw and intermediate data included |
 
-`mintd data import` and `mintd data clone` are the same commands.
+`mintd data import` and `mintd data clone` still run the same commands; help
+lists only the short forms.
 
 ```bash
 mintd data list                          # what the catalog holds
@@ -189,7 +190,7 @@ mintd check    [path] [--upgrades] [--remote | --local | --staged]
                                                   Validate metadata, output delivery and, on S3, every pinned version;
                                                   without S3 access it notes so, --remote fails, --local skips S3;
                                                   --staged checks a commit for dropped IDs
-mintd data     import|clone|pull|push|add|verify|remove|schema|list|ls
+mintd data     pull|push|add|verify|remove|schema|list|ls
 mintd cache    push|pull|ls                        Durable file cache for untracked repo files
 mintd share    put|get                             Ephemeral per-user file handoff
 mintd enclave  add|remove|bump|pull|package|verify|list   package: incremental, --resend re-ships
@@ -203,8 +204,13 @@ Global flags worth knowing:
 
 - `-v` — also show debug lines.
 - `-q` — hide info lines and progress; warnings, errors and results still show.
-- `--json` — machine-readable output on read-side commands.
+- `--json` — print results as JSON on stdout (commands that print results).
 - `--no-color` — disable color (also respects `NO_COLOR`).
+
+These four go before or after the command: `mintd --json check` and
+`mintd check --json` are the same.
+
+A group typed alone (`mintd data`, `mintd data schema`) prints its own help.
 
 Every subcommand has `--help`.
 
