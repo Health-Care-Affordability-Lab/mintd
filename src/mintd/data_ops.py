@@ -19,7 +19,7 @@ import re
 import hashlib
 import shlex
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
@@ -39,11 +39,13 @@ from ._dvc_state import (
     DvcOut,
     PointerCutShort,
     discover_all_outs,
+    normalize_target,
     outs_for_target,
     outs_materialized,
     parse_dvc_lock_outs,
     parse_dvc_outs,
     partition_pipeline_outs,
+    pipeline_files,
     remote_key,
     resolve_target_outs,
     skipped_targets,
@@ -418,7 +420,7 @@ def _pull_isolating_failures(
     retry would be the same argv). Then every target that did not raise is stat-
     probed (``outs_materialized``, the same probe the checkout lane and the
     import rescue use): a zero-exit pull that left the out absent is a failure
-    too; unresolvable targets (no ``.dvc``, no lock entry) stay unverifiable.
+    too (``_not_landed``); a target that is no out's own path stays unverifiable.
     Returns the failed targets, each already reported via
     ``_report_pull_failure`` when a reporter exists. A target that would make
     dvc empty a folder (``_would_empty_a_folder``) fails before any pull, and
@@ -461,19 +463,41 @@ def _pull_isolating_failures(
                         _pull([t])
                     except DvcPullError as exc_t:
                         _fail(t, exc_t)
-    for t in targets:
-        if t in failed:
-            continue
-        outs = resolve_target_outs(project_path, t, remote_name, pipeline_by_target)
-        if outs and not outs_materialized(project_path, outs):
-            failed[t] = (
-                "not materialized by dvc pull (exit 0, but the workspace path "
-                "is still missing)"
-            )
+    for t in _not_landed(project_path, [t for t in targets if t not in failed], remote_name, pipeline_by_target, dvc_ops):
+        failed[t] = "not materialized by dvc pull (exit 0, but the workspace path is still missing)"
     if reporter is not None:
         for t, why in failed.items():
             _report_pull_failure(reporter, t, why, hint=hints.get(t))
     return list(failed)
+
+
+def _not_landed(
+    root: Path, targets: list[str], remote_name: str, pipeline_by_target: dict[str, DvcOut], dvc_ops: DvcOps,
+) -> list[str]:
+    """Each of ``targets`` whose outs a zero-exit ``dvc pull`` left absent.
+    A target is its already-parsed pipeline out or its ``.dvc`` file's outs
+    (``resolve_target_outs``), else the ``dvc.lock`` out, of the root pipeline
+    or a nested one, at exactly that path (``normalize_target``, so
+    ``data/final/`` is ``data/final``). The locks are read once, and only
+    for such a target, as a pull of everything reads them: an entry for a
+    stage dvc no longer lists is no out to look for. Left unverified, since
+    dvc may rightly land less than a whole out for them: a stage name, a file
+    inside an out, a folder above several outs, and a ``cache: false`` out,
+    which dvc never stores. A lock that can't be read, anywhere in the
+    project, has already stopped the pull of a target given by its path
+    (``_would_empty_a_folder``)."""
+    lock_outs: list[DvcOut] | None = None
+    missing = []
+    for t in targets:
+        outs = resolve_target_outs(root, t, remote_name, pipeline_by_target)
+        if not outs and lock_outs is None:
+            lock_outs = []
+            with suppress(PointerCutShort):
+                lock_outs = partition_pipeline_outs(root, remote_name, declared=_dvc_stage_names(root, dvc_ops))[1]
+        outs = outs or [o for o in lock_outs or [] if o.use_cache and o.target == normalize_target(t)]
+        if outs and not outs_materialized(root, outs):
+            missing.append(t)
+    return missing
 
 
 def _report_not_materialized(reporter: "Reporter", targets: list[str]) -> None:
@@ -867,15 +891,23 @@ def _materialize_fast_sync_result(
 
 
 def _dvc_stage_names(project_path: Path, dvc_ops: DvcOps) -> set[str] | None:
-    """The stages dvc lists for the root ``dvc.yaml`` (``DvcOps.stage_names``),
-    or None when there's no ``dvc.lock`` to sort, dvc can't list them, or it
-    lists none (an empty or vars-only ``dvc.yaml`` teaches nothing): every lock
-    out is then kept, and dvc's own checkout says what's wrong."""
-    if not (project_path / "dvc.lock").is_file():
+    """The stages dvc lists for the project (``DvcOps.stage_names``), or None
+    when no pipeline has a ``dvc.lock`` to sort or dvc can't list them: every
+    lock out is then kept, and dvc's own checkout says what's wrong. An empty
+    set is dvc's answer too: it reads no stage. One call: for the root
+    ``dvc.yaml`` alone when only it has a lock, else for every pipeline
+    (``--fail``: a pipeline dvc can't load is an error, not a missing name), a
+    nested stage spelled ``sub/dvc.yaml:<stage>``."""
+    locks = [y for y in pipeline_files(project_path) if (project_path / y).with_name("dvc.lock").is_file()]
+    if not locks:
         return None
     try:
-        return set(dvc_ops.stage_names(cwd=project_path)) or None
-    except (DvcOpError, WallTimeoutExceeded):
+        names = dvc_ops.stage_names(cwd=project_path, recursive=locks != ["dvc.yaml"])
+        # `-R` lists the `.dvc` files too, which are no stage of any dvc.yaml.
+        return {n for n in names if not (n.endswith(".dvc") and (project_path / n).is_file())}
+    except (DvcOpError, WallTimeoutExceeded) as exc:
+        # Only a timeout warns: dvc's own checkout never says that one, and the next pull may pass.
+        logger.log(logging.WARNING if isinstance(exc, WallTimeoutExceeded) else logging.DEBUG, "no dvc.lock entry is skipped as stale: dvc stage list (limit: timeouts.fast) gave no answer: %s", exc)
         return None
 
 

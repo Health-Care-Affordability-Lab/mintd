@@ -430,3 +430,39 @@ def test_from_a_subfolder_both_hint_commands_run_where_mintd_did(
     r = real_dvc(repro[1:], cwd=proj / "sub")
     assert r.returncode == 0, r.stderr
     assert cli.main(["data", "push"]) == 0, _err(capsys)
+
+
+def test_a_push_of_an_out_a_nested_stage_writes_at_the_root_names_that_stage(
+    tmp_path, monkeypatch, real_dvc, s3_server, capsys,
+) -> None:
+    """`sub/dvc.yaml`'s stage `up` has `wdir: ..` and writes `from_sub.txt` at
+    the project root. Pushed by its path from the root, dvc is asked for
+    `sub/dvc.yaml:up`, once, and the bytes go to the key of that path.
+
+    Mutation: resolve a nested stage's out from its pipeline's folder -> the
+    path matches no out and reaches dvc bare, so the argv differs, red.
+    """
+    from mintd._dvc_ops import SubprocessDvcOps
+
+    proj = _pipeline(tmp_path, monkeypatch, real_dvc, s3_server, version_aware=True)
+    nested = proj / "sub" / "dvc.yaml"
+    doc = yaml.safe_load(nested.read_text())
+    doc["stages"]["up"] = {"wdir": "..", "cmd": json.loads(_cmd("from_sub.txt")), "outs": ["from_sub.txt"]}
+    nested.write_text(yaml.safe_dump(doc, sort_keys=False))
+    r = real_dvc(["repro", "-q", "sub/dvc.yaml:up"], cwd=proj)
+    assert r.returncode == 0, r.stderr
+    _git(["add", "-A"], cwd=proj)
+    _git(["commit", "-q", "-m", "a stage that writes at the root"], cwd=proj)
+    pushed: list[list[str] | None] = []
+    real_push = SubprocessDvcOps.push
+
+    def push(self, *args, **kwargs):
+        pushed.append(kwargs.get("targets"))
+        return real_push(self, *args, **kwargs)
+
+    monkeypatch.setattr(SubprocessDvcOps, "push", push)
+    puts = len(s3_server.puts)
+
+    assert cli.main(["data", "push", "from_sub.txt"]) == 0, _err(capsys)
+    assert pushed == [["sub/dvc.yaml:up"]]
+    assert [p for p in s3_server.puts[puts:] if p.endswith("from_sub.txt")] == [f"/{BUCKET}/lab/a/from_sub.txt"]

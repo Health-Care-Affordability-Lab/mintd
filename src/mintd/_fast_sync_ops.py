@@ -36,6 +36,7 @@ from mintd._dvc_state import (
     resolve_target_outs,
     s3_key_for,
     s3_key_for_out,
+    workspace_path_for,
 )
 from mintd._s3 import (
     _DRIFT_404_CODES,
@@ -617,10 +618,11 @@ def fetch_files_dir_contents(
 
     Slice 27: branches per ``entry.is_path_based``. The non-path-based
     branch preserves pre-slice-27 behavior: ``<prefix>/<out.path>/<relpath>``.
-    The path-based branch reconstructs ``<prefix>/<dvc_file.parent_rel>/<out.path>/<relpath>``
+    The path-based branch reconstructs ``<prefix>/<the out's path from the project root>/<relpath>``
     so files-format dirs in nested .dvc files (e.g. ``data/raw/x.dvc``)
-    fetch from the correct S3 location. ``project_path`` is required to
-    compute ``dvc_file.parent_rel`` for path-based entries.
+    and in a nested pipeline's ``dvc.lock`` fetch from the S3 location dvc
+    pushed them to. ``project_path`` is required to compute that path for
+    path-based entries.
 
     Slice 28: ``progress``, if provided, fires (a) per-chunk via boto3's
     Callback during each entry's download and (b) once per cache-hit with
@@ -652,8 +654,7 @@ def fetch_files_dir_contents(
                 raise ValueError(
                     f"path-based DvcFileEntry under {out.path!r} missing parent dvc_file"
                 )
-            rel_dir = out.dvc_file.parent.relative_to(project_path)
-            base = out.path if rel_dir == Path(".") else f"{rel_dir.as_posix()}/{out.path}"
+            base = workspace_path_for(project_path, out).relative_to(project_path).as_posix()
             parts = [p for p in (prefix, base, entry.relpath) if p]
         else:
             # Preserve pre-slice-27 behaviour for non-path-based files-format
