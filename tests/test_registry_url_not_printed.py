@@ -60,15 +60,22 @@ def test_verbose_output_and_a_failed_clone_never_print_the_token(
     _no_credentials(err)
 
 
+@pytest.mark.parametrize("url", [
+    URL,
+    "https://example.invalid/lab/registry.git?access_token=up-token",
+    "https://example.invalid/lab/registry.git#token=up-token",
+    "https://example.invalid/up-token/lab/registry.git",
+], ids=["in-the-password", "in-the-query", "in-the-fragment", "in-the-path"])
 def test_the_branch_taken_hint_deletes_it_without_printing_the_token(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     remote_registry_empty: Path,
 ) -> None:
-    """When the registry already has the registration branch, the hint says how to delete it. It runs in mintd's
-    registry clone, whose `origin` holds the login the push used, so it works pasted and names no URL. The PR check
-    names the registry, without the token: from the project's folder, gh would list the project's own PRs.
-    Mutations: the hint's `git push <registry_url> --delete` back; drop `-R` -> red."""
-    cache_dir = _configure(tmp_path, monkeypatch, remote_registry_empty)
+    """When the registry already has the registration branch, the hint says how to check it for an open PR and how
+    to delete it. Both run in mintd's registry clone, whose `origin` is the registry and holds the login the push
+    used: they work pasted and name no URL, so a token anywhere in `registry_url` stays out. From the project's
+    folder, gh would list the project's own PRs. Mutations: the hint's `git push <registry_url> --delete` back; drop
+    the `cd`; name the registry with `-R <registry_url as config show prints it>` -> red."""
+    cache_dir = _configure(tmp_path, monkeypatch, remote_registry_empty, url)
     taken = tmp_path / "taken"
     _git(["clone", "-q", str(remote_registry_empty), str(taken)])
     _git(["checkout", "-q", "-b", "register/test_project"], cwd=taken)
@@ -88,7 +95,7 @@ def test_the_branch_taken_hint_deletes_it_without_printing_the_token(
     assert rc == 1, err
     clone = shlex.quote(str(cache_dir / "registry"))
     assert f"git -C {clone} push origin --delete register/test_project" in " ".join(err.split()), err
-    assert "gh pr list -R https://example.invalid/lab/registry.git --head register/test_project" in err, err
+    assert f"cd {clone} && gh pr list --head register/test_project" in " ".join(err.split()), err
     _no_credentials(err)
 
 

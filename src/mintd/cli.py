@@ -2828,8 +2828,8 @@ def _handle_register(args: argparse.Namespace) -> int:
             raise MintdError(
                 f"the registry refused branch {exc.branch} for {name!r}",
                 hint=(
-                    "check the registry for an open PR:\n"
-                    f"gh pr list -R {shlex.quote(config_ops.shown(config.registry_url))} --head {exc.branch}\n"
+                    "check the registry for an open PR, from mintd's registry clone:\n"
+                    f"cd {shlex.quote(str(config.resolved_cache_dir() / 'registry'))} && gh pr list --head {exc.branch}\n"
                     "if none is open, delete the branch from mintd's registry clone:\n"
                     f"git -C {shlex.quote(str(config.resolved_cache_dir() / 'registry'))} push origin --delete {exc.branch}\n"
                     "then rerun mintd register; nothing in this project changed"
