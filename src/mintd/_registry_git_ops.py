@@ -571,14 +571,23 @@ def specific_hint(exc: BaseException) -> str | None:
     return hint if isinstance(hint, str) else None
 
 
-#: curl's and git's words for a network that didn't carry the call, as against a host that answered.
-_NETWORK = ("Could not resolve host", "Failed to connect", "Couldn't connect", "Connection refused", "timed out",
-            "Network is unreachable")
+#: curl's, git's and ssh's words for a network that didn't carry the call, as against a host that answered.
+_NETWORK = ("Could not resolve host", "Could not resolve proxy", "Failed to connect", "Couldn't connect",
+            "Connection refused", "timed out", "Network is unreachable")
+#: curl's words for a proxy that wants a login (newer curl, older curl, a plain-http URL).
+_PROXY_LOGIN = ("response 407", "HTTP code 407", "error: 407")
+#: curl's words for a certificate git won't trust: OpenSSL's, GnuTLS's, Windows' own, a name that doesn't match.
+_CERTIFICATE = ("SSL certificate problem", "server certificate verification failed", "SEC_E_UNTRUSTED_ROOT",
+                "certificate subject name")
+def _own_words(stderr: str) -> str:
+    """``stderr`` less what the remote said (its ``remote:`` lines), each quoted path or URL left out."""
+    return "\n".join(re.sub(r"'[^'\n]*'", "''", line) for line in stderr.split("\n") if not line.startswith("remote:"))
 
 
 def _failure_hint(target: str | None, stderr: str, *, cwd: Path | None, folder: str, push: bool = False) -> str | None:
     """What to do about a failed git call, by the first cause ``stderr`` shows: this computer (``folder``), the
-    network to the remote ``target`` (None for a local call), then access to it. None: the class hint stands."""
+    network to the remote ``target`` (None for a local call), a proxy or a certificate, then access to it. None:
+    the class hint stands."""
     from ._producer_git_ops import FetchError, _classify_stderr
     from .errors import failed_here_hint
 
@@ -586,8 +595,13 @@ def _failure_hint(target: str | None, stderr: str, *, cwd: Path | None, folder: 
         return here
     used = url_git_uses(target, cwd=cwd, push=push)
     shown = _credentials_out(used)
-    if any(token in stderr for token in _NETWORK):
+    words = _own_words(stderr)
+    if any(token in words for token in _NETWORK):
         return f"check your network, then the repository's URL:\n{shown}"
+    if any(token in words for token in _PROXY_LOGIN):
+        return "your proxy wants a login: put its user and password\nin http.proxy or HTTPS_PROXY"
+    if any(token in words for token in _CERTIFICATE):
+        return f"git doesn't trust the certificate of\n{shown}\ncheck the URL, or set http.sslCAInfo to your CA's file"
     if _classify_stderr(stderr) is not FetchError.Reason.UNREACHABLE:
         return None
     if not github_owner(used):
