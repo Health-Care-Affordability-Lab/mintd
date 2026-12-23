@@ -112,6 +112,19 @@ def test_resolve_share_user_rejects_dot_segments(bad: str) -> None:
         resolve_share_user(_cfg(share_user=bad))
 
 
+@pytest.mark.parametrize("author", [".", ".."])
+def test_resolve_share_user_refuses_an_author_that_slugifies_to_a_dot_segment(author: str) -> None:
+    """Mutation: let the author's slug skip the dot check -> share/../ -> red."""
+    with pytest.raises(ShareError, match="cannot determine share user"):
+        resolve_share_user(_cfg(author=author))
+
+
+@pytest.mark.parametrize("user", ["pub", "lab", "share"])
+def test_a_share_user_may_be_named_like_a_tier(user: str) -> None:
+    """share/pub/ stays inside share/, so the tier names a licensed slug can't take stay open to share users."""
+    assert resolve_share_user(_cfg(share_user=user)) == (user, "share_user")
+
+
 def test_resolve_share_user_non_slug_author_falls_through() -> None:
     # "José" slugifies to "josé" which fails SLUG_REGEX → not usable.
     with pytest.raises(ShareError):

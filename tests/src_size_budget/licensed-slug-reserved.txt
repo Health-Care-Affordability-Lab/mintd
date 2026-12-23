@@ -1,0 +1,1 @@
++5: a licensed slug can't be another tier's root (pub, lab, share) or a dot segment, checked in one place for init and the prefix; the share lane's three dot-segment refusals share one helper

@@ -1583,6 +1583,30 @@ def test_prompt_classification_licensed_prompts_for_slug() -> None:
     assert slug == "optum"
 
 
+def test_prompt_classification_asks_again_for_a_reserved_slug() -> None:
+    """A licensed slug enters only here; `pub` would store the product in the public tier. Mutation: drop the
+    reserved check from the prompt -> red."""
+    from mintd.init import _prompt_classification
+    inputs = iter(["3", "pub", "PUB", "..", "acme"])
+    warned: list[str] = []
+    reporter = Reporter()
+    reporter.warn = warned.append  # type: ignore[method-assign]
+    tier, slug = _prompt_classification(reporter=reporter, prompt_fn=lambda _: next(inputs), isatty_fn=lambda: True)
+    assert (tier, slug) == ("licensed", "acme")
+    assert len(warned) == 3
+    assert all("reserved: pub, lab, share, ., .." in w for w in warned), warned
+
+
+def test_init_refuses_a_reserved_licensed_slug_before_writing(tmp_path: Path) -> None:
+    """Mutation: drop the reserved check from compute_storage_prefix -> init writes `pub/data_demo/` -> red."""
+    fake = _FakeInitOps()
+    with pytest.raises(ValueError, match="reserved"):
+        init_project(project_type="data", name="demo", target_dir=tmp_path, classification="licensed", slug="pub",
+                     bucket="cooper-globus", endpoint="", ops=fake)
+    assert fake.remote_add_calls == []
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize("typed", ["", "3\n"], ids=["classification", "licensed-slug"])
 def test_end_of_input_at_a_prompt_is_one_plain_error(monkeypatch: pytest.MonkeyPatch, typed: str) -> None:
     """Ctrl-D (or a closed stdin) at either prompt raised EOFError, a traceback.
