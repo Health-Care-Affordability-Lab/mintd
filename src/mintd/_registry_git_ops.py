@@ -21,7 +21,7 @@ import subprocess
 from dataclasses import dataclass
 
 from ._git_invoke import git_env
-from .errors import MintdError
+from .errors import MintdError, _credentials_out  # re-exported: callers import it from here
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 from urllib.parse import urlsplit
@@ -163,30 +163,6 @@ def _credential_host(repo: RepoURL) -> str:
     own host, else github.com (GitHub answers www.github.com with a redirect
     there, and git then asks github.com's credential helper)."""
     return _GIST if repo.host == _GIST else "github.com"
-
-
-def _credentials_out(url: str) -> str:
-    """``url`` with its credentials taken out of its structure and its shape
-    kept: for http(s) all of the userinfo, for another scheme the password (a
-    login name is no secret, and SSH needs it), and scp-like
-    ``user:pw@host:path`` becomes ``user@host:path``."""
-    url = url.strip()
-    if "://" in url:
-        # The userinfo ends at the last "@" before the first "/" after the
-        # scheme, as git reads it. Not urlsplit's netloc, which also stops at
-        # a "#" or "?" a password may hold.
-        scheme, _, rest = url.partition("://")
-        authority = rest.split("/", 1)[0]
-        userinfo, at, hostport = authority.rpartition("@")
-        if not at:
-            return url
-        http = scheme.lower() in ("http", "https", "git+http", "git+https")
-        login = "" if http else f"{userinfo.split(':', 1)[0]}@"
-        return f"{scheme}://{login}{hostport}{rest[len(authority):]}"
-    userinfo, at, rest = url.rpartition("@")
-    if at and ":" in rest and "/" not in userinfo:  # scp-like with userinfo; not an "@" in a path
-        return f"{userinfo.split(':', 1)[0]}@{rest}"
-    return url
 
 
 def https_remote(raw: str) -> str:

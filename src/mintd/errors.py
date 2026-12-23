@@ -29,13 +29,36 @@ def strip_userinfo(text: str) -> str:
     return _PASSWORD.sub(r"\1@", _HTTP_USERINFO.sub(r"\1", text))
 
 
+def _credentials_out(url: str) -> str:
+    """``url`` with its credentials taken out of its structure and its shape
+    kept: for http(s) all of the userinfo, for another scheme the password (a
+    login name is no secret, and SSH needs it), and scp-like
+    ``user:pw@host:path`` becomes ``user@host:path``."""
+    url = url.strip()
+    if "://" in url:
+        # The userinfo ends at the last "@" before the first "/" after the
+        # scheme, as git reads it. Not urlsplit's netloc, which also stops at
+        # a "#" or "?" a password may hold.
+        scheme, _, rest = url.partition("://")
+        authority = rest.split("/", 1)[0]
+        userinfo, at, hostport = authority.rpartition("@")
+        if not at:
+            return url
+        http = scheme.lower() in ("http", "https", "git+http", "git+https")
+        login = "" if http else f"{userinfo.split(':', 1)[0]}@"
+        return f"{scheme}://{login}{hostport}{rest[len(authority):]}"
+    userinfo, at, rest = url.rpartition("@")
+    if at and ":" in rest and "/" not in userinfo:  # scp-like with userinfo; not an "@" in a path
+        return f"{userinfo.split(':', 1)[0]}@{rest}"
+    return url
+
+
 def unreachable_repo_hint(repo_url: str) -> str:
     """What to do when a producer's repository can't be reached. One wording
     for every verb that meets it; the URL is quoted where it sits in a command,
     since the producer controls it."""
     from ._registry_git_ops import (
         NETWORK_TOO,
-        _credentials_out,
         github_access_hint,
         github_owner,
         github_refusal,

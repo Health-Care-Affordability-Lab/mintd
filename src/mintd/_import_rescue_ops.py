@@ -61,7 +61,8 @@ from ._fast_sync_ops import (
 )
 from ._s3 import _DRIFT_404_CODES, ClientError, available, create_client as _create_s3_client
 from ._producer_git_ops import FetchError, GitArchiveFetcher
-from .errors import CloneFailedHere, MintdError, strip_userinfo, unreachable_repo_hint
+from ._registry_git_ops import _credentials_out
+from .errors import CloneFailedHere, MintdError, unreachable_repo_hint
 
 if TYPE_CHECKING:
     from ._console import Reporter
@@ -108,20 +109,21 @@ def _consumer_remote_name(project_path: Path) -> str:
 
 
 def _fetch_error_reason(exc: FetchError, repo: str) -> tuple[str, str]:
-    """Map a producer ``FetchError`` to (reason, hint)."""
+    """Map a producer ``FetchError`` to (reason, hint), with the URL's credentials taken out."""
+    shown = _credentials_out(repo)
     if exc.reason is FetchError.Reason.PIN_MISSING:
         return (
-            f"the pinned rev no longer exists in the producer repo ({repo})",
+            f"the pinned rev no longer exists in the producer repo ({shown})",
             "ask the producer to restore the pinned revision, or re-pin the import",
         )
     if exc.reason is FetchError.Reason.UNREACHABLE:
         return (
-            f"could not reach the producer repo ({repo})",
+            f"could not reach the producer repo ({shown})",
             unreachable_repo_hint(repo),
         )
     return (
-        f"could not read the producer repo ({repo}): {exc.detail or exc.reason}",
-        f"check git access to {repo}",
+        f"could not read the producer repo ({shown}): {exc.detail or exc.reason}",
+        f"check git access to {shown}",
     )
 
 
@@ -149,7 +151,7 @@ def _resolve_producer(
             return None, RescueResult(
                 ok=False,
                 reason=(
-                    f"the producer repo ({dep.producer_repo}) has no .dvc/config "
+                    f"the producer repo ({_credentials_out(dep.producer_repo)}) has no .dvc/config "
                     f"at the pinned rev"
                 ),
                 hint="ask the producer to commit a DVC remote config",
@@ -173,7 +175,7 @@ def _resolve_producer(
         return None, RescueResult(
             ok=False,
             reason=(
-                f"the producer's .dvc/config ({dep.producer_repo}) sets no "
+                f"the producer's .dvc/config ({_credentials_out(dep.producer_repo)}) sets no "
                 f"default remote"
             ),
             hint="ask the producer to set a [core] remote in .dvc/config",
@@ -240,7 +242,7 @@ def _entries_from_producer_pointer(
             continue
         entries = _match_out_files(data, output_path, producer.remote_name)
         # no credentials from the URL in the error itself, so no log line or traceback carries them
-        source = f"{candidate} in {strip_userinfo(dep.producer_repo)} at {dep.contract_pin[:7]}"
+        source = f"{candidate} in {_credentials_out(dep.producer_repo)} at {dep.contract_pin[:7]}"
         bad = next((e.md5 for e in entries or [] if e.md5 and not hash_in_dvc_shape(e.md5)), None)
         if bad is not None:  # an empty one is the caller's "missing a file hash"
             raise PointerCutShort(source, f"a hash in it is not in the shape dvc writes: {bad!r}")
@@ -382,7 +384,7 @@ def rescue_import_pull(
     if reporter is not None:
         reporter.info(
             f"dvc could not materialize {target} — fetching directly from the "
-            f"producer's bucket ({dep.producer_repo}@{dep.contract_pin[:7]})"
+            f"producer's bucket ({_credentials_out(dep.producer_repo)}@{dep.contract_pin[:7]})"
         )
 
     if not available():
@@ -465,7 +467,7 @@ def rescue_import_pull(
                 reason=(
                     f"the producer's data drifted from the pinned hash "
                     f"(md5 {entry.md5[:8]}…) at s3://{producer.bucket}/{key} "
-                    f"in {dep.producer_repo}: {exc}"
+                    f"in {_credentials_out(dep.producer_repo)}: {exc}"
                 ),
                 hint="ask the producer to re-push the pinned revision",
             )
@@ -479,7 +481,7 @@ def rescue_import_pull(
                     f"could not fetch pinned data (md5 {entry.md5[:8]}…) from "
                     f"the producer's bucket (s3://{producer.bucket}/{key}): {exc}"
                 ),
-                hint=f"check access to the producer's bucket for {dep.producer_repo}",
+                hint=f"check access to the producer's bucket for {_credentials_out(dep.producer_repo)}",
             )
         except PointerCutShort:
             raise  # a hash that would name a path outside the cache: the user's to fix
@@ -490,7 +492,7 @@ def rescue_import_pull(
                     f"could not fetch pinned data (md5 {entry.md5[:8]}…) from "
                     f"the producer's bucket (s3://{producer.bucket}/{key}): {exc}"
                 ),
-                hint=f"check access to the producer's bucket for {dep.producer_repo}",
+                hint=f"check access to the producer's bucket for {_credentials_out(dep.producer_repo)}",
             )
         fetched += 1
 
@@ -551,7 +553,7 @@ def _client_error_result(
             reason=(
                 f"pinned data (md5 {md5[:8]}…) is no longer in the producer's "
                 f"bucket (s3://{bucket}/{key}); only the producer "
-                f"({dep.producer_repo}) can restore it — ask them to re-push"
+                f"({_credentials_out(dep.producer_repo)}) can restore it — ask them to re-push"
             ),
             hint="ask the producer to re-push the pinned revision",
         )
@@ -561,7 +563,7 @@ def _client_error_result(
             reason="cannot read the producer's bucket with the current AWS profile",
             hint=(
                 f"get read access to the producer's bucket (s3://{bucket}) for "
-                f"{dep.producer_repo}"
+                f"{_credentials_out(dep.producer_repo)}"
             ),
         )
     return None
