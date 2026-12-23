@@ -155,23 +155,33 @@ def test_the_raw_slash_rule_takes_a_password_out_and_leaves_a_path_alone(url: st
     ("see https://someone:made/up@token@example.invalid/lab/r@v1 then", "see https://example.invalid/lab/r@v1 then"),
     ("see https://example.invalid:8443?mail=a@b.org then", "see https://example.invalid:8443?mail=a@b.org then"),
     ("see https://example.invalid:8443#frag@x then", "see https://example.invalid:8443#frag@x then"),
+    ("see https://example.invalid:8443,me@x.org then", "see https://example.invalid:8443,me@x.org then"),
+    ("fatal: unable to access 'https://someone:12,made/up-token@example.invalid/lab/r.git/': URL rejected",
+     "fatal: unable to access 'https://example.invalid/lab/r.git/': URL rejected"),
+    ("see https://someone:1#made/up-token@example.invalid/lab/r.git then", "see https://example.invalid/lab/r.git then"),
+    ("see https://someone:?made/up-token@example.invalid/lab/r.git then", "see https://example.invalid/lab/r.git then"),
+    ("see https://someone:,made/up-token@example.invalid/lab/r.git then", "see https://example.invalid/lab/r.git then"),
 ], ids=["raw-slash-password", "a-port", "an-empty-port", "an-ipv6-host", "a-raw-slash-and-at-password-then-a-path-at",
-        "a-port-then-a-query-at", "a-port-then-a-fragment-at"])
+        "a-port-then-a-query-at", "a-port-then-a-fragment-at", "a-port-then-a-comma-at",
+        "digits-comma-then-a-raw-slash", "a-digit-hash-then-a-raw-slash", "a-question-mark-then-a-raw-slash",
+        "a-comma-then-a-raw-slash"])
 def test_the_last_step_filter_takes_out_a_password_with_a_raw_slash(text: str, shown: str) -> None:
     """git's own line holds the URL as given; the filter everything mintd prints goes through takes the password
     out by the same rule. Mutations: drop the rule; read a port, an empty port or an IPv6 host as a password, or a
-    port ending at a `?` or `#`; read to the last `@` in the word, or only to the first -> a row each, red."""
+    port ending at a `?`, `#` or `,`; read digits (or nothing) then a `?`, `#` or `,` as a port when a `/` comes
+    before the `@`; read to the last `@` in the word, or only to the first -> a row each, red."""
     from mintd.errors import strip_userinfo
 
     assert strip_userinfo(text) == shown
 
 
+@pytest.mark.parametrize("password", ["made/up-token", "12,made/up-token"], ids=["raw-slash", "starts-like-a-port"])
 def test_git_s_own_lines_never_print_a_password_holding_a_raw_slash(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    password: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """No `insteadOf`: git gets the URL itself, rejects it, and prints it, live and in mintd's error. Mutation: drop
-    the filter's raw-`/` rule -> red."""
-    _configure(tmp_path, monkeypatch, None, "https://someone:made/up-token@example.invalid/lab/r.git")
+    """No `insteadOf`: git gets the URL itself, rejects it, and prints it, live and in mintd's error. Mutations: drop
+    the filter's raw-`/` rule; read digits then a `,` as a port whatever follows -> red."""
+    _configure(tmp_path, monkeypatch, None, f"https://someone:{password}@example.invalid/lab/r.git")
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
 
     rc = cli.main(["-v", "data", "clone", "no-such-product"])
