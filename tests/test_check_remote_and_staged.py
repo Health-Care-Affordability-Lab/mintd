@@ -699,15 +699,23 @@ def test_remote_checks_an_undeclared_output_only_with_all(pushed) -> None:
 
 def test_check_remote_exits_1_on_an_error_and_all_is_still_taken(pushed, capsys: pytest.CaptureFixture[str]) -> None:
     """v0.18's `check --remote --all` still runs, as the default check: S3, on
-    every output dvc pushes. `--all` is a no-op left out of the help.
+    every output dvc pushes. `--all` is a no-op left out of the help, and typing it
+    warns once, under `--json` too and however often it is typed, that it isn't needed and stops in v0.21.0.
 
-    Mutation: drop `--all` from the parser -> exit 2, red."""
+    Mutations: drop `--all` from the parser -> exit 2, red; a plain `store_true`
+    (no warning) -> red; the release left out of the warning -> red; a warning
+    each time it is typed -> red."""
     proj, _, _, files = pushed
     _folder_pointer(proj, "final", _broken(files))
     assert cli.main(["check", "--remote", str(proj)]) == 1
     assert cli.main(["check", "--remote", "--all", str(proj)]) == 1
-    assert cli.main(["check", "--all", str(proj)]) == 1
     capsys.readouterr()
+    warning = ("warning: --all is no longer needed: check covers every output dvc pushes. It stops working in "
+               "v0.21.0\n")
+    assert cli.main(["check", "--all", str(proj)]) == 1
+    assert capsys.readouterr().err.count(warning) == 1
+    assert cli.main(["--json", "check", "--all", "--all", str(proj)]) == 1
+    assert capsys.readouterr().err.count(warning) == 1
     with pytest.raises(SystemExit):
         cli.main(["check", "--help"])
     assert "--all" not in capsys.readouterr().out
@@ -1859,11 +1867,23 @@ def test_a_broken_head_is_not_read_as_no_commit_yet(tmp_path: Path, s3, ref: str
         check_project(proj, remote=True)
 
 
-def test_check_staged_exits_1_on_a_dropped_id(tmp_path: Path) -> None:
+def test_check_staged_exits_1_on_a_dropped_id(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """`--staged` still checks the commit. It warns once, under `--json` too, that it is going and stops in
+    v0.21.0, and check's help no longer offers it.
+
+    Mutations: a plain `store_true` (no warning) -> red; the flag storing nothing -> the full check runs, red;
+    a help line -> red."""
     proj, files = _pinned_repo(tmp_path)
     _folder_pointer(proj, "final", {rel: (md5, None) for rel, (md5, _) in files.items()})
     _git(proj, "add", "data/final.dvc")
-    assert cli.main(["check", "--staged", str(proj)]) == 1
+    warning = "warning: --staged is going: run mintd check before you commit. It stops working in v0.21.0\n"
+    for argv in (["check", "--staged", str(proj)], ["--json", "check", "--staged", str(proj)]):
+        assert cli.main(argv) == 1
+        out, err = capsys.readouterr()
+        assert err.count(warning) == 1 and "mintd data push, which puts them back" in out + err
+    with pytest.raises(SystemExit):
+        cli.main(["check", "--help"])
+    assert "--staged" not in capsys.readouterr().out
 
 
 # --- the offline dvc.lock dep rule -----------------------------------------
