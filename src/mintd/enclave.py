@@ -51,6 +51,7 @@ __all__ = [
     "DownloadedItem",
     "EnclaveManifest",
     "EnclavePullError",
+    "InvalidEnclaveManifest",
     "InvalidTransferManifest",
     "NothingNewToPackage",
     "NothingToPackage",
@@ -101,6 +102,18 @@ class EnclavePullError(DvcOpError):
             self.hint = cause.hint
         else:
             self.hint = f"retry: mintd enclave pull {repo}"
+
+class InvalidEnclaveManifest(MintdError):
+    """`enclave_manifest.yaml` is there and can't be read as a manifest: not
+    UTF-8, not YAML, or YAML in the wrong shape. ``detail`` is the reader's
+    own words, which say the field to fix."""
+
+    hint = "fix the manifest by hand, or restore it from git"
+
+    def __init__(self, path: Path, detail: str) -> None:
+        super().__init__(f"{path} is not a valid enclave manifest: {detail}")
+        self.detail = detail
+
 
 class AppendOnlyViolation(MintdError):
     hint = "transferred[] is append-only; edit the manifest by hand"
@@ -275,9 +288,16 @@ class EnclaveManifest(BaseModel):
 
     @classmethod
     def load(cls, path: Path) -> "EnclaveManifest":
-        with path.open(encoding="utf-8") as fh:
-            data = yaml.safe_load(fh) or {}
-        return cls.model_validate(data)
+        """The manifest at ``path``; ``InvalidEnclaveManifest`` when it can't
+        be read as one, ``FileNotFoundError`` when there is none."""
+        # PyYAML, as `save` writes it: a pin like `4171e80` goes out bare, and
+        # YAML 1.2 would read it back as a number.
+        try:
+            return cls.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+        # ValueError: bytes that aren't UTF-8, pydantic's error, a date that
+        # can't be; LookupError: PyYAML's own for `!!bool x`.
+        except (yaml.YAMLError, LookupError, ValueError) as exc:
+            raise InvalidEnclaveManifest(path, str(exc)) from exc
 
     def save(self, path: Path) -> None:
         if path.exists():

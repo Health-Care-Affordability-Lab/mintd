@@ -500,11 +500,9 @@ def _import_urls(cwd: Path, targets: list[str] | None) -> list[str]:
     there are no targets. A target no pointer covers, such as a pipeline's
     output, adds none: `dvc status` of one clones no producer. (`dvc pull`
     clones every import's producer whatever its targets, so it asks for all.)"""
-    import yaml
-
     from ._dvc_invoke import dvc_root
     from ._dvc_state import discover_all_outs
-    from .imports import DataDependency, NotAnImportError
+    from .imports import DamagedImport, DataDependency, NotAnImportError
 
     from ._push_verify import in_subrepo
 
@@ -535,7 +533,7 @@ def _import_urls(cwd: Path, targets: list[str] | None) -> list[str]:
             continue  # a nested project's own import: dvc, run from this project, never reads it
         try:
             urls.append(DataDependency.from_dvc_file(pointer).producer_repo)
-        except (NotAnImportError, OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
+        except (NotAnImportError, OSError, DamagedImport):
             continue  # not an import, or unreadable: dvc says so itself
     return urls
 

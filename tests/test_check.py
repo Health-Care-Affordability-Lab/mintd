@@ -18,6 +18,7 @@ from typing import get_args
 from mintd._dvc_state import DeliveryState, delivery
 from mintd._registry_git_ops import GitOpError
 from mintd.check import _UNDELIVERABLE_KINDS, CheckFinding, check_project
+from mintd.imports import DamagedImport
 from mintd.model import DataProductOutput, DataProducts, Metadata
 from mintd.producer import ProducerError, ProducerView
 from tests._dvc_fixtures import (
@@ -3065,11 +3066,12 @@ def test_check_keeps_a_healthy_import_beside_an_empty_one(tmp_path: Path) -> Non
 def test_check_does_not_swallow_a_consumer_walk_failure_it_cannot_attribute(tmp_path: Path) -> None:
     """The `except` around the consumer walk swallows a failure only when the
     producer section has already named an unreadable DVC file. Anything else
-    is a bug and must surface -- an incomplete `check` reported as complete
-    is worse than a traceback. Here: an import pointer whose `repo:` is a
-    string, which passes the shape screen and breaks the walk.
+    must surface -- an incomplete `check` reported as complete is worse than
+    one that stops. Here: an import pointer whose `repo:` is a string, which
+    passes the shape screen and stops the walk with an error naming it.
 
-    Mutation: swallow unconditionally -> no exception, this reddens.
+    Mutations: swallow unconditionally, or have `scan_imports` skip a damaged
+    file it was given no list for -> no exception, this reddens.
     """
     stage_dvc_project(tmp_path)
     write_pointer(tmp_path, "data/final", is_dir=True, version_id="v-1")
@@ -3081,7 +3083,7 @@ def test_check_does_not_swallow_a_consumer_walk_failure_it_cannot_attribute(tmp_
         encoding="utf-8",
     )
 
-    with pytest.raises(TypeError):
+    with pytest.raises(DamagedImport, match="final.dvc"):
         check_project(tmp_path)
 
 

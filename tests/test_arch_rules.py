@@ -102,7 +102,8 @@ def _imports() -> dict[tuple[str, str], bool]:
     return edges
 
 
-#: Bottom-layer modules, which every layer may import: types, errors, and `imports`, which imports no mintd module.
+#: Bottom-layer modules, which every layer may import: types, errors, and `imports`, which imports only `errors`
+#: and the boundary module `_dvc_state`, for dvc's own reading of a pointer.
 CORE = {"errors", "model", "catalog", "imports"}
 #: Imports that point up a layer: the CLI imported by anything but `__main__`, or a boundary (underscore) module
 #: importing an operations module.

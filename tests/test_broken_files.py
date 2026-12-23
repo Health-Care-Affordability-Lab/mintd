@@ -16,7 +16,7 @@ Readers whose callers turn their errors into a `MintdError` (the import scan,
 the enclave manifest, `check`'s metadata read) are driven through the verb,
 `cli.main`, where an exception that leaves is the traceback a user sees.
 
-A cell marked `xfail(strict=True)` is a defect on main, and its reason is the
+A cell marked `xfail(strict=True)` is a known defect, and its reason is the
 symptom. Fixing one turns it XPASS, which fails until the mark is removed.
 """
 
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -394,14 +395,6 @@ def _write_import(project: Path, raw: bytes, name: str = "final.csv.dvc") -> Pat
     return pointer
 
 
-_NO_URL = "an import pointer cut before its url ends 'mintd data list --imported' in a KeyError traceback"
-_RAW_YAML = "an import pointer that isn't YAML ends 'mintd data list --imported' in a YAML parser traceback"
-_RAW_BYTES = "an import pointer that isn't UTF-8 ends 'mintd data list --imported' in a UnicodeDecodeError traceback"
-_RAW_SHAPE = ("an import pointer with a value of the wrong type ends 'mintd data list --imported' in a "
-              "TypeError, KeyError, AttributeError or pydantic traceback")
-_WORD = ("an import whose path dvc wrote bare, as no, on or 1:30, ends 'mintd data list --imported' in a "
-         "pydantic traceback")
-
 DAMAGED_IMPORTS = {
     "empty": b"",
     "cut inside deps": _cut(IMPORT, "deps:\n-"),
@@ -412,6 +405,10 @@ DAMAGED_IMPORTS = {
     "repo as text": _cut(IMPORT, "  repo:") + b" gone\n" + IMPORT[IMPORT.index("outs:"):].encode(),
     "deps as a mapping": (f"deps:\n  path: outputs/final.csv\n  repo:\n    url: {PRODUCER}\n"
                           "outs:\n- path: final.csv\n").encode(),
+    "cut before outs": IMPORT[: IMPORT.index("outs:")].encode(),
+    "cut at outs": _cut(IMPORT, "outs:\n"),
+    "outs as an empty list": _cut(IMPORT, "outs:") + b" []\n",
+    "an out with no path": _cut(IMPORT, "  hash: md5\n"),
     "outs as text": _cut(IMPORT, "outs:") + b" final.csv\n",
     "an out as text": _cut(IMPORT, "outs:\n") + b"- final.csv\n",
     "an open bracket": b"deps: [\n- {path: outputs/final.csv\n",
@@ -422,18 +419,9 @@ DAMAGED_IMPORTS = {
     "a url that is a number": IMPORT.replace(PRODUCER, "3").encode(),
     "a url that is a list": IMPORT.replace(f"url: {PRODUCER}", "url: [a, b]").encode(),
 }
-_IMPORT_SYMPTOM = {
-    "cut at repo": _RAW_SHAPE, "cut at url": _RAW_SHAPE, "no url": _NO_URL, "no producer path": _RAW_SHAPE,
-    "repo as text": _RAW_SHAPE, "deps as a mapping": _RAW_SHAPE, "outs as text": _RAW_SHAPE,
-    "an out as text": _RAW_SHAPE, "an open bracket": _RAW_YAML, "a tab for indentation": _RAW_YAML,
-    "a merge conflict": _RAW_YAML, "Latin-1 bytes": _RAW_BYTES, "UTF-16 from a Windows editor": _RAW_BYTES,
-    "a url that is a number": _RAW_SHAPE, "a url that is a list": _RAW_SHAPE,
-}
 
 
-@pytest.mark.parametrize("damage", [
-    pytest.param(d, marks=_xfail(_IMPORT_SYMPTOM[d])) if d in _IMPORT_SYMPTOM else d for d in DAMAGED_IMPORTS
-])
+@pytest.mark.parametrize("damage", list(DAMAGED_IMPORTS))
 def test_listing_imports_names_a_damaged_pointer_and_still_lists_the_rest(
     consumer: Path, capsys: pytest.CaptureFixture[str], damage: str,
 ) -> None:
@@ -447,11 +435,49 @@ def test_listing_imports_names_a_damaged_pointer_and_still_lists_the_rest(
     assert "whole.csv" in said
     if damage not in ("empty", "cut inside deps"):
         assert code != 0 and "final.csv.dvc" in said
+        assert "restore it from git" in said and "then import again" in said and "dvc repro" not in said
+
+
+@pytest.mark.parametrize("how", ["a folder with a pointer's name", "no permission to read"])
+def test_listing_imports_names_a_pointer_it_cannot_open_and_still_lists_the_rest(
+    consumer: Path, capsys: pytest.CaptureFixture[str], how: str,
+) -> None:
+    """A pointer the OS won't let mintd read is named as unreadable; the
+    listing exits non-zero and still lists the whole import beside it."""
+    _write_import(consumer, IMPORT.replace("final.csv", "whole.csv").encode(), "whole.csv.dvc")
+    bad = _write_import(consumer, IMPORT.encode())
+    if how == "no permission to read":
+        bad.chmod(0)
+        if os.access(bad, os.R_OK):
+            pytest.skip("this user can read a file with no permission bits")
+    else:
+        bad.unlink()
+        bad.mkdir()
+    code, said = _verb(["data", "list", "--imported"], capsys)
+    assert "Traceback" not in said and "whole.csv" in said
+    assert code != 0 and "final.csv.dvc" in said and "unreadable" in said
+
+
+def test_listing_imports_says_why_when_the_os_error_carries_no_code(
+    consumer: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An OS error raised with a message and no error code has no `strerror`:
+    the listing prints its message, never `unreadable: None`."""
+    bad = _write_import(consumer, IMPORT.encode())
+    read_text = Path.read_text
+
+    def fail_on_the_pointer(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.name == bad.name:
+            raise OSError("the volume went away")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_on_the_pointer)
+    code, said = _verb(["data", "list", "--imported"], capsys)
+    assert code != 0 and "final.csv.dvc is cut short or damaged: unreadable: the volume went away" in said
 
 
 @pytest.mark.parametrize("word", ["no", "NO", "on", "1:30"])
 @pytest.mark.parametrize("field", ["the producer's path", "the landed path"])
-@pytest.mark.xfail(strict=True, reason=_WORD)
 def test_listing_imports_reads_a_yaml_11_word_as_dvc_wrote_it(
     consumer: Path, capsys: pytest.CaptureFixture[str], field: str, word: str,
 ) -> None:
@@ -483,6 +509,11 @@ DAMAGED_LOCK_IMPORTS = {
     "stages as a number": b"stages: 3\n",
     "stages as a list": b"stages:\n- fetch\n",
     "deps as a number": b"stages:\n  fetch:\n    deps: 3\n",
+    "deps as a mapping": _LOCK_IMPORT.replace("    - path: data/raw.csv", "      path: data/raw.csv").encode(),
+    "deps as text": b"stages:\n  fetch:\n    deps: data/raw.csv\n",
+    "cut at the stage name": _cut(_LOCK_IMPORT, "  fetch:"),
+    "cut at deps": _cut(_LOCK_IMPORT, "    deps:"),
+    "a dep with no path": _LOCK_IMPORT.replace("    - path: data/raw.csv\n      md5", "    - md5").encode(),
     "cut at repo": _cut(_LOCK_IMPORT, "      repo:"),
     "no url": _LOCK_IMPORT.replace(f"        url: {PRODUCER}\n", "").encode(),
     "repo as text": _cut(_LOCK_IMPORT, "      repo:") + b" gone\n",
@@ -490,16 +521,16 @@ DAMAGED_LOCK_IMPORTS = {
     "Latin-1 bytes": _LOCK_IMPORT.replace("fetch.py", "f\xe9tch.py").encode("latin-1"),
     "UTF-16 from a Windows editor": _LOCK_IMPORT.encode("utf-16"),
 }
-_LOCK_SYMPTOM = {
-    "stages as a number": _RAW_SHAPE, "stages as a list": _RAW_SHAPE, "deps as a number": _RAW_SHAPE,
-    "cut at repo": _RAW_SHAPE, "no url": _NO_URL, "repo as text": _RAW_SHAPE,
-    "a tab for indentation": _RAW_YAML, "Latin-1 bytes": _RAW_BYTES, "UTF-16 from a Windows editor": _RAW_BYTES,
+
+
+_LOCK_GAPS = {
+    "cut at the stage name": "a dvc.lock cut at a stage name is skipped silently: the listing says no imports, exit 0",
+    "a dep with no path": "a dvc.lock import with no path is listed with an empty local path, exit 0",
 }
 
 
 @pytest.mark.parametrize("damage", [
-    pytest.param(d, marks=_xfail(_LOCK_SYMPTOM[d].replace("an import pointer", "a dvc.lock")))
-    if d in _LOCK_SYMPTOM else d for d in DAMAGED_LOCK_IMPORTS
+    pytest.param(d, marks=_xfail(_LOCK_GAPS[d])) if d in _LOCK_GAPS else d for d in DAMAGED_LOCK_IMPORTS
 ])
 def test_listing_imports_names_a_damaged_lock(consumer: Path, capsys: pytest.CaptureFixture[str], damage: str) -> None:
     """A damaged dvc.lock: the listing names it and exits non-zero, or, for a
@@ -509,6 +540,27 @@ def test_listing_imports_names_a_damaged_lock(consumer: Path, capsys: pytest.Cap
     assert "Traceback" not in said
     if damage not in ("empty", "plain text"):
         assert code != 0 and "dvc.lock" in said
+        assert "or move it aside, then run:\n" in said and "dvc repro" in said and "import again" not in said
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["plain", "json"])
+def test_listing_only_a_damaged_import_does_not_say_there_are_none(
+    consumer: Path, capsys: pytest.CaptureFixture[str], as_json: bool,
+) -> None:
+    """With nothing but a damaged pointer, the listing exits non-zero and
+    never says `no imports`, which would read as a project that has none.
+    `--json` still prints an array on stdout, with the file named on stderr.
+
+    Mutation: say `no imports` whatever was damaged -> the plain case reddens.
+    """
+    _write_import(consumer, DAMAGED_IMPORTS["no url"])
+    code = cli.main([*(["--json"] if as_json else []), "data", "list", "--imported"])
+    said = capsys.readouterr()
+    assert code != 0 and "final.csv.dvc" in said.err
+    if as_json:
+        assert json.loads(said.out) == []
+    else:
+        assert "no imports" not in said.out + said.err
 
 
 # ---------------------------------------------------------------------------
@@ -530,6 +582,8 @@ DAMAGED_MANIFESTS = {
     "an older schema": MANIFEST.replace('"2.0"', '"1.0"').encode(),
     "Latin-1 bytes": MANIFEST.replace("my_workspace", "m\xff_workspace").encode("latin-1"),
     "UTF-16 from a Windows editor": MANIFEST.encode("utf-16"),
+    "a value its type can't hold": MANIFEST.replace("enclave_name: my_workspace", "enclave_name: !!bool x").encode(),
+    "an impossible date": MANIFEST.replace("enclave_name: my_workspace", "enclave_name: 2023-02-30").encode(),
 }
 ENCLAVE_VERBS = {
     "list": ["enclave", "list"],
@@ -540,29 +594,11 @@ ENCLAVE_VERBS = {
 }
 
 
-_NOT_YAML = ("cut inside an entry", "an open bracket", "a tab for indentation", "a merge conflict")
 _NOT_UTF8_TEXT = ("Latin-1 bytes", "UTF-16 from a Windows editor")
 
 
-def _manifest_cell(damage: str, verb: str) -> Any:
-    """The cell, marked with what main does there today. `bump` names the
-    manifest for one read as YAML in the wrong shape; nothing else does."""
-    how = ("isn't YAML" if damage in _NOT_YAML else "isn't UTF-8" if damage in _NOT_UTF8_TEXT
-           else "is YAML in the wrong shape")
-    if verb in ("list", "remove", "package") or how == "isn't YAML":
-        symptom = f"an enclave manifest that {how} ends 'mintd enclave {verb}' in a traceback"
-    elif verb == "pull":
-        symptom = (f"an enclave manifest that {how} stops 'mintd enclave pull' with pydantic's or the codec's "
-                   "words, and the manifest isn't named")
-    elif how == "isn't UTF-8":
-        symptom = ("an enclave manifest that isn't UTF-8 stops 'mintd enclave bump' with the codec's words and a "
-                   "hint to check the producer's catalog entry, and the manifest isn't named")
-    else:
-        return pytest.param(damage, verb)
-    return pytest.param(damage, verb, marks=_xfail(symptom))
-
-
-@pytest.mark.parametrize(("damage", "verb"), [_manifest_cell(d, v) for d in DAMAGED_MANIFESTS for v in ENCLAVE_VERBS])
+@pytest.mark.parametrize("verb", list(ENCLAVE_VERBS))
+@pytest.mark.parametrize("damage", list(DAMAGED_MANIFESTS))
 def test_enclave_verb_names_the_damaged_manifest(
     consumer: Path, capsys: pytest.CaptureFixture[str], damage: str, verb: str,
 ) -> None:
@@ -576,11 +612,7 @@ def test_enclave_verb_names_the_damaged_manifest(
     assert manifest.read_bytes() == DAMAGED_MANIFESTS[damage]
 
 
-@pytest.mark.parametrize("damage", [
-    pytest.param(d, marks=_xfail("an enclave manifest that isn't UTF-8 ends 'mintd check' in a UnicodeDecodeError "
-                                 "traceback"))
-    if d in _NOT_UTF8_TEXT else d for d in DAMAGED_MANIFESTS
-])
+@pytest.mark.parametrize("damage", list(DAMAGED_MANIFESTS))
 def test_check_reports_the_damaged_manifest_as_a_finding(consumer: Path, damage: str) -> None:
     (consumer / "metadata.json").write_bytes(MINIMAL_METADATA.read_bytes())
     (consumer / "enclave_manifest.yaml").write_bytes(DAMAGED_MANIFESTS[damage])

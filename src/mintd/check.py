@@ -1568,16 +1568,16 @@ def _consumer_findings_from_enclave_manifest(
         return []
 
     # Lazy import to break the check.py ↔ enclave.py cycle.
-    from .enclave import EnclaveManifest, subscription_label
+    from .enclave import EnclaveManifest, InvalidEnclaveManifest, subscription_label
 
     try:
         manifest = EnclaveManifest.load(manifest_path)
-    except (ValidationError, yaml.YAMLError) as e:
+    except InvalidEnclaveManifest as e:
         return [
             CheckFinding(
                 severity="error",
                 section="consumer",
-                message=f"enclave_manifest.yaml invalid: {e}",
+                message=f"enclave_manifest.yaml invalid: {e.detail}",
                 source=manifest_path,
                 kind="invalid_manifest",
             )

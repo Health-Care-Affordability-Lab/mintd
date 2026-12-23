@@ -10,6 +10,7 @@ import yaml
 
 from pydantic import ValidationError
 
+from mintd._dvc_state import load12
 from mintd.imports import DataDependency, NotAnImportError, scan_imports
 
 FIXTURES = Path(__file__).parent / "fixtures" / "dvc_files"
@@ -260,8 +261,8 @@ def test_a_null_or_absent_rev_lock_reads_as_an_empty_pin(
 
 @pytest.mark.parametrize(
     ("written", "yaml_reads_it_as"),
-    [("4171780", 4171780), ("0123456", 42798)],
-    ids=["decimal", "octal"],
+    [("4171780", 4171780), ("0123456", 123456)],
+    ids=["decimal", "leading-zero"],
 )
 def test_an_unquoted_numeric_rev_lock_is_refused_not_guessed(
     tmp_path: Path, written: str, yaml_reads_it_as: int
@@ -274,26 +275,26 @@ def test_an_unquoted_numeric_rev_lock_is_refused_not_guessed(
     `str` field raised a raw pydantic `ValidationError` out of `scan_imports`
     into every caller -- `check`, `release`, `register`, `data list`.
 
-    `str()`-ing it looks like the obvious repair and is a trap: YAML 1.1
-    resolves a leading-zero, all-0-to-7 value as OCTAL, so a user who shortens
-    a pin to `0123456` hands mintd 42798 and the digits they typed are gone
-    before this code runs. `str()` would mint `"42798"` -- a different pin,
-    the right shape, no warning -- and `check` would then compare the import
-    against the wrong revision and call it up to date. The two ids below are
-    the same hand-edit; only one of them survives a round trip, and nothing at
-    this layer can tell them apart.
+    `str()`-ing it looks like the obvious repair and is a trap: YAML 1.2,
+    which dvc and this reader use, reads a leading-zero value as a decimal
+    number, so a user who shortens a pin to `0123456` hands mintd 123456 and
+    the zero they typed is gone before this code runs. `str()` would mint
+    `"123456"` -- a different pin, the right shape, no warning -- and `check`
+    would then compare the import against the wrong revision and call it up to
+    date. The two ids below are the same hand-edit; only one of them survives a
+    round trip, and nothing at this layer can tell them apart.
 
     So both read as the empty pin `check` already refuses with `pin_missing`.
     The cost is that a hand-edited all-digit pin needs quotes; the gain is that
     a wrong pin can never be silent.
 
-    Mutation: `contract_pin=str(value)` in `_pin` -> the octal case reads
-    "42798" and this test fails.
+    Mutation: `contract_pin=str(value)` in `_pin` -> the leading-zero case
+    reads "123456" and this test fails.
     """
     # Raw YAML, unquoted, because the bytes on disk are the input: a
     # `safe_dump` of the equivalent dict would quote the value and hide
     # whether it ever reaches the parser as an int at all.
-    assert yaml.safe_load(f"rev_lock: {written}")["rev_lock"] == yaml_reads_it_as
+    assert load12(f"rev_lock: {written}")["rev_lock"] == yaml_reads_it_as
 
     _write(
         tmp_path / "data" / "imports" / "core_rows.dvc",
