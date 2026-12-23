@@ -1559,7 +1559,8 @@ def test_a_force_pull_killed_before_the_new_copy_moves_in_keeps_the_old_one_asid
 
     Mutations: main's clear-then-move -> red; missing_downloads or package
     checking only the version folder -> red; the warning naming the version
-    folder, or not the copy aside -> red; package saying "missing dir" -> red.
+    folder, or not the copy aside -> red; package saying "missing dir" -> red;
+    the closing line leaving out a pull that didn't finish -> red.
     """
     from mintd.enclave import InvalidTransferManifest
     from tests._fakes.reporter import RecordingReporter
@@ -1574,6 +1575,8 @@ def test_a_force_pull_killed_before_the_new_copy_moves_in_keeps_the_old_one_asid
     assert [d.output for d in missing_downloads(manifest_path=m_path)] == ["data/o1"]
     (said,) = [msg for _, msg in rep.events_of("warn") if "data/o1" in msg]
     assert f"({folder / 'o1'})" in said and str(_aside(folder, "o1")) in said, said  # native paths, as on Windows
+    (closing,) = [msg for _, msg in rep.events_of("warn") if "missing on disk —" in msg]
+    assert "a pull that didn't finish" in closing, closing
     with pytest.raises(InvalidTransferManifest, match="missing output: .*o1"):
         _shipped(m_path, tmp_path)
 
