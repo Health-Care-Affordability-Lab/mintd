@@ -6,11 +6,20 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from tests.stories import run_recall as rr
+
+
+@pytest.fixture(autouse=True)
+def _free_space_is_not_this_files_concern(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runner refuses to build with under 4 GiB free, but none of these tests builds anything. Without this,
+    a machine whose disk is filling (other test runs' temporary folders, say) turns every test that reaches `_run`
+    red. The guard itself is held by its own test below."""
+    monkeypatch.setattr(rr, "MIN_FREE", 0)
 
 
 def _junit(tmp_path: Path, *cases: str) -> Path:
@@ -254,6 +263,14 @@ def test_a_subset_of_rows_or_an_errored_row_gets_no_bar_verdict() -> None:
     assert "rows errored: no bar verdict" in rr.recall_line(past, {r.fix for r in past[1:]}, {past[0].fix})
 
 
+def test_a_run_with_too_little_free_space_stops_before_building(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation that turns it red: the free-space check dropped from `_run`, or not compared with MIN_FREE."""
+    monkeypatch.setattr(rr, "MIN_FREE", 2**62)  # more than any disk has
+    monkeypatch.setattr(rr, "build_mintd", lambda *a, **kw: pytest.fail("built with too little free space"))
+    with pytest.raises(SystemExit, match="GiB free where builds go"):
+        rr._run("HEAD", None, (), strict=True)
+
+
 def test_the_run_stops_when_the_tree_is_no_longer_the_commit_it_names(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutation that turns it red: `_unchanged` not comparing HEAD, or not reading the status."""
     answers = {"rev-parse": "b" * 40, "status": ""}
@@ -276,10 +293,21 @@ def test_a_run_past_its_wall_limit_stops_pytest_and_leaves_no_folder(tmp_path: P
     fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     fake.chmod(0o755)
     stub = tmp_path / "python"
-    stub.write_text(f'#!/bin/sh\ntrap "echo stopped > {tmp_path / "mark"}; exit 2" INT\nsleep 30 &\nwait\n',
+    ready = tmp_path / "ready"
+    stub.write_text(f'#!/bin/sh\ntrap "echo stopped > {tmp_path / "mark"}; exit 2" INT\n: > {ready}\nsleep 30 &\nwait\n',
                     encoding="utf-8")
     stub.chmod(0o755)
     (tmp_path / "tmp").mkdir()
+
+    class Popen(subprocess.Popen):
+        def wait(self, timeout: float | None = None) -> int:
+            # The wall limit starts once the fake has its trap set: on a busy machine the shell can take longer
+            # than the limit to get there, and an untrapped Ctrl-C then kills it before it notes anything.
+            while not ready.exists() and self.poll() is None:
+                time.sleep(0.01)
+            return super().wait(timeout)
+
+    monkeypatch.setattr(rr.subprocess, "Popen", Popen)
     monkeypatch.setattr(rr, "build_mintd", lambda rev, root, patch=None: fake)
     monkeypatch.setattr(rr.sys, "executable", str(stub))
     monkeypatch.setattr(rr.tempfile, "tempdir", str(tmp_path / "tmp"))
