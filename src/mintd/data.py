@@ -350,7 +350,7 @@ def import_product(
                 # guard the old branch carried: without it a forced import
                 # destroys a stray unrelated directory that shares the name.
                 with (
-                    _pointer_put_back(target_dvc, previous, staged, registry_git_ops, reporter),
+                    _pointer_put_back(target_dvc, previous, staged, registry_git_ops, reporter) as landed,
                     _payload_backup(dest, engage=force and target_dvc.exists(), name=name),
                 ):
                     written = dvc_ops.import_(
@@ -395,6 +395,7 @@ def import_product(
                             raise
                     produced.append(Path(_where(written, cwd)))
                     new_dest, created_dirs = None, []
+                    landed.append(True)
     except BaseException as exc:
         # The failing output's empty folders, after its own rollback above.
         # Folders only: a file is never deleted here, whoever wrote it (a
@@ -491,30 +492,34 @@ def _restore_index(
 def _pointer_put_back(
     pointer: Path, previous: bytes | None, staged: dict[str, str] | None, git_ops: RegistryGitOps | None,
     reporter: Reporter | None,
-) -> Iterator[None]:
+) -> Iterator[list[bool]]:
     """Put ``pointer`` back to ``previous``, and git's index to ``staged``, if the body raises: one dance for `bump`
-    and for `import --force`. Nothing for a fresh import, which has no ``previous``.
+    and for `import --force`. Nothing for a fresh import, which has no ``previous``, nor once the body has put
+    something in the list it is given, its last step: a Ctrl-C while the old copy is deleted keeps the new import.
 
     Goes OUTSIDE `_payload_backup`: the old files go back first, which clears the partial download that may have
     filled the disk. Written only when dvc changed it, and through a temporary file and a rename, so a write that
     fails leaves the pointer whole. Such a failure is a warning: the error the user sees is the import's own."""
     pin = DataDependency.from_dvc_file(pointer).contract_pin if previous is not None else ""
+    landed: list[bool] = []
     try:
-        yield
+        yield landed
     except BaseException:
-        if previous is None:
+        if previous is None or landed:
             raise
         try:
             if not pointer.is_file() or pointer.read_bytes() != previous:
-                # Text and back, byte for byte, as `write_tree`; at what a link points to, or the link would go.
-                _atomic_write_text(Path(os.path.realpath(pointer)), previous.decode("utf-8", "surrogateescape"),
-                                   newline="", errors="surrogateescape")
-        except OSError as exc:
+                # Text and back, byte for byte; at what a link points to, or the link would go.
+                _atomic_write_text(Path(os.path.realpath(pointer)), previous.decode("utf-8"), newline="")
+        except (OSError, KeyboardInterrupt) as exc:
             if reporter is not None:
-                back = (f"put back the one git has: git checkout -- {shlex.quote(str(pointer))}"
+                # HEAD's copy, not the staged one: that is dvc's new pointer if the index can't be put back either.
+                back = (f"take the committed one: git checkout HEAD -- {shlex.quote(str(pointer))}"
                         if pointer.name in (staged or {}) else f"import again with {f'--rev {pin} ' if pin else ''}--force")
-                reporter.warn(f"could not put {pointer} back as it was ({exc}). The files beside it are the old ones. "
-                              f"Once that is fixed, {back}")
+                reporter.warn(f"could not put {pointer} back as it was ({str(exc) or 'interrupted'}). The files beside "
+                              f"it are the old ones. To get it back, {back}")
+            if isinstance(exc, KeyboardInterrupt):
+                raise
         finally:
             _restore_index(git_ops, pointer, staged, reporter)
         raise
@@ -1610,7 +1615,7 @@ def bump_import(
     previous = dvc_source.read_bytes()
     staged = _index_entries(registry_git_ops, dvc_source)
     with (
-        _pointer_put_back(dvc_source, previous, staged, registry_git_ops, reporter),
+        _pointer_put_back(dvc_source, previous, staged, registry_git_ops, reporter) as landed,
         _payload_backup(dest, engage=dvc_source.exists(), name=name),
     ):
         dvc_path = dvc_ops.import_(
@@ -1626,6 +1631,7 @@ def bump_import(
         if not _landed_a_file(dest):
             _require_deliverable(dep.producer_repo, target, dvc_path, name=name, force=True,
                                  rev_requested=False, retry="re-run this import with --bump")
+        landed.append(True)
     return BumpResult(
         changed=True, old_pin=dep.contract_pin, new_pin=head_sha, dvc_path=dvc_path,
     )

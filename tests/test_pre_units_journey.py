@@ -1134,6 +1134,52 @@ def test_import_succeeds_on_a_plain_rerun_once_the_producer_fixes_it(
     assert _imported_bytes(consumer, PRIMARY_OUT) == b"v1\n"
 
 
+@pytest.mark.parametrize("flag", ["--bump", "--force"])
+def test_the_printed_way_back_takes_the_committed_pointer(payload_journey, capsys, monkeypatch, flag) -> None:
+    """The pointer can't be put back, and neither can git's index, so the
+    rejected pointer dvc's autostage staged stays staged. The printed command,
+    run as printed once the disk has room, still brings the old pointer back.
+
+    Mutation: print `git checkout -- <pointer>` -> it takes the staged copy.
+    """
+    import errno
+
+    producer, consumer, register = payload_journey
+    monkeypatch.setenv("COLUMNS", "10000")  # one line per warning
+    _autostage(consumer)
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v1\n"}})
+    register()
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    _git(["commit", "-q", "-m", "import v1"], cwd=consumer)
+    pointer, lock = _import_dir(consumer) / "final.dvc", consumer / ".git" / "index.lock"
+    old = pointer.read_bytes()
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v2\n"}}, message="v2 payload")
+    _set_version_aware(producer, True)
+    _drain(capsys)
+    real = os.replace
+
+    def full(src, dst, **kwargs) -> None:
+        if Path(dst).name == pointer.name:
+            lock.touch()  # git can't write its index from here on either
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(src, dst, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "replace", full)
+        rc = cli.main(["data", "import", PRODUCT, flag])
+    lock.unlink()
+    out = _drain(capsys)
+
+    assert rc == 1, out
+    assert "cannot be delivered" in out and "could not restore git's index" in out, out
+    assert pointer.read_bytes() != old
+    [warning] = [line for line in out.splitlines() if "git checkout" in line]
+    subprocess.run(shlex.split(warning[warning.index("git checkout"):]), check=True, cwd=consumer)
+    assert pointer.read_bytes() == old
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"v1\n"
+    assert _git(["status", "--porcelain"], cwd=consumer).strip() == ""
+
+
 def test_forced_reimport_that_lands_nothing_keeps_the_previous_import(
     payload_journey, capsys
 ) -> None:

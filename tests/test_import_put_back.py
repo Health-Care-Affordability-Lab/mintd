@@ -10,7 +10,9 @@ from __future__ import annotations
 import errno
 import io
 import json
+import os
 import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -195,10 +197,11 @@ def test_a_pointer_that_cannot_be_put_back_is_named_and_left_whole(project, full
         assert f"--rev {PIN} --force" in message
 
 
-def test_ctrl_c_while_the_pointer_goes_back_still_restores_the_index(project, monkeypatch) -> None:
-    """Mutation: restore the index outside `finally` -> the rejected pointer stays staged."""
-    import os
+def test_ctrl_c_while_the_pointer_goes_back_warns_and_restores_the_index(project, monkeypatch) -> None:
+    """The old files are back and the pointer is not, so the same warning says so.
 
+    Mutations: restore the index outside `finally` -> the rejected pointer stays staged; warn on `OSError` only ->
+    no warning; print the bare exception -> empty brackets; swallow the interrupt -> the import's error instead."""
     old, real = project.state(), os.replace
 
     def interrupted(src: Any, dst: Any, **kwargs: Any) -> None:
@@ -211,6 +214,38 @@ def test_ctrl_c_while_the_pointer_goes_back_still_restores_the_index(project, mo
         project.run(_Dvc("after"))
 
     assert project.state()[1:] == old[1:]
+    [(_, message, *_rest)] = project.reporter.events_of("warn")
+    assert project.pointer.name in message and "(interrupted)" in message and "git checkout HEAD -- " in message
+
+
+def test_ctrl_c_while_the_old_copy_is_deleted_keeps_the_new_import(project, monkeypatch) -> None:
+    """The new files landed, so the new pointer stays, on disk and in git's index.
+
+    Mutation, one for each verb: drop its `landed.append(True)` -> the old pointer is beside the new files."""
+    real = shutil.rmtree
+
+    def interrupted(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path).name.endswith(".mintd-bump-backup"):
+            raise KeyboardInterrupt
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", interrupted)
+    wrote: list[bytes] = []
+
+    class _Lands(_FakeDvcOps):
+        def import_(self, **kwargs: Any) -> Path:  # type: ignore[override]
+            pointer = super().import_(**kwargs)
+            _git(["add", "--", pointer.name], cwd=pointer.parent)  # core.autostage
+            wrote.append(pointer.read_bytes())
+            return pointer
+
+    with pytest.raises(KeyboardInterrupt):
+        project.run(_Lands())
+
+    assert (project.dest / "payload").is_file()
+    assert [project.pointer.read_bytes()] == wrote
+    assert _git(["diff", "--name-only"], cwd=project.root) == "", "git's index holds the new pointer"
+    assert not [e for e in project.reporter.events_of("warn") if "could not" in e[1]]
 
 
 def test_a_backup_an_earlier_run_left_is_refused_and_nothing_changes(project) -> None:
