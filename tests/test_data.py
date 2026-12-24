@@ -615,8 +615,7 @@ def test_bump_leaves_alone_an_import_gitignore_hides(tmp_path: Path, path) -> No
     """dvc reads no pointer under a folder `.gitignore` excludes, so pull skips that import, and the bump must not
     act on what pull never reads. The ignore sits above the folder the lookup walks, which must still honour it.
 
-    The error says the import is there and what hides it, and prints a git command that names the rule, for a
-    tracked file too.
+    The error names the hidden pointer, and prints a git command that names the rule, for a tracked file too.
 
     Mutations: put `rglob` back in `_imports_index` -> the bump runs dvc; drop the hidden-pointer arm -> "not
     imported"; drop `--no-index` from the command -> git says nothing about a tracked file."""
@@ -641,8 +640,8 @@ def test_bump_leaves_alone_an_import_gitignore_hides(tmp_path: Path, path) -> No
     assert fake.calls == []
     assert dvc_path.read_bytes() == before
     message, hint = str(refused.value), refused.value.hint or ""
-    assert "'core_rows' is imported" in message and "not imported" not in message
-    assert ".gitignore hides" in message and dvc_path.relative_to(tmp_path).as_posix() in message
+    assert message.startswith("'core_rows' has no import that dvc reads: .gitignore hides ")
+    assert dvc_path.relative_to(tmp_path).as_posix() in message
     command = shlex.split(hint.rpartition(": ")[2])
     assert command[:2] == ["git", "check-ignore"]
     assert ".gitignore:1:/data/imports/core_rows/" in _git(command[1:], cwd=tmp_path)

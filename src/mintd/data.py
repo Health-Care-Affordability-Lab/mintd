@@ -1865,7 +1865,7 @@ def _resolve_import_source(
         namespace = _namespace_by_scan(imports_root, name)
     index = _imports_index(imports_root / namespace, name=name)
     if not index and (hidden := [imports_root / namespace / p for p in gitignored_pointers(imports_root / namespace)]):
-        raise ImportNotFound(f"{name!r} is imported, but .gitignore hides {_named(hidden, project_path)}, so dvc skips it",
+        raise ImportNotFound(f"{name!r} has no import that dvc reads: .gitignore hides {_named(hidden, project_path)}",
                              hint="remove or narrow the ignore rule, then re-run; this command names its file and line: "
                                   f"git check-ignore -v --no-index -- {shlex.quote(_shown(hidden[0], project_path))}")
 
