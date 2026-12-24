@@ -2512,7 +2512,7 @@ def test_a_bucket_run_stops_before_writing_when_its_key_may_list_versions(tmp_pa
     finally:
         server.shutdown()
     out = got.stdout + got.stderr
-    assert got.returncode == 1 and out.count("may list versions") >= 3 and "3 errors" in out, out[-4000:]
+    assert got.returncode == 1 and out.count("may list versions") >= 4 and "4 errors" in out, out[-4000:]
     assert written == 0
     assert "ListObjectVersions" in out and not any(v in out for v in ("AKIASTORYTEST", "story-test-secret")), out
 

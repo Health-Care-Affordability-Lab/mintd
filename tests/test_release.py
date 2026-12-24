@@ -33,7 +33,7 @@ from mintd.release import (
 from tests._enclave_fixtures import client_with_demo_map, stage_enclave_manifest
 from tests._fakes.registry_git_ops import _FakeRegistryGitOps
 from tests._harness.git import _git
-from tests.test_check_remote_and_staged import _broken, _commit, _folder_pointer, _Heads, _pushed
+from tests.test_check_remote_and_staged import _broken, _commit, _folder_pointer, _Heads, _pin_other_bytes, _pushed
 from tests.test_check_remote_and_staged import s3  # noqa: F401  (the versioned bucket behind `check --remote`)
 
 MINIMAL = Path(__file__).parent / "fixtures" / "metadata_v2_minimal.json"
@@ -511,6 +511,19 @@ def test_a_version_s3_doesnt_hold_stops_the_release_before_any_write(tmp_path: P
     with pytest.raises(ReleaseBlocked) as raised:
         _release(proj)
     assert {f.kind for f in raised.value.findings} == {"remote_pin_missing"}
+    assert _head(proj) == before and _branches(proj) == _branches(origin) == ["main"]
+
+
+def test_a_version_of_another_size_sent_in_parts_stops_the_release(tmp_path: Path, s3) -> None:  # noqa: F811
+    """Only its checksum can't be compared; its size can. Mutation: compare the size only for a version sent in one
+    piece -> released, red."""
+    proj, seam, bucket, files = _pushed(tmp_path, s3)
+    _pin_other_bytes(proj, seam, bucket, files, in_parts=True)
+    origin = _origin(tmp_path, proj)
+    before = _head(proj)
+    with pytest.raises(ReleaseBlocked) as raised:
+        _release(proj)
+    assert {f.kind for f in raised.value.findings} == {"remote_pin_wrong_bytes"}
     assert _head(proj) == before and _branches(proj) == _branches(origin) == ["main"]
 
 

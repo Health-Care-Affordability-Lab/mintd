@@ -332,21 +332,24 @@ class CacheHashes:
 def prove(entry: Entry, verdict: HeadVerdict, cache: CacheHashes) -> str:
     """Does S3's version hold the bytes ``entry`` records?
 
-    ``ok``: proven. ``wrong_bytes``: a single-part ETag that isn't the md5.
+    ``ok``: proven. ``wrong_bytes``: a single-part ETag that isn't the md5, or
+    a multipart version of another size than the recorded one.
     ``unproven``: multipart and the cache can't settle it (no cache file, or a
     recomputed ETag that differs, which other chunking of the same bytes would
     also give). ``size_only``: multipart, no cache file, and the size matches
     the recorded one; an allowance, never a proof.
     Anything but ``found`` is returned as the verdict's own kind.
 
-    A single-part ETag equal to the md5, or a recomputed multipart ETag equal
-    to S3's, already pins the size, so size matters only for the allowance.
+    A single-part ETag equal to the md5 already pins the size, so size matters
+    only for a multipart version.
     """
     if verdict.kind != "found":
         return verdict.kind
     etag = (verdict.etag or "").strip('"')
     if "-" not in etag:
         return "ok" if etag == entry.md5 else "wrong_bytes"
+    if None not in (entry.size, verdict.size) and entry.size != verdict.size:
+        return "wrong_bytes"
     if cache.holds(entry.md5):
         cached = cache.get(entry.md5)
         return "ok" if cached is not None and cached[1] == etag else "unproven"

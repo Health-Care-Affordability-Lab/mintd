@@ -35,6 +35,7 @@ from tests._dvc_fixtures import (
 )
 from tests._fakes.dvc_ops import _FakeDvcOps
 from tests._harness.git import _git
+from tests.test_import_rescue import _put_multipart
 
 
 @pytest.fixture
@@ -2353,13 +2354,18 @@ def test_check_a_rewritten_folder_stays_in_the_check_when_the_push_restores_head
     assert "data/final/b.csv" in err and "✓" not in err
 
 
-def test_check_an_untouched_pin_holding_other_bytes_fails(moto_push, tmp_path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("in_parts", [False, True], ids=["one-piece", "in-parts-another-size"])
+def test_check_an_untouched_pin_holding_other_bytes_fails(moto_push, tmp_path, monkeypatch, capsys, in_parts) -> None:
     """S3 didn't answer for the pin before the push, so repair left it; the
     check after the push finds it holds other bytes."""
     from botocore.awsrequest import AWSResponse
 
     dvc, s3, bucket = moto_push
-    bad = s3.put_object(Bucket=bucket, Key=KEY, Body=b"other bytes")["VersionId"]
+    if in_parts:
+        _put_multipart(s3, bucket, KEY, b"other bytes")
+    else:
+        s3.put_object(Bucket=bucket, Key=KEY, Body=b"other bytes")
+    bad = s3.head_object(Bucket=bucket, Key=KEY)["VersionId"]
     proj = _moto_producer(tmp_path, s3, cloud={"storage": {"etag": _bytes_md5(b"x-data\n"), "version_id": bad}})
     monkeypatch.chdir(proj)
     first = {"done": False}

@@ -25,6 +25,7 @@ from mintd import cli
 from mintd._registry_git_ops import GitOpError
 from mintd.check import check_project, check_staged
 from tests._dvc_fixtures import REMOTE, stage_dvc_project
+from tests.test_import_rescue import _put_multipart
 
 LAYOUTS = ["at-the-repo-root", "below-the-repo-root"]
 
@@ -219,13 +220,30 @@ def test_remote_names_a_version_that_is_not_at_its_key(pushed) -> None:
     assert finding.hint == "mintd data push re-attaches or re-uploads them"  # the working tree is wrong too
 
 
-def test_remote_names_a_version_that_holds_other_bytes(pushed) -> None:
-    proj, seam, bucket, files = pushed
-    other = seam.moto.put_object(Bucket=bucket, Key="lab/p/data/final/a.csv", Body=b"z\n")
-    _folder_pointer(proj, "final", {"a.csv": (files["a.csv"][0], other["VersionId"]), "b.csv": files["b.csv"]})
+def _pin_other_bytes(proj: Path, seam: _S3, bucket: str, files: dict, *, in_parts: bool) -> None:
+    """Pin a.csv, 2 bytes, to a version holding another file: 2 bytes sent in one piece, or 3 sent in parts, whose
+    ETag is no md5."""
+    key = "lab/p/data/final/a.csv"
+    if in_parts:
+        _put_multipart(seam.moto, bucket, key, b"zz\n")
+    else:
+        seam.moto.put_object(Bucket=bucket, Key=key, Body=b"z\n")
+    other = seam.moto.head_object(Bucket=bucket, Key=key)["VersionId"]
+    _folder_pointer(proj, "final", {"a.csv": (files["a.csv"][0], other), "b.csv": files["b.csv"]})
     _commit(proj)
+
+
+@pytest.mark.parametrize("in_parts", [False, True], ids=["one-piece", "in-parts-another-size"])
+def test_remote_names_a_version_that_holds_other_bytes(pushed, in_parts: bool) -> None:
+    """S3's checksum shows it for a version sent in one piece, and the size for one sent in parts.
+
+    Mutation: compare the size only for a version sent in one piece -> in parts, a warning and exit 0, red.
+    """
+    proj, seam, bucket, files = pushed
+    _pin_other_bytes(proj, seam, bucket, files, in_parts=in_parts)
     (finding,) = _remote(check_project(proj, remote=True))
-    assert finding[:2] == ("error", "remote_pin_wrong_bytes") and "data/final/a.csv" in finding[2]
+    assert finding[:2] == ("error", "remote_pin_wrong_bytes") and "holds other bytes: data/final/a.csv" in finding[2]
+    assert cli.main(["check", "--remote", str(proj)]) == 1
 
 
 def test_remote_names_a_null_version(pushed) -> None:
@@ -245,24 +263,28 @@ def _raise(exc: Exception):
     raise exc
 
 
-@pytest.mark.parametrize("answer, why", [
+@pytest.mark.parametrize("answer, sized, why", [
     (lambda head: _raise(ClientError({"Error": {"Code": "InvalidArgument"},
                                       "ResponseMetadata": {"HTTPStatusCode": 400}}, "HeadObject")),
-     "S3 gave no clear answer for its recorded version"),
-    (lambda head: {**head(), "ETag": '"0123-2"', "ContentLength": 99},
-     "its multipart upload can't be proven without the file in the cache"),
-    (lambda head: {**head(), "ETag": '"0123-2"'}, "its multipart upload matches by size only"),
+     True, "S3 gave no clear answer for its recorded version"),
+    (lambda head: {**head(), "ETag": '"0123-2"'},
+     False, "its multipart upload can't be proven without the file in the cache"),
+    (lambda head: {**head(), "ETag": '"0123-2"'}, True, "its multipart upload matches by size only"),
 ], ids=["inconclusive", "unproven", "size_only"])
-def test_remote_names_a_pin_s3_cant_settle(pushed, answer, why: str) -> None:
+def test_remote_names_a_pin_s3_cant_settle(pushed, answer, sized: bool, why: str) -> None:
     """S3 gives an error that maps to nothing: the version is unproven, an
-    error. A multipart ETag with the file not in the cache (a.csv's 2 bytes:
-    by size only when S3's size matches) is a warning: the version is there,
-    and nothing proves its bytes wrong, nor right.
+    error. A multipart ETag with the file not in the cache (by size only when
+    the pointer records its size) is a warning: the version is there, and
+    nothing proves its bytes wrong, nor right.
 
     Mutations: drop a verdict -> nothing reported, red; change one's
     severity or kind -> red.
     """
     proj, seam, *_ = pushed
+    if not sized:
+        pointer = proj / "data" / "final.dvc"
+        pointer.write_text(pointer.read_text().replace("    size: 2\n", ""))
+        _commit(proj)
     seam.client = _Heads(seam.moto, lambda kw, head: answer(head) if kw["Key"].endswith("/a.csv") else head())
     severity = "error" if why.startswith("S3 gave") else "warning"
     # A multipart verdict has its own kind: release passes it on the version ID, never an inconclusive one.
