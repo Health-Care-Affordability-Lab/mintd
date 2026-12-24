@@ -1047,15 +1047,17 @@ def test_push_refuses_a_pointer_in_scope_that_does_not_parse_before_any_upload(
 
 
 @pytest.mark.parametrize("encoding", ["utf-16", "latin-1"])
+@pytest.mark.parametrize("named", [[], ["data/final.dvc"]], ids=["everything", "one-target"])
 def test_push_refuses_a_metadata_json_that_is_not_utf8_before_any_upload(
     push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str], encoding: str,
+    capsys: pytest.CaptureFixture[str], named: list[str], encoding: str,
 ) -> None:
     """A Windows editor can save metadata.json as UTF-16 or Latin-1. The push
     uploaded everything, then crashed on the file before it committed the
     pointers, so S3 held versions no commit named.
 
-    Mutation: drop the read at the top of `data_push` -> dvc runs, red.
+    Mutations: drop the read at the top of `data_push` -> dvc runs, red; read the file only for a push that names
+    nothing -> one-target red.
     """
     proj = _producer(tmp_path)
     meta = proj / "metadata.json"
@@ -1064,15 +1066,15 @@ def test_push_refuses_a_metadata_json_that_is_not_utf8_before_any_upload(
     monkeypatch.chdir(proj)
     _rewrites_like_dvc(push_clients, monkeypatch)
 
-    assert cli.main(["data", "push"]) == 1
+    assert cli.main(["data", "push", *named]) == 1
     assert "error: metadata.json must be UTF-8 text hint: save it again as UTF-8, without a BOM" in _err(capsys)
     assert push_clients.push_calls == []
     assert _git(["status", "--porcelain"], cwd=proj) == ""
 
 
 @pytest.mark.parametrize("change", [
-    lambda text: "\ufeff" + text, lambda text: text[:-5], lambda text: "[" * 5000, None,
-], ids=["utf8-with-a-bom", "broken-json", "nested-too-deep", "missing"])
+    lambda text: "\ufeff" + text, lambda text: text[:-5], lambda text: "[" * 5000, "missing", "a-folder",
+], ids=["utf8-with-a-bom", "broken-json", "nested-too-deep", "missing", "a-folder"])
 def test_push_goes_ahead_whatever_else_is_wrong_with_metadata_json(
     push_clients: _FakeDvcOps, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str], change,
@@ -1082,15 +1084,19 @@ def test_push_goes_ahead_whatever_else_is_wrong_with_metadata_json(
     deeply for Python to parse crashed it after the upload.
 
     Mutations: parse the file in `data_push` -> the first three red; let its
-    OSError through -> missing red; let `_read_metadata_storage` raise the
-    RecursionError -> nested-too-deep red.
+    OSError through -> missing red, or only a missing file's -> a-folder red;
+    let `_read_metadata_storage` raise the RecursionError -> nested-too-deep
+    red.
     """
     proj = _producer(tmp_path)
     meta = proj / "metadata.json"
-    if change is None:
-        meta.unlink()
-    else:
+    if callable(change):
         meta.write_text(change(meta.read_text(encoding="utf-8")), encoding="utf-8")
+    else:
+        meta.unlink()
+        if change == "a-folder":
+            meta.mkdir()
+            (meta / "notes.txt").write_text("not a file mintd can read\n", encoding="utf-8")
     _commit_all(proj, "metadata.json changed")
     monkeypatch.chdir(proj)
     _rewrites_like_dvc(push_clients, monkeypatch)
