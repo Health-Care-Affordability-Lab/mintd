@@ -1130,3 +1130,67 @@ def test_a_zero_file_folder_out_and_a_file_out_keep_their_rules(tmp_path: Path) 
     assert outs_materialized(tmp_path, [file_out]) is False
     (tmp_path / "data" / "a.csv").write_text("a")
     assert outs_materialized(tmp_path, [file_out]) is True
+
+
+def _only_these_folders_ignored(monkeypatch, *folders: Path) -> None:
+    """Make git's library answer as a dulwich does that reads each path by pattern alone: the named folders are
+    ignored, and nothing under them inherits it (what a `!` line that re-includes their children gives)."""
+    from scmrepo.git import Git
+
+    ignored = {os.path.realpath(f) + os.sep for f in folders}
+    monkeypatch.setattr(Git, "is_ignored", lambda self, path: os.fspath(path) in ignored)
+
+
+@pytest.mark.parametrize("start", ["data/imports", "data/imports/data_foo", "data/imports/data_foo/data"])
+def test_a_walk_from_below_the_root_reads_an_ignored_folder_above_it(tmp_path: Path, monkeypatch, start: str) -> None:
+    """DVC walks down from its root and never reads below a folder it ignores, so a walk that starts in or under
+    that folder finds what DVC never reads unless it asks about the folders above it too.
+
+    Mutation: delete the climb in `_walk_pointers` -> the two starts at and under `data_foo` list the pointer."""
+    from mintd._dvc_state import discover_all_outs, gitignored_pointers
+    from tests._harness.git import _git
+
+    _git(["init", "-q", "-b", "main"], cwd=tmp_path)
+    (tmp_path / ".dvc").mkdir()
+    write_pointer(tmp_path, "data/imports/data_foo/data/final", files={"a.csv": "v-1"})
+    _only_these_folders_ignored(monkeypatch, tmp_path / "data" / "imports" / "data_foo")
+
+    assert discover_all_outs(tmp_path) == []
+    assert discover_all_outs(tmp_path / start) == []
+    assert [Path(p).name for p in gitignored_pointers(tmp_path / start)] == ["final.dvc"]
+
+
+def test_a_walk_from_below_the_root_agrees_with_the_walk_from_the_root(tmp_path: Path) -> None:
+    """With git's real library: a pointer under a folder `.gitignore` excludes, whose children a `!` line
+    re-includes, is hidden from every start; one no rule touches is listed from every start."""
+    from mintd._dvc_state import discover_all_outs
+    from tests._harness.git import _git
+
+    _git(["init", "-q", "-b", "main"], cwd=tmp_path)
+    (tmp_path / ".dvc").mkdir()
+    imports = tmp_path / "data" / "imports"
+    write_pointer(tmp_path, "data/imports/data_foo/data/final", files={"a.csv": "v-1"})
+    write_pointer(tmp_path, "data/imports/data_bar/data/final", files={"a.csv": "v-1"})
+    (imports / ".gitignore").write_text("data_foo\n!data_foo/data/\n!data_foo/data/*.dvc\n")
+
+    assert discover_all_outs(tmp_path) == ["data/imports/data_bar/data/final.dvc"]
+    assert discover_all_outs(imports) == ["data_bar/data/final.dvc"]
+    assert discover_all_outs(imports / "data_foo") == discover_all_outs(imports / "data_foo" / "data") == []
+    assert discover_all_outs(imports / "data_bar") == ["data/final.dvc"]
+
+
+def test_a_walk_from_a_dvc_root_asks_about_no_folder_above_it(tmp_path: Path, monkeypatch) -> None:
+    """A DVC project nested in a folder the outer git repository ignores: DVC, run there, starts at that project's
+    root and never asks about it, so its pointers are read.
+
+    Mutation: let the climb pass the folder holding `.dvc/` -> the pointer reads as ignored."""
+    from mintd._dvc_state import discover_all_outs
+    from tests._harness.git import _git
+
+    _git(["init", "-q", "-b", "main"], cwd=tmp_path)
+    inner = tmp_path / "inner"
+    (inner / ".dvc").mkdir(parents=True)
+    write_pointer(inner, "data/final", files={"a.csv": "v-1"})
+    _only_these_folders_ignored(monkeypatch, inner)
+
+    assert discover_all_outs(inner) == ["data/final.dvc"]

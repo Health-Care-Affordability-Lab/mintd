@@ -259,6 +259,29 @@ def test_a_null_or_absent_rev_lock_reads_as_an_empty_pin(
 
 
 @pytest.mark.parametrize(
+    ("written", "rev"),
+    [("      rev: fix-ages\n", "fix-ages"), ("", ""), ("      rev:\n", ""), ("      rev: 2024\n", ""), ("      rev: [a]\n", ""),
+     ("      rev: on\n", "on"), ("      rev: no\n", "no")],
+    ids=["text", "absent", "null", "number", "list", "on", "no"],
+)
+def test_a_recorded_rev_is_read_as_text_or_as_none(tmp_path: Path, written: str, rev: str) -> None:
+    """What `dvc import --rev` was given; a plain import records none. A hand-edited one that isn't text reads as
+    none too, and never raises out of `scan_imports`.
+
+    dvc writes a branch named `on` or `no` without quotes, which PyYAML reads as a boolean: it is still that branch.
+
+    Mutations: read it with `repo.get("rev", "")` -> null, number and list raise; drop the boolean arm of `_rev` ->
+    `on` and `no` read as none, and the bump leaves that branch without a word."""
+    _write(
+        tmp_path / "data" / "imports" / "core_rows.dvc",
+        "outs:\n- path: core_rows\ndeps:\n- path: outputs/core_rows/\n  repo:\n"
+        f"      url: https://github.com/example-org/demo-map\n{written}      rev_lock: {'a' * 40}\n",
+    )
+
+    assert [(d.rev, d.contract_pin) for d in scan_imports(tmp_path)] == [(rev, "a" * 40)]
+
+
+@pytest.mark.parametrize(
     ("written", "yaml_reads_it_as"),
     [("4171780", 4171780), ("0123456", 42798)],
     ids=["decimal", "octal"],
@@ -322,3 +345,21 @@ def test_an_unquoted_numeric_rev_lock_is_refused_not_guessed(
         ("dvc_file", ""),
         ("dvc_lock_stage", ""),
     ]
+
+
+def test_scan_imports_skips_a_pointer_gitignore_hides(tmp_path: Path) -> None:
+    """dvc reads no pointer under a folder `.gitignore` excludes, so `check` and `data list` don't list it either.
+
+    Mutation: put `rglob("*.dvc")` back in `scan_imports` -> the hidden import is listed."""
+    from tests._harness.git import _git
+
+    _git(["init", "-q", "-b", "main"], cwd=tmp_path)
+    for name in ("seen", "hidden"):
+        _write(
+            tmp_path / "data" / "imports" / name / "final.dvc",
+            "outs:\n- path: final\ndeps:\n- path: data/final/\n  repo:\n"
+            f"      url: https://github.com/example-org/{name}\n      rev_lock: {'a' * 40}\n",
+        )
+    (tmp_path / ".gitignore").write_text("/data/imports/hidden/\n", encoding="utf-8")
+
+    assert [d.source.parent.name for d in scan_imports(tmp_path)] == ["seen"]

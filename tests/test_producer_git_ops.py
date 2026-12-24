@@ -985,3 +985,38 @@ def test_the_registry_helper_is_the_one_in_errors() -> None:
     from mintd import _registry_git_ops, errors
 
     assert _registry_git_ops._credentials_out is errors._credentials_out
+
+
+@pytest.mark.parametrize(
+    ("rev", "expected"),
+    [
+        ("fix-ages", True),
+        ("refs/heads/fix-ages", True),
+        ("refs/heads/both", True),  # spelled in full, it names the branch whatever tag shares the short name
+        ("main", False),  # the default branch: a bump goes there anyway
+        ("refs/heads/main", False),
+        ("v1.0.0", False),  # an annotated tag
+        ("both", False),  # a tag and a branch: git reads the tag
+        ("0" * 40, False),
+        ("no-such-name", False),
+        ("odd", False),  # only `x/refs/heads/odd` exists, which the pattern `refs/heads/odd` matches by its end
+        ("fix\x00ages", False),  # from a hand-edited pointer: no git call, no traceback
+    ],
+)
+def test_is_side_branch_reads_the_producers_refs(local_producer, rev: str, expected: bool) -> None:
+    """Against a real repository, since the answer is git's.
+
+    Mutations: skip the `refs/heads/` strip -> the two `refs/heads/...` branches read False; apply the tag
+    condition to a `refs/heads/` spelling -> `refs/heads/both`; drop the default-branch condition -> `main`;
+    drop the tag condition -> `both`; compare with `endswith` -> `odd`; drop the plain-rev guard -> the NUL
+    byte is a ValueError from subprocess."""
+    from mintd._producer_git_ops import is_side_branch
+    from tests._harness.git import _git
+
+    work = local_producer.work
+    for branch in ("fix-ages", "both", "x/refs/heads/odd"):
+        _git(["push", "origin", f"HEAD:refs/heads/{branch}"], cwd=work)
+    local_producer.tag("v1.0.0")
+    local_producer.tag("both")
+
+    assert is_side_branch(local_producer.url, rev) is expected

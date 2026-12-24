@@ -1168,6 +1168,49 @@ def test_forced_reimport_that_lands_nothing_keeps_the_previous_import(
 
 
 
+@pytest.mark.parametrize("kind", ["drift", "schema_too_old"])
+def test_bump_that_lands_nothing_keeps_the_previous_import(payload_journey, capsys, kind: str) -> None:
+    """`--bump` onto a newest commit that can deliver nothing: dvc exits 0 with an empty folder and the pointer
+    already at the new pin. The bump exits 1 and the previous pointer and bytes are back, whichever finding sent
+    it to HEAD: an output that changed, or a pin whose schema this mintd no longer reads.
+
+    Mutations: delete the landed check in `bump_import` -> exit 0 and a tick, both cells; run it only for
+    `drift` -> the `schema_too_old` cell; drop the pointer restore -> the pin moves; run the check after
+    `_payload_backup` -> the v1 bytes are gone; forget what git's index held -> the rejected pointer stays
+    staged, where dvc's autostage put it, and the next commit records it.
+    """
+    from mintd.check import check_project
+
+    producer, consumer, register = payload_journey
+    _autostage(consumer)
+    current = producer.metadata()["schema_version"]
+    if kind == "schema_too_old":
+        producer._write_metadata({**producer.metadata(), "schema_version": "1.0"})
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v1\n"}})
+    register()
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    pointer = _import_dir(consumer) / "final.dvc"
+    before = pointer.read_bytes()
+    _git(["commit", "-q", "-m", "import v1"], cwd=consumer)  # autostage staged it
+
+    producer._write_metadata({**producer.metadata(), "schema_version": current})
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v2\n"}}, message="v2 payload")
+    _set_version_aware(producer, True)
+    assert [f.kind for f in check_project(consumer, upgrades=True) if f.section == "consumer"] == [kind]
+    _drain(capsys)
+    rc = cli.main(["data", "import", PRODUCT, "--bump"])
+    out = " ".join(_drain(capsys).split())
+
+    assert rc == 1, out
+    assert "cannot be delivered by 'mintd import'" in out
+    assert "re-run this import with --bump" in out
+    assert "✓" not in out
+    assert pointer.read_bytes() == before
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"v1\n"
+    assert not list(_import_dir(consumer).glob("*.mintd-bump-backup"))
+    assert _git(["status", "--porcelain"], cwd=consumer).strip() == ""
+
+
 def _remove_as_printed(out: str, cwd: Path) -> None:
     """Run the hint's `rm -r -- …` line as a shell would, on any OS: each path it names, removed."""
     line = next(line for line in out.splitlines() if "rm -r -- " in line)

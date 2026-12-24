@@ -26,12 +26,13 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 import yaml
 
+from ._atomic import _atomic_write_text
 from ._cache_ops import dvc_tracked_paths
 from ._paths import inside, physical
 from ._dvc_ops import DvcImportStorageMissing, DvcOpError, DvcOps
 from ._dvc_state import (
-    _all_dvc_outs, abbreviate, default_remote_name, delivery, normalize_target, outs_matching, path_covers,
-    require_default_remote, workspace_path_for,
+    _all_dvc_outs, abbreviate, default_remote_name, delivery, discover_all_outs, normalize_target, outs_matching,
+    path_covers, require_default_remote, workspace_path_for,
 )
 from ._fast_sync_ops import FastSyncOps
 from ._registry_git_ops import GitHubAccessMissing, GitOpError, RegistryGitOps, _credentials_out
@@ -42,7 +43,7 @@ from .check import CheckFinding, _head_unreadable_finding, check_project, consum
 from .data_ops import _dvc_stage_names, data_pull
 from .errors import CloneFailedHere, MintdError, failed_here_hint, unreachable_repo_hint
 from .imports import DataDependency, NotAnImportError
-from ._producer_git_ops import _classify_stderr
+from ._producer_git_ops import _classify_stderr, is_side_branch
 from .producer import (
     FetchError,
     GitArchiveFetcher,
@@ -329,20 +330,15 @@ def import_product(
                 new_dest = None if dest.is_symlink() or dest.resolve().exists() else dest.resolve()
                 created_dirs = _missing_dirs(dest.parent)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                # What a failed postcondition below puts back: a forced
-                # re-import gets its previous pointer (`_payload_backup`
-                # restores the payload), a fresh one loses what dvc wrote.
+                # What a failure below puts back: a forced re-import gets its
+                # previous pointer (`_pointer_put_back`) and payload
+                # (`_payload_backup`), a fresh one that landed nothing loses
+                # what dvc wrote.
                 previous = target_dvc.read_bytes() if target_dvc.is_file() else None
                 gitignore = dest.parent / ".gitignore"
                 gitignore_before = gitignore.read_bytes() if gitignore.is_file() else None
                 # Before dvc runs: its `core.autostage` `git add`s both files.
-                index_names = [target_dvc.name, gitignore.name]
-                staged: dict[str, str] | None = None
-                if registry_git_ops is not None:
-                    try:
-                        staged = registry_git_ops.index_entries(dest.parent, index_names)
-                    except GitOpError:
-                        staged = None  # not a git work tree: no index to restore
+                staged = _index_entries(registry_git_ops, target_dvc)
                 # D16: `--force` used to `rmtree` the destination outright — no
                 # rename-aside, no restore — so an import that died mid-transfer
                 # left no working copy and said nothing: the bytes were still in
@@ -353,10 +349,9 @@ def import_product(
                 # `target_dvc.exists()` half of `engage` is the load-bearing
                 # guard the old branch carried: without it a forced import
                 # destroys a stray unrelated directory that shares the name.
-                with _payload_backup(
-                    dest,
-                    engage=force and target_dvc.exists(),
-                    name=name,
+                with (
+                    _pointer_put_back(target_dvc, previous, staged, registry_git_ops, reporter),
+                    _payload_backup(dest, engage=force and target_dvc.exists(), name=name),
                 ):
                     written = dvc_ops.import_(
                         repo_url=repo_url,
@@ -379,13 +374,9 @@ def import_product(
                             hint=f"move {_shown(dest, cwd)} aside, with what dvc wrote into it "
                                  f"({_shown(nested, cwd)} and its data), then import again",
                         )
-                    # The import twin of `clone_and_pull_product`'s `missing`
-                    # check. A file, not `outs_materialized`: on an unpinned
-                    # `.dir` out dvc writes the empty-directory hash beside an
-                    # empty directory, which that probe counts as landed.
                     # Inside `_payload_backup`, so a forced re-import that
                     # lands nothing gets its previous payload back.
-                    if not (dest.is_file() or (dest.is_dir() and any(f.is_file() for f in dest.rglob("*")))):
+                    if not _landed_a_file(dest):
                         try:
                             _require_deliverable(
                                 repo_url, p, written, name=name,
@@ -393,24 +384,14 @@ def import_product(
                                 force=previous is not None, rev_requested=rev is not None,
                             )
                         except BaseException:
-                            if previous is not None:
-                                target_dvc.write_bytes(previous)
-                            else:
+                            if previous is None:
                                 _remove_payload(dest)
                                 target_dvc.unlink(missing_ok=True)
                                 if gitignore_before is None:
                                     gitignore.unlink(missing_ok=True)
                                 else:
                                     gitignore.write_bytes(gitignore_before)
-                            if registry_git_ops is not None and staged is not None:
-                                try:
-                                    registry_git_ops.restore_index(dest.parent, index_names, staged)
-                                except GitOpError as git_exc:
-                                    if reporter is not None:
-                                        reporter.warn(
-                                            f"could not restore git's index for {target_dvc.name} and "
-                                            f".gitignore in {dest.parent}: {git_exc.stderr.strip()}"
-                                        )
+                                _restore_index(registry_git_ops, target_dvc, staged, reporter)
                             raise
                     produced.append(Path(_where(written, cwd)))
                     new_dest, created_dirs = None, []
@@ -483,8 +464,71 @@ def import_product(
     return produced
 
 
+def _index_entries(git_ops: RegistryGitOps | None, pointer: Path) -> dict[str, str] | None:
+    """What git's index holds for ``pointer`` and the `.gitignore` beside it, for `_restore_index`: dvc's
+    `core.autostage` `git add`s both. None without git, or outside a work tree: no index to restore."""
+    try:
+        return git_ops.index_entries(pointer.parent, [pointer.name, ".gitignore"]) if git_ops is not None else None
+    except GitOpError:
+        return None
+
+
+def _restore_index(
+    git_ops: RegistryGitOps | None, pointer: Path, staged: dict[str, str] | None, reporter: Reporter | None,
+) -> None:
+    """Put back what `_index_entries` read, so the next commit doesn't record the pointer of an import that failed."""
+    if git_ops is None or staged is None or _index_entries(git_ops, pointer) == staged:
+        return
+    try:
+        git_ops.restore_index(pointer.parent, [pointer.name, ".gitignore"], staged)
+    except GitOpError as exc:
+        if reporter is not None:
+            reporter.warn(f"could not restore git's index for {pointer.name} and .gitignore in {pointer.parent}: "
+                          f"{exc.stderr.strip()}")
+
+
+@contextmanager
+def _pointer_put_back(
+    pointer: Path, previous: bytes | None, staged: dict[str, str] | None, git_ops: RegistryGitOps | None,
+    reporter: Reporter | None,
+) -> Iterator[None]:
+    """Put ``pointer`` back to ``previous``, and git's index to ``staged``, if the body raises: one dance for `bump`
+    and for `import --force`. Nothing for a fresh import, which has no ``previous``.
+
+    Goes OUTSIDE `_payload_backup`: the old files go back first, which clears the partial download that may have
+    filled the disk. Written only when dvc changed it, and through a temporary file and a rename, so a write that
+    fails leaves the pointer whole. Such a failure is a warning: the error the user sees is the import's own."""
+    pin = DataDependency.from_dvc_file(pointer).contract_pin if previous is not None else ""
+    try:
+        yield
+    except BaseException:
+        if previous is None:
+            raise
+        try:
+            if not pointer.is_file() or pointer.read_bytes() != previous:
+                # Text and back, byte for byte, as `write_tree`; at what a link points to, or the link would go.
+                _atomic_write_text(Path(os.path.realpath(pointer)), previous.decode("utf-8", "surrogateescape"),
+                                   newline="", errors="surrogateescape")
+        except OSError as exc:
+            if reporter is not None:
+                back = (f"put back the one git has: git checkout -- {shlex.quote(str(pointer))}"
+                        if pointer.name in (staged or {}) else f"import again with {f'--rev {pin} ' if pin else ''}--force")
+                reporter.warn(f"could not put {pointer} back as it was ({exc}). The files beside it are the old ones. "
+                              f"Once that is fixed, {back}")
+        finally:
+            _restore_index(git_ops, pointer, staged, reporter)
+        raise
+
+
+def _landed_a_file(dest: Path) -> bool:
+    """Whether an import put a file at ``dest``: the import twin of `clone_and_pull_product`'s `missing` check. A
+    file, not `outs_materialized`: on an unpinned `.dir` out dvc writes the empty-directory hash beside an empty
+    directory, which that probe counts as landed."""
+    return dest.is_file() or (dest.is_dir() and any(f.is_file() for f in dest.rglob("*")))
+
+
 def _require_deliverable(
-    repo_url: str, path: str, pointer: Path, *, name: str, force: bool, rev_requested: bool
+    repo_url: str, path: str, pointer: Path, *, name: str, force: bool, rev_requested: bool, retry: str | None = None,
 ) -> None:
     """dvc exited 0 and landed no file for ``path``. Raise unless the
     producer's tree at the pin dvc recorded can deliver it empty (an empty
@@ -497,7 +541,7 @@ def _require_deliverable(
         # land, and an empty pin would fetch the producer's HEAD, not the rev
         # the user asked for.
         return
-    retry = "re-run this import with --force" if force else "re-run this import"
+    retry = retry or ("re-run this import with --force" if force else "re-run this import")
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp)
         try:
@@ -1230,6 +1274,11 @@ def _refuse_unlisted_pointer(
             hint=f"{elsewhere}\nor remove that import first:\n{remove}",
         )
     theirs = dep.output_path.rstrip("/")
+    if theirs == out:  # the index reads only the pointers dvc reads, so `.gitignore` hides this one
+        raise ImportDestinationExists(
+            f"{where} already imports {out!r} of {name!r}, but .gitignore hides it, so dvc skips it; nothing was imported",
+            hint=f"stop ignoring {where} in .gitignore, then import again with --force\nor {elsewhere}",
+        )
     bump = shlex.join(["mintd", "import", name, "--bump", "--path", theirs])
     raise ImportDestinationExists(
         f"{where} imports {theirs!r} of {name!r}, not {out!r}; nothing was imported there",
@@ -1470,6 +1519,8 @@ def bump_import(
     extra_dvc_args: list[str] | None = None,
     producer_view_factory: Callable[[str], tuple[ProducerView, str]] | None = None,
     check_findings: list[CheckFinding] | None = None,
+    registry_git_ops: RegistryGitOps | None = None,
+    reporter: Reporter | None = None,
 ) -> "BumpResult":
     """Re-resolve one import at the producer's HEAD and rewrite its `.dvc`.
 
@@ -1504,6 +1555,12 @@ def bump_import(
       HEAD cannot be read, with a `drift_unknown` one.
     - `PrimaryRemovedAtHead` — HEAD's `data_products.primary` is `None`
       and the import records no output path of its own.
+    - `MintdError` — the import was made at a branch other than the
+      producer's default one (`_refuse_to_leave_a_branch`); a tag, a commit
+      or the default branch bumps. `ProducerError` when that lookup fails.
+    - `UndeliverableImport` — dvc exited 0 and landed no file, and the
+      producer's HEAD cannot deliver the output. The previous files and
+      pointer are put back, and git's index when ``registry_git_ops`` is given.
     """
     dvc_source = _resolve_import_source(client, project_path, name, path=path)
     dep = DataDependency.from_dvc_file(dvc_source)
@@ -1520,6 +1577,9 @@ def bump_import(
             or f"no consumer finding for {name!r} (source={dvc_source})"
         )
 
+    # Any other kind blocks below, with its own hint, and may come from a dead host: no second call to it.
+    if finding.kind in ("drift", "up_to_date", "schema_too_old"):
+        _refuse_to_leave_a_branch(dep, name)
     factory = producer_view_factory or ProducerView.at_head
     head = head_to_bump_to(
         name, [finding], read_head=lambda: factory(dep.producer_repo), source=dvc_source, pin=dep.contract_pin,
@@ -1545,10 +1605,13 @@ def bump_import(
     # is layout-independent and guarantees nothing is orphaned.
     dest = dvc_source.with_suffix("")
     # D16: one backup dance, shared with `import --force`. `dvc_source` comes
-    # from a fresh `rglob` off disk, so `engage` here is true by construction —
+    # from a fresh walk of the disk, so `engage` here is true by construction —
     # kept as the caller's own guard so both call sites read the same way.
-    with _payload_backup(
-        dest, engage=dvc_source.exists(), name=name
+    previous = dvc_source.read_bytes()
+    staged = _index_entries(registry_git_ops, dvc_source)
+    with (
+        _pointer_put_back(dvc_source, previous, staged, registry_git_ops, reporter),
+        _payload_backup(dest, engage=dvc_source.exists(), name=name),
     ):
         dvc_path = dvc_ops.import_(
             repo_url=dep.producer_repo,
@@ -1559,8 +1622,35 @@ def bump_import(
             force=True,
             extra_args=extra_dvc_args,
         )
+        # dvc exits 0 on a HEAD that can deliver nothing, and has by then rewritten the pointer.
+        if not _landed_a_file(dest):
+            _require_deliverable(dep.producer_repo, target, dvc_path, name=name, force=True,
+                                 rev_requested=False, retry="re-run this import with --bump")
     return BumpResult(
         changed=True, old_pin=dep.contract_pin, new_pin=head_sha, dvc_path=dvc_path,
+    )
+
+
+def _refuse_to_leave_a_branch(dep: DataDependency, name: str) -> None:
+    """Raise when the import was made at a branch other than the producer's default one (`--rev fix-ages`):
+    `--bump` moves an import to the default branch's newest commit, and would leave that branch without a word.
+    Asked of the producer's git, before anything else is read or written, so an import that already matches the
+    default branch is refused too and a lookup that fails moves nothing."""
+    if dep.rev in ("", dep.contract_pin):  # a plain import records no rev; a bump records the commit as both
+        return
+    try:
+        if not is_side_branch(dep.producer_repo, dep.rev):
+            return
+    except FetchError as exc:
+        raise ProducerError.from_fetch_error(exc) from exc
+    path = ["--path", dep.output_path] if dep.output_path else []
+    stay = shlex.join(["mintd", "import", name, "--rev", dep.rev, "--force", *path])
+    move = shlex.join(["mintd", "import", name, "--force", *path])
+    raise MintdError(
+        f"{name!r} was imported from the producer's branch {dep.rev!r}, and --bump moves an import to the default "
+        f"branch; nothing was changed",
+        hint=f"to stay on that branch, at its newest commit:\n{stay}\nor to move to the default branch's newest "
+             f"version:\n{move}",
     )
 
 
@@ -1616,7 +1706,7 @@ def _import_namespace(entry: dict[str, Any], name: str) -> str:
     rule, reused). It is producer-controlled and `import_product`'s
     containment check cannot cover it: `full_name = "."` makes
     `nested_root == dest_root`, which IS inside the import root, and
-    `_imports_index` then rglobs the whole tree and hands back ANOTHER
+    `_imports_index` then walks the whole tree and hands back ANOTHER
     product's `.dvc`.
 
     SHAPE ONLY — two legal namespaces can still name one directory.
@@ -1655,7 +1745,7 @@ def _imports_index(namespace_dir: Path, *, name: str) -> dict[str, Path]:
     index: dict[str, Path] = {}
     if not namespace_dir.is_dir():
         return index
-    for dvc_path in sorted(namespace_dir.rglob("*.dvc")):
+    for dvc_path in sorted(namespace_dir / rel for rel in discover_all_outs(namespace_dir)):
         try:
             dep = DataDependency.from_dvc_file(dvc_path)
         except _NOT_AN_IMPORT as e:

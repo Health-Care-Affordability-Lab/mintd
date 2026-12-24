@@ -987,31 +987,33 @@ def test_bump_blocked_on_an_empty_pin_keeps_the_findings_own_hint(
     assert "producer's history" not in err
 
 
-def test_data_import_bump_unreachable_exits_two_with_hint(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    patched_clients,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("met_by", "code"), [("check", 2), ("branch-lookup", 1)])
+def test_data_import_bump_unreachable_exits_with_hint(
+    capsys: pytest.CaptureFixture[str], patched_clients, monkeypatch: pytest.MonkeyPatch, met_by: str, code: int,
 ) -> None:
-    from mintd.errors import unreachable_repo_hint
+    """An unreachable producer gets the shared advice wherever the bump meets it: in check's finding, or when it
+    asks the producer's git whether the import's `--rev` names a branch.
 
+    Mutation: drop `_hint(ProducerError, _producer_unreachable)` from the bump arm -> no hint, `branch-lookup`."""
+    from mintd.errors import unreachable_repo_hint
+    from mintd.producer import ProducerError
+
+    url = "https://example.org/demo-map"
     # As check builds it: the finding carries the shared unreachable hint.
     finding = CheckFinding(
         severity="warning",
         section="consumer",
         message="producer unreachable: timeout",
         kind="unreachable",
-        hint=unreachable_repo_hint("https://example.org/demo-map"),
+        hint=unreachable_repo_hint(url),
     )
+    error = BumpBlocked("demo-map", finding) if met_by == "check" else ProducerError.unreachable(url, "HEAD")
 
-    def raises(*args: Any, **kwargs: Any) -> Any:
-        raise BumpBlocked("demo-map", finding)
-
-    monkeypatch.setattr("mintd.cli.bump_import", raises)
+    monkeypatch.setattr("mintd.cli.bump_import", _raises(error))
     rc = cli.main(["data", "import", "demo-map", "--bump"])
     err = capsys.readouterr().err
-    assert rc == 2
-    assert "hint: could not reach the producer's repository https://example.org/demo-map" in err
+    assert rc == code
+    assert f"hint: could not reach the producer's repository {url}" in err
 
 
 def test_data_import_bump_pin_missing_exits_one(
