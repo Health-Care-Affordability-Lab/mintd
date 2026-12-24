@@ -1414,6 +1414,87 @@ def test_a_rev_fetch_that_fails_for_another_reason_is_an_unreachable_producer(
     assert not (tmp_path / "data_demo-map").exists()
 
 
+@pytest.mark.parametrize("own", [False, True], ids=["made-here", "the-users"])
+@pytest.mark.parametrize("origin", ["there", "gone"])
+@pytest.mark.skipif(sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="a folder's write bit, which Windows doesn't have and root ignores")
+def test_a_clone_left_in_a_folder_turned_read_only_says_what_to_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: bool, origin: str,
+) -> None:
+    """Real git: the clone's folder turns read-only before a rev the producer lacks is looked up, or before a
+    fetch that can't reach the producer. The error is still that one, and says the clone is left: to delete the
+    folder when this call made it, only to empty it when it's the user's (`--dest .`). Mutations: let a refused
+    delete raise; say 'delete' for either folder; say 'empty' for either; say 'clone removed' regardless in the
+    unreachable producer's error -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    src = tmp_path / "producer"
+    src.mkdir()
+    _git("init", "-q", "-b", "main", cwd=src)
+    (src / "a.dvc").write_text("a\n")
+    _git("add", ".", cwd=src)
+    _git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "tip", cwd=src)
+
+    class _LocalProducer(SubprocessRegistryGitOps):
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(f"file://{src}", dest, **kw)
+
+        def checkout_rev(self, repo_dir: Path, rev: str) -> None:
+            repo_dir.chmod(0o555)
+            if origin == "gone":
+                src.rename(tmp_path / "moved")
+            super().checkout_rev(repo_dir, rev)
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    dest = (tmp_path / ("mine" if own else "data_demo-map")).resolve()
+    if own:
+        dest.mkdir()
+    try:
+        with pytest.raises(ProducerError) as ei:
+            clone_and_pull_product(client, _FakeDvcOps(), _LocalProducer(), _fast(), name="demo-map", rev="nosuch",
+                                   dest=dest if own else None)
+    finally:
+        dest.chmod(0o755)
+    reason = ProducerError.Reason.PIN_MISSING if origin == "there" else ProducerError.Reason.UNREACHABLE
+    assert ei.value.reason == reason
+    todo = "empty" if own else "delete"
+    assert str(ei.value).endswith(f"; clone could not be removed; {todo} {dest} before retrying")
+    assert (dest / "a.dvc").exists()
+
+
+def test_a_rev_fetch_github_refuses_is_an_unreachable_producer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """gh stops being ready between the clone and the rev's fetch: refused before git runs, so the error carries
+    no command. It isn't a checkout that failed here. Mutation: read any command but a fetch as the checkout
+    -> red."""
+    from mintd import _registry_git_ops as ops
+
+    src = tmp_path / "producer"
+    src.mkdir()
+    _git("init", "-q", "-b", "main", cwd=src)
+    (src / "a.dvc").write_text("a\n")
+    _git("add", ".", cwd=src)
+    _git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "tip", cwd=src)
+
+    def refuse(url: str, **_kw: Any) -> None:
+        raise ops.GitHubAccessMissing(url, hint="gh auth login")
+
+    class _LoggedOut(ops.SubprocessRegistryGitOps):
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(f"file://{src}", dest, **kw)
+            monkeypatch.setattr(ops, "require_github_access", refuse)
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    with pytest.raises(ProducerError) as ei:
+        clone_and_pull_product(client, _FakeDvcOps(), _LoggedOut(), _fast(), name="demo-map", rev="nosuch")
+    assert ei.value.reason == ProducerError.Reason.UNREACHABLE
+    assert "it isn't ready for" in str(ei.value) and str(ei.value).endswith("; clone removed")
+    assert not (tmp_path / "data_demo-map").exists()
+
+
 _TOO_LONG_HERE = f"error: unable to create file {'n' * 300}: File name too long"
 
 

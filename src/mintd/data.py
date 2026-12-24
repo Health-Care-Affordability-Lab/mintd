@@ -19,7 +19,7 @@ import shutil
 import tempfile
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -812,16 +812,15 @@ def _resolve_clone_dest(
 
 def _remove_clone(dest: Path, *, created_here: bool) -> None:
     """Undo a clone this call made, so the corrected retry isn't refused as a non-empty destination: the folder
-    when this call created it, else only its contents (an empty folder of the user's, such as `--dest .`)."""
+    when this call created it, else only its contents (an empty folder of the user's, such as `--dest .`). What
+    can't be deleted stays, for the caller to say so."""
     for obj in (dest / ".git" / "objects").rglob("*"):
         # git leaves its objects read-only, and Windows won't delete a read-only file; a link's target isn't ours
         if obj.is_file() and not obj.is_symlink():
             _writable(obj)
-    if created_here:
-        shutil.rmtree(dest, ignore_errors=True)
-    else:
-        for child in dest.iterdir():
-            _remove_payload(child)
+    for path in [dest] if created_here else dest.iterdir():
+        with suppress(OSError):
+            _remove_payload(path)
 
 
 def _check_out_rev(git_ops: RegistryGitOps, dest: Path, rev: str, *, repo_url: str, created_here: bool) -> None:
@@ -835,11 +834,12 @@ def _check_out_rev(git_ops: RegistryGitOps, dest: Path, rev: str, *, repo_url: s
     except GitOpError as exc:
         _remove_clone(dest, created_here=created_here)
         gone = not dest.exists() or not any(dest.iterdir())
-        left = "clone removed" if gone else f"clone could not be removed; delete {dest} before retrying"
+        left = "clone removed" if gone else (
+            f"clone could not be removed; {'delete' if created_here else 'empty'} {dest} before retrying")
         if isinstance(exc, RevNotFound):
             raise ProducerError.pin_missing(repo_url, rev, f"{exc.stderr.strip()}; {left}") from exc
         said = _failed_here_or_checkout(exc, what=f"checking out {rev} in {dest}", left=left,
-                                        folder=str(dest), checkout="fetch" not in exc.command[:2])
+                                        folder=str(dest), checkout="checkout" in exc.command[:2])
         raise (said or ProducerError.unreachable(repo_url, rev, f"{exc.stderr.strip()}; {left}")) from exc
 
 
