@@ -863,6 +863,25 @@ def test_remote_judges_each_tree_by_its_own_bytes(pushed) -> None:
     assert finding[2].startswith("data/final.dvc at HEAD: 1 file(s)")
 
 
+@pytest.mark.parametrize("wrong_at", ["at HEAD", "in the working tree"])
+def test_remote_judges_each_tree_by_its_own_size(pushed, wrong_at: str) -> None:
+    """Both trees record a.csv's md5 and version ID, which holds 3 bytes sent in parts; one records 2 bytes, the
+    other 3. The error is the first one's alone.
+
+    Mutation: remember S3's answer without the recorded size -> a right size hides the wrong one at HEAD, and a wrong
+    one is blamed on HEAD too, red."""
+    proj, seam, bucket, files = pushed
+    _pin_other_bytes(proj, seam, bucket, files, in_parts=True)  # commits a pointer that says 2 bytes
+    pointer = proj / "data" / "final.dvc"
+    wrong, right = pointer.read_text(), pointer.read_text().replace("size: 2", "size: 3", 1)
+    at_head, here = (wrong, right) if wrong_at == "at HEAD" else (right, wrong)
+    pointer.write_text(at_head + "# as committed\n")
+    _commit(proj)
+    pointer.write_text(here)
+    (error,) = [f for f in _remote(check_project(proj, remote=True)) if f[0] == "error"]
+    assert error[1] == "remote_pin_wrong_bytes" and error[2].startswith(f"data/final.dvc {wrong_at}: 1 file(s)")
+
+
 def test_remote_checks_a_pointer_that_is_only_at_head(pushed) -> None:
     """Deleted from the working tree but not yet committed: importers still
     read it from HEAD.

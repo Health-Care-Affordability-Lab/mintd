@@ -167,7 +167,7 @@ def test_a_version_sent_in_parts_with_another_size_holds_other_bytes(tmp_path: P
     the cache holds the right one. A size that the pointer or S3 doesn't give settles nothing, nor does the right one.
 
     Mutations: compare the size only for a version sent in one piece, or only after the cache lookup -> red; take a
-    size not given as another size -> red."""
+    size not given as another size, or 0 as not given -> red."""
     data = b"twelve bytes"
     md5 = _cache(tmp_path, data) if cached else _md5(data)
     cache = CacheHashes(tmp_path / ".dvc" / "cache")
@@ -175,7 +175,7 @@ def test_a_version_sent_in_parts_with_another_size_holds_other_bytes(tmp_path: P
     def said(recorded: int | None, stored: int | None) -> str:
         return prove(_entry(md5, recorded), HeadVerdict("found", "v", "e" * 32 + "-2", stored), cache)
 
-    assert said(12, 11) == "wrong_bytes"
+    assert said(12, 11) == said(0, 11) == said(12, 0) == "wrong_bytes"
     assert said(None, 11) == said(12, None) == "unproven"
     assert said(12, 12) == ("unproven" if cached else "size_only")
 
@@ -199,6 +199,8 @@ def test_multipart_is_proven_by_recomputing_the_etag_from_the_cache_file(s3_vers
     cache = CacheHashes(tmp_path / ".dvc" / "cache")
     assert "-" in (verdict.etag or "")
     assert prove(_entry(md5, len(data)), verdict, cache) == "ok"
+    # The pointer's own size is wrong: refused, though the cache file proves the version's bytes.
+    assert prove(_entry(md5, len(data) - 1), verdict, cache) == "wrong_bytes"
     # Same bytes, other chunking: unproven, never wrong_bytes.
     other = HeadVerdict("found", "v", _md5(b"other") + "-5", len(data))
     assert prove(_entry(md5, len(data)), other, cache) == "unproven"
