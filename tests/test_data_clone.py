@@ -1400,6 +1400,9 @@ def test_removing_a_clone_leaves_a_local_producers_own_files_alone(tmp_path: Pat
     src = tmp_path / "producer"
     src.mkdir()
     _git("init", "-q", "-b", "main", cwd=src)
+    # `git commit` starts git's maintenance in the background, whose lock file could come or go between the two looks.
+    _git("config", "maintenance.auto", "false", cwd=src)
+    _git("config", "gc.auto", "0", cwd=src)  # the same, for older git
     (src / "a.dvc").write_text("a\n")
     _git("add", ".", cwd=src)
     _git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "tip", cwd=src)
