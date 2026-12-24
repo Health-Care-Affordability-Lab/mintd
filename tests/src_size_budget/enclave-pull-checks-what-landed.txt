@@ -1,0 +1,1 @@
++12: enclave pull refuses an output that landed no file and that the pin can't deliver, as data import does, and clears what it staged; add and pull refuse a path that ends in no name, as `.`

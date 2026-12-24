@@ -14,6 +14,7 @@ from mintd.enclave import (
     TransferredItem,
     enclave_add,
 )
+from mintd.errors import MintdError
 from mintd.model import Metadata
 from mintd.producer import MissingPrimaryDataProduct, ProducerView
 
@@ -378,3 +379,25 @@ def test_add_does_not_inherit_an_empty_pin(tmp_path: Path) -> None:
 
     pins = [ap.pin for ap in EnclaveManifest.load(path).approved_products]
     assert pins == ["", HEAD_SHA], "the new row resolved HEAD instead of inheriting ''"
+
+
+def test_add_refuses_a_path_that_ends_in_no_name_and_takes_any_other(tmp_path: Path) -> None:
+    """A pull lands an output under the last name in its path. `.`, `./`, an
+    empty path and `/` have none, and `..` is not one, as in `data/..`: each is
+    refused and nothing is written, not even a manifest.
+
+    Mutations: refuse `.` alone -> red; refuse only a path with no last name ->
+    red at `data/..`; refuse any path with a `..` in it -> red at `../data/o1`.
+    """
+    client = _Client()
+    client.register("demo-map")
+    path = tmp_path / "enclave_manifest.yaml"
+    for refused in (".", "./", "", "/", "..", "data/..", "data/../", "data/o1/.."):
+        with pytest.raises(MintdError, match="mintd enclave add demo-map --all"):
+            enclave_add(client, manifest_path=path, name="demo-map", pin=PIN_SHA, source_path=refused)
+        assert not path.exists(), refused
+
+    taken = ["data/", "data/.", "/data/final", "../data/o1", "data/o1/../o2", "..."]
+    for source_path in taken:
+        enclave_add(client, manifest_path=path, name="demo-map", pin=PIN_SHA, source_path=source_path)
+    assert [ap.source_path for ap in EnclaveManifest.load(path).approved_products] == taken

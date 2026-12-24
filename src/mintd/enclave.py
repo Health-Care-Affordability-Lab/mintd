@@ -29,7 +29,9 @@ from .data import (
     ImportNotFound,
     PrimaryRemovedAtHead,
     _find_consumer_findings_for_target,
+    _remove_empty_dirs,
     _remove_payload,
+    _require_deliverable,
     head_to_bump_to,
 )
 from .check import CheckFinding, _resolve_approved_product_url, consumer_walk_failure
@@ -308,6 +310,18 @@ def _diff_transferred(existing: list[TransferredItem], current: list[Transferred
         changed.extend(range(len(current), len(existing)))
     return changed
 
+def _refuse_whole_repos(subscriptions: list[tuple[str, str | None]]) -> None:
+    """Raise for a (repo, source_path) that no pull can land. A pull lands an
+    output under the last name in its path. `.`, `./` and an empty path have
+    none, and the `..` that ends `data/..` is not one: dvc would write outside
+    `_staging`, over the repo's good copies. `../data/o1` ends in a name, and
+    lands."""
+    for repo, path in subscriptions:
+        if path is not None and Path(path).name in ("", ".."):
+            raise MintdError(f"{path!r} is not one output of {repo!r}; for every declared one: mintd enclave add {repo} --all",
+                             hint=f"if the manifest has it, drop it first: mintd enclave remove {repo} --source-path {path!r}")
+
+
 def enclave_add(
     client: CatalogClient,
     *,
@@ -318,6 +332,7 @@ def enclave_add(
     all_: bool = False,
     producer_view_factory: Callable[[str], tuple[ProducerView, str]] | None = None,
 ) -> Path:
+    _refuse_whole_repos([(name, source_path)])
     entry = client.fetch(name)
     repo_url = entry.repo_url
     if not repo_url:
@@ -556,6 +571,9 @@ def enclave_pull(
     targets = [ap for ap in manifest.approved_products if repo is None or ap.repo == repo]
     if repo is not None and not targets:
         raise ImportNotFound(f"{repo!r} not in approved_products[] in {manifest_path}")
+    # A row an older mintd took. Before anything is fetched, and before the skip
+    # of what is recorded, which would pass over one that --force pulled.
+    _refuse_whole_repos([(ap.repo, ap.source_path) for ap in targets])
     downloads_root = downloads_root or (manifest_path.parent / "downloads")
     # `dvc import` needs a DVC repo, and `init` makes none for an enclave, which
     # has no storage of its own. A bare `.dvc/` is enough: `import` fetches from
@@ -608,9 +626,8 @@ def enclave_pull(
                 if not force and _already_downloaded(new_downloaded, ap.repo, output, ap.pin):
                     continue
                 staging_dir = downloads_root / ap.repo / "_staging"
-                # A _staging left by an interrupted run: import_ won't overwrite it.
-                if staging_dir.exists():
-                    shutil.rmtree(staging_dir, ignore_errors=True)
+                # A _staging left by a killed run: import_ won't overwrite it.
+                _remove_payload(staging_dir)
                 # `dvc import` won't create the folder its pointer goes in.
                 staging_dir.mkdir(parents=True, exist_ok=True)
                 dest = staging_dir / Path(output.rstrip("/")).name
@@ -625,6 +642,12 @@ def enclave_pull(
                     )
                 except DvcOpError as exc:
                     raise EnclavePullError(ap.repo, exc) from exc
+                # dvc exits 0 and lands no file for a folder the pin can't
+                # deliver. Judged as `data import` judges it, before the old
+                # copy moves aside and before any row changes.
+                if not (dest.is_file() or any(p.is_file() for p in dest.rglob("*"))):
+                    _require_deliverable(repo_url, output, dvc_path, name=ap.repo, force=force, rev_requested=False,
+                                         retry=f"'mintd enclave bump {ap.repo}' and 'mintd enclave pull {ap.repo}'")
                 artifact_pin = _read_artifact_pin(dvc_path)
                 target_dir = downloads_root / ap.repo / f"{artifact_pin[:7]}-{today_iso}"
                 # Outputs with the same bytes share this folder, so even --force
@@ -643,8 +666,7 @@ def enclave_pull(
                     final_dest.rename(aside)
                 shutil.move(str(dest), str(final_dest))
                 _remove_payload(aside)
-                if staging_dir.exists():
-                    shutil.rmtree(staging_dir, ignore_errors=True)
+                _remove_payload(staging_dir)
                 # --force replaces the (repo, output, pin) row only now, after the
                 # import succeeded, so a failed re-import keeps its row. Rows at
                 # other pins go in the prune after the loop.
@@ -672,8 +694,12 @@ def enclave_pull(
         except BaseException:
             # A producer failed or the run was interrupted (BaseException, so
             # Ctrl-C too): record what is on disk, this product's finished
-            # outputs included, so the next run skips it, then re-raise unchanged.
+            # outputs included, so the next run skips it, drop what it staged,
+            # and the product's folder if that was all in it, then re-raise
+            # unchanged. Not a linked folder: Windows' rmdir removes the link.
             _save_downloaded()
+            _remove_payload(downloads_root / ap.repo / "_staging")
+            _remove_empty_dirs([d for d in (downloads_root / ap.repo,) if not d.is_symlink()])
             raise
         # Saved per product, so a later failure or an interrupt can't lose it.
         _save_downloaded()
