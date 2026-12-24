@@ -1398,8 +1398,9 @@ def test_a_rev_checkout_that_fails_removes_the_clone_and_says_why(
 def test_a_rev_checkout_that_fails_part_way_leaves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Real git: the rev changes one pointer, drops one and adds one, and a file whose smudge filter fails comes
     after them, so the checkout fails having written part of the rev over the default branch. Nothing of that
-    mix is left to pull from, and the retry isn't refused for a non-empty folder. Mutation: keep the clone on
-    a checkout failure -> red."""
+    mix is left to pull from, and the retry isn't refused for a non-empty folder. On Windows this is also the
+    row for git's read-only objects, which a plain delete leaves behind there. Mutations: keep the clone on
+    a checkout failure -> red; on Windows only, don't make the objects writable first -> red."""
     from mintd._registry_git_ops import SubprocessRegistryGitOps
 
     src = tmp_path / "producer"
@@ -1438,11 +1439,14 @@ def test_a_rev_checkout_that_fails_part_way_leaves_nothing(tmp_path: Path, monke
     assert not (tmp_path / "data_demo-map").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="a folder's write bit, which Windows doesn't have and root ignores")
 def test_a_rev_checkout_whose_clone_cannot_be_removed_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Real git: `.git` turns read-only between the clone and the checkout, so the checkout fails here and the
     clean-up can't delete `.git`. The error says the clone is still there and to delete it, not that it was
     removed, and its hint names the clone's folder, where git couldn't write. Mutations: say 'clone removed'
-    regardless -> red; the hint naming the clone's parent -> red."""
+    regardless -> red; the hint naming the clone's parent -> red; the clean-up not making git's objects writable
+    first -> red."""
     from mintd._registry_git_ops import SubprocessRegistryGitOps
 
     src = tmp_path / "producer"
@@ -1478,6 +1482,8 @@ def test_a_rev_checkout_whose_clone_cannot_be_removed_says_so(tmp_path: Path, mo
     assert f"clone could not be removed; delete {dest} before retrying" in str(exc.value)
     assert (dest / ".git").exists()
     assert exc.value.hint is not None and str(dest) in exc.value.hint
+    objects = [p for p in (dest / ".git" / "objects").rglob("*") if p.is_file()]
+    assert objects and all(os.access(p, os.W_OK) for p in objects)  # read-only as cloned; Windows can't delete those
 
 
 def test_an_empty_rev_is_a_plain_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

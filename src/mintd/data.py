@@ -33,7 +33,7 @@ from ._dvc_state import (
     _all_dvc_outs, abbreviate, default_remote_name, delivery, normalize_target, outs_matching, path_covers,
     require_default_remote, workspace_path_for,
 )
-from ._fast_sync_ops import FastSyncOps
+from ._fast_sync_ops import FastSyncOps, _writable
 from ._registry_git_ops import GitHubAccessMissing, GitOpError, RegistryGitOps, RevNotFound, _credentials_out
 from ._storage_state import inspect_storage
 from ._templates import project_full_name
@@ -813,6 +813,9 @@ def _resolve_clone_dest(
 def _remove_clone(dest: Path, *, created_here: bool) -> None:
     """Undo a clone this call made, so the corrected retry isn't refused as a non-empty destination: the folder
     when this call created it, else only its contents (an empty folder of the user's, such as `--dest .`)."""
+    for obj in (dest / ".git" / "objects").rglob("*"):
+        if obj.is_file():  # git leaves its objects read-only, and Windows won't delete a read-only file
+            _writable(obj)
     if created_here:
         shutil.rmtree(dest, ignore_errors=True)
     else:
