@@ -19,7 +19,7 @@ import re
 import hashlib
 import shlex
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
@@ -77,7 +77,7 @@ from ._s3 import CredentialsUnavailable
 from ._storage_state import inspect_storage
 from ._subprocess import WallTimeoutExceeded
 from .errors import MintdError
-from .model import FastPullResult
+from .model import FastPullResult, read_metadata_text
 
 if TYPE_CHECKING:
     from ._console import Reporter
@@ -1138,6 +1138,10 @@ def data_push(
     aws_profile: str | None = None,
     memo_path: Path | None = None,
 ) -> PushSummary:
+    # A metadata.json that isn't UTF-8 is refused before the first upload. Push takes nothing from the file, so a
+    # missing, unreadable or malformed one doesn't stop it.
+    with suppress(OSError):
+        read_metadata_text(project_path / "metadata.json")
     # The effective remote is the explicit one, else .dvc/config's default; with
     # neither, push stops here, as dvc push does. dvc still gets the raw ``remote``
     # and applies its own default when None. ``targets=None`` pushes everything

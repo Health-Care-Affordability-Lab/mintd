@@ -119,7 +119,7 @@ from .enclave import (
 )
 from .imports import DataDependency, scan_imports
 from .init import init_project
-from .model import Metadata
+from .model import Metadata, read_metadata_text
 from .pending_registrations import PendingRegistrations
 from .producer import MissingPrimaryDataProduct, ProducerError
 from .release import ReleaseBlocked, release_project
@@ -186,11 +186,11 @@ class MetadataSchemaTooOld(MintdError):
 
 def _load_metadata_with_schema_hint(path: Path) -> Metadata:
     """Read metadata.json for `register` and `release`.
-    Every failure is a ``MintdError``: a missing file, the v1 schema
+    Every failure is a ``MintdError``: a missing file, one that isn't UTF-8, the v1 schema
     (``MetadataSchemaTooOld``, naming the last release that migrates 1.x), or a v2
     file pydantic rejects."""
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = read_metadata_text(path)
     except FileNotFoundError as exc:
         raise MintdError(str(exc)) from exc
     try:

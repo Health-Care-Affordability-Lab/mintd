@@ -100,6 +100,22 @@ def test_check_a_metadata_json_that_is_not_an_object_is_one_finding(tmp_path: Pa
     assert findings[0].message == "metadata.json must hold a JSON object"
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "latin-1"])
+def test_check_a_metadata_json_that_is_not_utf8_is_one_finding(tmp_path: Path, encoding: str):
+    """A Windows editor can save the file as UTF-16 or Latin-1, which used to
+    crash check with a UnicodeDecodeError traceback.
+
+    Mutation: read the file with `read_text` in `_producer_findings` -> red.
+    """
+    text = MINIMAL.read_text(encoding="utf-8").replace("Cleaned", "Café")
+    (tmp_path / "metadata.json").write_bytes(text.encode(encoding))
+
+    findings = check_project(tmp_path)
+
+    assert [(f.severity, f.kind, f.message, f.hint) for f in findings] == [
+        ("error", "metadata_invalid", "metadata.json must be UTF-8 text", "save it again as UTF-8, without a BOM")]
+
+
 def test_check_malformed_json_returns_error(tmp_path: Path):
     """When metadata.json contains malformed JSON, return an error finding.
 

@@ -19,6 +19,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from ._paths import inside
 from .catalog import CatalogEntry
+from .errors import MintdError
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +229,15 @@ class Metadata(BaseModel):
         for path in CATALOG_EXCLUDED_PATHS:
             dumped.pop(path, None)
         return CatalogEntry.model_validate(dumped)
+
+
+def read_metadata_text(path: Path) -> str:
+    """The text of the metadata.json at ``path``. One in another encoding, as a Windows editor can save it (UTF-16,
+    Latin-1), is a ``MintdError`` saying so; a missing or unreadable one is still an ``OSError``."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise MintdError("metadata.json must be UTF-8 text", hint="save it again as UTF-8, without a BOM") from exc
 
 
 # ---------------------------------------------------------------------------
