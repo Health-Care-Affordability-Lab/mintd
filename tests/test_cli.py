@@ -3782,9 +3782,9 @@ def test_cli_enclave_bump_malformed_manifest_points_at_manifest(
     tmp_path: Path, patched_clients, recording_reporter,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A malformed enclave_manifest.yaml raises pydantic ValidationError (a
-    ValueError subclass) at load; the handler must point at the local manifest,
-    not misattribute it to the producer/catalog, and not traceback."""
+    """A malformed enclave_manifest.yaml raises InvalidEnclaveManifest at
+    load, which carries its own hint: the error must point at the local
+    manifest, not misattribute it to the producer/catalog, and not traceback."""
     m_path = tmp_path / "m.yaml"
     m_path.write_text("enclave_name: test\napproved_products: notalist\n")
     rc = cli.main(["enclave", "bump", "demo-map", "--manifest", str(m_path)])

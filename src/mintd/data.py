@@ -24,8 +24,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-import yaml
-
 from ._cache_ops import dvc_tracked_paths
 from ._paths import inside, physical
 from ._dvc_ops import DvcImportStorageMissing, DvcOpError, DvcOps
@@ -41,7 +39,7 @@ from .catalog import CatalogClient, CatalogNotFound
 from .check import CheckFinding, _head_unreadable_finding, check_project, consumer_walk_failure
 from .data_ops import _dvc_stage_names, data_pull
 from .errors import CloneFailedHere, MintdError, failed_here_hint, unreachable_repo_hint
-from .imports import DataDependency, NotAnImportError
+from .imports import DataDependency, NotAnImportError, UnparsableImport
 from ._producer_git_ops import _classify_stderr
 from .producer import (
     FetchError,
@@ -54,7 +52,9 @@ from .producer import (
 #: A `.dvc` that isn't an import: `dvc add` wrote it, or it can't be read at all (YAML that doesn't parse, bytes
 #: that aren't UTF-8, a folder or a link to nothing at its path). A file that is there but can't be read, permission
 #: denied say, is refused when the index reads it (`_imports_index`).
-_NOT_AN_IMPORT = (NotAnImportError, OSError, UnicodeDecodeError, yaml.YAMLError)
+#: A pointer that parses but records an import in the wrong shape (`DamagedImport`) isn't one of these: it stops
+#: the verb, named, since skipping it could let `--bump` act on the product's other import.
+_NOT_AN_IMPORT = (NotAnImportError, OSError, UnparsableImport)
 
 if TYPE_CHECKING:
     from ._console import Reporter

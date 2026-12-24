@@ -2,7 +2,7 @@ import pytest
 from pathlib import Path
 from datetime import date
 from pydantic import ValidationError
-from mintd.enclave import EnclaveManifest, TransferredItem, AppendOnlyViolation
+from mintd.enclave import ApprovedProduct, EnclaveManifest, InvalidEnclaveManifest, TransferredItem, AppendOnlyViolation
 from mintd.data import ImportNotFound
 
 FIXTURE = Path(__file__).parent / "fixtures" / "enclave_manifest_v2_minimal.yaml"
@@ -16,11 +16,24 @@ def test_load_missing_file_raises_filenotfound(tmp_path):
     with pytest.raises(FileNotFoundError):
         EnclaveManifest.load(tmp_path / "missing.yaml")
 
-def test_load_invalid_yaml_raises_validation_error(tmp_path):
+def test_load_refuses_a_manifest_in_the_wrong_shape_by_name(tmp_path):
     p = tmp_path / "invalid.yaml"
     p.write_text("schema_version: 1.0\nenclave_name: x\n")
-    with pytest.raises(ValidationError):
+    with pytest.raises(InvalidEnclaveManifest, match="invalid.yaml"):
         EnclaveManifest.load(p)
+
+
+def test_a_short_hex_pin_survives_save_then_load(tmp_path):
+    """`save` writes a pin like `4171e80` bare. Read back as YAML 1.2 it is a
+    number, which the manifest refuses; the manifest is read as it is written.
+
+    Mutation: read the manifest with `_dvc_state.load12` -> this reddens.
+    """
+    m = EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="misc-geography", registry_entry="catalog/data/misc-geography.yaml", pin="4171e80")])
+    p = tmp_path / "enclave_manifest.yaml"
+    m.save(p)
+    assert EnclaveManifest.load(p).approved_products[0].pin == "4171e80"
 
 def test_save_creates_file_at_path(tmp_path):
     m = EnclaveManifest(enclave_name="test")

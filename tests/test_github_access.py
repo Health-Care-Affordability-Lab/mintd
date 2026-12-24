@@ -1592,6 +1592,25 @@ def test_every_path_is_compared_in_one_form(
     assert _import_urls(Path(cwd.format(tmp=tmp_path)), targets) == found
 
 
+@pytest.mark.parametrize("damage", ["deps:\n- path: outputs/x\n  repo:\n", "deps: [\n- {path: x\n"],
+                         ids=["cut at repo", "not YAML"])
+def test_a_damaged_import_pointer_adds_no_url_and_hides_none(tmp_path: Path, damage: str) -> None:
+    """A damaged pointer beside a whole one: the whole one's producer is still
+    asked for, and dvc says what's wrong with the other itself.
+
+    Mutation: `DamagedImport` out of the `except` in `_import_urls` -> the
+    error leaves it, red.
+    """
+    from mintd._dvc_ops import _import_urls
+
+    project = tmp_path / "proj"
+    (project / ".dvc").mkdir(parents=True)
+    (project / "data").mkdir()
+    _import_pointer(project / "data" / "demo.dvc", _DEMO)
+    (project / "data" / "cut.dvc").write_text(damage, encoding="utf-8")
+    assert _import_urls(project, None) == [_DEMO]
+
+
 _WEIRD = "git@github.com:example-lab/weird.git"
 
 

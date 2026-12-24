@@ -1995,7 +1995,7 @@ def test_parse_dvc_lock_outs_skips_an_out_outside_the_project(tmp_path: Path, ra
     `dvc pull`, it lands nothing and the pull reports a false failure.
 
     Mutation: drop the `posixpath.isabs` arm -> `posix-abs` reddens; drop the
-    `PureWindowsPath(...).drive` arm -> `drive` reddens.
+    `drive` arm -> `drive` reddens.
     """
     _write_lock(
         tmp_path,

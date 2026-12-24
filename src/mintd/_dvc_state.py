@@ -585,8 +585,10 @@ def parse_dvc_lock_outs(
             raw_path = out.get("path")
             rel = resolve_out(wdir, str(raw_path)) if raw_path is not None else ".."
             # Outside the project: escaped through `..`, or absolute (a dvc
-            # 2.x external out) in either platform's spelling.
-            if rel == ".." or rel.startswith("../") or posixpath.isabs(rel) or PureWindowsPath(str(raw_path)).drive:
+            # 2.x external out) in either platform's spelling. A drive is a letter (`C:`) or a share
+            # (`\\srv\share`): Python 3.12 and later also reads `1:` as one, and dvc writes a file named `1:30` bare.
+            drive = re.match(r"[A-Za-z\\]", PureWindowsPath(str(raw_path)).drive)
+            if rel == ".." or rel.startswith("../") or posixpath.isabs(rel) or drive:
                 logger.warning(
                     "path resolution failed for stage %s, out %s; skipping",
                     stage, out.get("path"),

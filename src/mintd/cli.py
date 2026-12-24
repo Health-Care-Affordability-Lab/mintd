@@ -117,7 +117,7 @@ from .enclave import (
     missing_downloads,
     subscription_label,
 )
-from .imports import DataDependency, scan_imports
+from .imports import DamagedImport, DataDependency, scan_imports
 from .init import init_project
 from .model import Metadata
 from .pending_registrations import PendingRegistrations
@@ -2345,7 +2345,8 @@ def _handle_data_list(args: argparse.Namespace) -> int:
         return 2
 
     if args.imported:
-        deps = scan_imports(Path("."))
+        damaged: list[DamagedImport] = []
+        deps = scan_imports(Path("."), damaged=damaged)
         payload = [
             {"name": _import_name(d), "landed": str(d.source.parent / d.local_path),
              "local_path": str(d.local_path),
@@ -2354,9 +2355,11 @@ def _handle_data_list(args: argparse.Namespace) -> int:
              "output_path": d.output_path}
             for d in deps
         ]
-        pretty = (lambda _p: "no imports") if not deps else _pretty_imports
-        reporter.result(payload, pretty=pretty)
-        return 0
+        none = "no readable imports" if damaged else "no imports"
+        reporter.result(payload, pretty=_pretty_imports if deps else lambda _p: none)
+        for bad in damaged:
+            reporter.error(str(bad), hint=bad.hint)
+        return 1 if damaged else 0
 
     config = Config.load()
     client = _resolve_catalog_client(config)
@@ -2497,9 +2500,6 @@ def _handle_enclave_bump(args: argparse.Namespace) -> int:
                 lambda e: (_producer_unreachable(e) if isinstance(e, ProducerError) else None)
                 or "check the producer's catalog entry (repo URL/pin) and that it's reachable at HEAD",
             ),
-            # A pydantic ValidationError is a ValueError: inside the clause
-            # above, so it keeps this hint. The manifest is human-editable.
-            _hint(ValidationError, "enclave_manifest.yaml is malformed; fix the reported field"),
             _hint(ImportNotFound, "'mintd enclave list' to see subscribed repos"),
             _hint(PrimaryRemovedAtHead, "pin to an older SHA or unsubscribe with 'mintd enclave remove'"),
             reporter.status(f"Bumping {args.name}..."),

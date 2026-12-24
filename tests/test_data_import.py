@@ -1639,6 +1639,28 @@ def test_a_pointer_that_cant_be_read_is_refused_as_not_a_pointer(tmp_path: Path,
 
 
 
+def test_an_import_pointer_in_the_wrong_shape_stops_the_index_by_name(tmp_path: Path) -> None:
+    """A product's folder with one whole import pointer and one cut at
+    `repo:`: the index stops, naming the cut one. Skipped like a `dvc add`
+    file, it would leave `--bump` free to move the product's other import.
+
+    Mutation: `_NOT_AN_IMPORT` widened to `DamagedImport` -> the index skips
+    it and returns the other, red.
+    """
+    from mintd.data import _imports_index
+    from mintd.imports import DamagedImport
+
+    folder = tmp_path / "data" / "imports" / "data_demo_map"
+    folder.mkdir(parents=True)
+    (folder / "whole.dvc").write_text(
+        "deps:\n- path: outputs/whole\n  repo:\n    url: https://github.com/example-org/demo-map\n"
+        "outs:\n- path: whole\n", encoding="utf-8")
+    (folder / "cut.dvc").write_text("deps:\n- path: outputs/cut\n  repo:\n", encoding="utf-8")
+
+    with pytest.raises(DamagedImport, match="cut.dvc"):
+        _imports_index(folder, name="demo_map")
+
+
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="no POSIX modes, or root reads anything")
 @pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
 def test_an_import_pointer_the_user_cant_read_is_refused_saying_why(tmp_path: Path, force: bool) -> None:
