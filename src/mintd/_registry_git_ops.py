@@ -648,6 +648,7 @@ class RegistryGitOps(Protocol):
         dest: Path,
         *,
         shallow: bool = True,
+        checkout: bool = True,
         branch: str | None = None,
         env: dict[str, str] | None = None,
     ) -> None: ...
@@ -742,6 +743,7 @@ class SubprocessRegistryGitOps:
         dest: Path,
         *,
         shallow: bool = True,
+        checkout: bool = True,
         branch: str | None = None,
         env: dict[str, str] | None = None,
     ) -> None:
@@ -754,12 +756,12 @@ class SubprocessRegistryGitOps:
         from ._subprocess import run_streaming
 
         # --no-hardlinks: a clone of a local path would share its object files with that repo, so a chmod in the
-        # clone would change the producer's own files.
+        # clone would change the producer's own files. ``checkout=False`` leaves the files to ``checkout_rev``.
         argv: list[str] = [
             "git",
             "-c", "http.lowSpeedLimit=1000",
             "-c", "http.lowSpeedTime=300",
-            "clone", "--progress", "--no-hardlinks",
+            "clone", "--progress", "--no-hardlinks", *([] if checkout else ["--no-checkout"]),
         ]
         if shallow:
             argv.append("--depth=1")
@@ -793,16 +795,17 @@ class SubprocessRegistryGitOps:
         self._git(["fetch", "origin"], cwd=repo_dir)
 
     def checkout_rev(self, repo_dir: Path, rev: str) -> None:
-        """Check the fresh clone ``repo_dir`` out at ``rev``, read as ``git clone --branch`` reads it and then as a
-        commit: a branch of origin (a local branch tracking it, as ``--branch`` makes), a tag (detached at it), a
+        """Check the fresh clone ``repo_dir``, made with ``checkout=False``, out at ``rev``, read as
+        ``git clone --branch`` reads it and then as a commit: a branch of origin (a local branch tracking it, as ``--branch`` makes), a tag (detached at it), a
         commit the clone holds, full or short (detached), or a full commit only a fetch reaches. ``HEAD`` (or
-        ``@``) is the clone as it is. Raises ``RevNotFound`` when ``rev`` isn't a plain rev or git says origin lacks it, and
+        ``@``) is the default branch. Raises ``RevNotFound`` when ``rev`` isn't a plain rev or git says origin lacks it, and
         ``GitOpError`` when the fetch fails for another reason."""
         from ._producer_git_ops import NOT_A_PLAIN_REV, FetchError, _classify_stderr, is_plain_rev
 
         if not is_plain_rev(rev):
             raise RevNotFound(["git", "checkout"], f"{rev!r} is not a branch, tag or commit: {NOT_A_PLAIN_REV}")
         if rev in ("HEAD", "@"):
+            self._git(["checkout", "--quiet"], cwd=repo_dir, slow=True)
             return
 
         def commit_of(ref: str) -> str | None:
@@ -811,12 +814,14 @@ class SubprocessRegistryGitOps:
             except GitOpError:
                 return None
 
+        # --force below: a plain checkout first compares with the default branch's files, whose names this computer
+        # may not be able to write. The clone holds no files yet, so there is nothing to overwrite.
         try:  # the exact branch, so `main~1` or `main^` is read as a commit below
             self._git(["show-ref", "--verify", "--quiet", f"refs/remotes/origin/{rev}"], cwd=repo_dir)
         except GitOpError:
             pass
         else:
-            self._git(["checkout", "--quiet", "-B", rev, "--track", f"origin/{rev}"], cwd=repo_dir)
+            self._git(["checkout", "--quiet", "--force", "-B", rev, "--track", f"origin/{rev}"], cwd=repo_dir, slow=True)
             return
         sha = commit_of(rev)  # a tag before a commit, in git's own order
         if sha is None:
@@ -830,7 +835,7 @@ class SubprocessRegistryGitOps:
                 raise RevNotFound(exc.command, f"{rev!r} is not a branch, tag or commit of origin. A short commit must "
                                   "be unique and on a branch or tag; otherwise give the full commit") from exc
             sha = "FETCH_HEAD"
-        self._git(["checkout", "--quiet", "--detach", sha], cwd=repo_dir)
+        self._git(["checkout", "--quiet", "--force", "--detach", sha], cwd=repo_dir, slow=True)
 
     def set_origin(self, repo_dir: Path, url: str) -> None:
         self._git(["remote", "set-url", "origin", url], cwd=repo_dir)

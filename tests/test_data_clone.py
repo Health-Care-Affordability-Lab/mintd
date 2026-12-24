@@ -67,6 +67,7 @@ class _NoopCloneGitOps(_FakeRegistryGitOps):
         dest: Path,
         *,
         shallow: bool = True,
+        checkout: bool = True,
         branch: str | None = None,
     ) -> None:
         self.clone_calls.append(CloneCall(url, Path(dest), shallow, branch))
@@ -93,8 +94,8 @@ def test_clone_stops_on_a_cut_pointer_without_pulling(tmp_path: Path, monkeypatc
     from mintd._dvc_state import PointerCutShort
 
     class _CutCloneGitOps(_NoopCloneGitOps):
-        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
-            super().clone(url, dest, shallow=shallow, branch=branch)
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(url, dest, **kw)
             (Path(dest) / "outputs").mkdir()
             (Path(dest) / "outputs" / "main.parquet.dvc").write_text(
                 "outs:\n- path: main.parquet\n  hash: md5\n  files:\n"
@@ -310,14 +311,7 @@ def test_clone_and_pull_product_code_type_uses_bare_name(
 
 
 class _RaisingCloneGitOps(_NoopCloneGitOps):
-    def clone(
-        self,
-        url: str,
-        dest: Path,
-        *,
-        shallow: bool = True,
-        branch: str | None = None,
-    ) -> None:
+    def clone(self, url: str, dest: Path, **kw: Any) -> None:
         raise GitOpError(["git", "clone"], "fatal: repository not found")
 
 
@@ -575,15 +569,8 @@ class _MetadataWritingGitOps(_NoopCloneGitOps):
         super().__init__()
         self._data_products = data_products
 
-    def clone(
-        self,
-        url: str,
-        dest: Path,
-        *,
-        shallow: bool = True,
-        branch: str | None = None,
-    ) -> None:
-        super().clone(url, dest, shallow=shallow, branch=branch)
+    def clone(self, url: str, dest: Path, **kw: Any) -> None:
+        super().clone(url, dest, **kw)
         if self._data_products is not None:
             (Path(dest) / "metadata.json").write_text(
                 json.dumps({"data_products": self._data_products}),
@@ -1150,7 +1137,11 @@ def producer_revs(tmp_path: Path) -> tuple[str, dict[str, str]]:
     ident = ["-c", "user.email=t@t", "-c", "user.name=t"]
     _git("init", "-q", "-b", "main", cwd=src)
     _git("config", "uploadpack.allowReachableSHA1InWant", "true", cwd=src)
-    _git(*ident, "commit", "-q", "--allow-empty", "-m", "first", cwd=src)
+    (src / ".dvc").mkdir()
+    (src / ".dvc" / "config").write_text('[core]\n    remote = origin\n[remote "origin"]\n    url = s3://b/p\n')
+    (src / "a.dvc").write_text(f"outs:\n- path: a\n  hash: md5\n  md5: {'a' * 32}\n")
+    _git("add", ".", cwd=src)
+    _git(*ident, "commit", "-q", "-m", "first", cwd=src)
     first = _out("rev-parse", "HEAD", cwd=src)
     _git("tag", "v1", cwd=src)
     _git(*ident, "commit", "-q", "--allow-empty", "-m", "second", cwd=src)
@@ -1196,31 +1187,83 @@ def test_clone_rev_checks_out_a_commit_or_tag(producer_revs: tuple[str, dict[str
     given = commits[name][:10] if short else commits.get(name, name)
     dest = tmp_path / "clone"
     ops = SubprocessRegistryGitOps()
-    ops.clone(url, dest, shallow=False)
+    ops.clone(url, dest, shallow=False, checkout=False)
     ops.checkout_rev(dest, given)
     assert _out("rev-parse", "HEAD", cwd=dest) == commits[expect]
     assert _out("status", "--porcelain", cwd=dest) == ""
-    if given in ("HEAD", "@"):  # left as cloned: still on the default branch
+    assert (dest / "a.dvc").exists()
+    if given in ("HEAD", "@"):  # still on the default branch
         assert _out("symbolic-ref", "HEAD", cwd=dest) == "refs/heads/main"
 
 
-@pytest.mark.parametrize("branch", ["feature", "both"])
+@pytest.mark.parametrize("branch", ["feature", "both", "main"])
 def test_clone_rev_on_a_branch_stays_on_it(producer_revs: tuple[str, dict[str, str]], tmp_path: Path,
                                            branch: str) -> None:
     """A branch rev ends on a local branch tracking origin's, as `clone --branch` left it, so a push from the
     clone has a branch to commit to; a name that is a branch and a tag takes the branch, as `--branch` did.
-    Mutations: check a branch out detached, like a commit; or read a tag before a branch -> red."""
+    `main`, the default branch, is a local branch already. Mutations: check a branch out detached, like a commit;
+    read a tag before a branch; or make the branch with `-b`, which refuses one that exists -> red."""
     from mintd._registry_git_ops import SubprocessRegistryGitOps
 
     url, commits = producer_revs
     dest = tmp_path / "clone"
     ops = SubprocessRegistryGitOps()
-    ops.clone(url, dest, shallow=False)
+    ops.clone(url, dest, shallow=False, checkout=False)
     ops.checkout_rev(dest, branch)
-    assert _out("rev-parse", "HEAD", cwd=dest) == commits["feature"]
+    assert _out("rev-parse", "HEAD", cwd=dest) == commits["tip" if branch == "main" else "feature"]
+    assert _out("status", "--porcelain", cwd=dest) == "" and (dest / "a.dvc").exists()
     assert _out("symbolic-ref", "HEAD", cwd=dest) == f"refs/heads/{branch}"
     assert _out("config", f"branch.{branch}.remote", cwd=dest) == "origin"
     assert _out("config", f"branch.{branch}.merge", cwd=dest) == f"refs/heads/{branch}"
+
+
+@pytest.mark.parametrize("rev", ["main", "v1", "HEAD"])
+def test_a_revs_checkout_has_the_transfers_time_limit(producer_revs: tuple[str, dict[str, str]], tmp_path: Path,
+                                                      rev: str) -> None:
+    """The rev's checkout writes the whole tree, and may download it (git-lfs), so the 30 s cap on quick git calls
+    isn't its. Mutation: drop `slow=True` from a checkout -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    slow_of: list[bool] = []
+
+    class _Recorded(SubprocessRegistryGitOps):
+        def _git(self, args: list[str], *, slow: bool = False, **kw: Any) -> str:
+            if args[0] == "checkout":
+                slow_of.append(slow)
+            return super()._git(args, slow=slow, **kw)
+
+    ops = _Recorded()
+    ops.clone(producer_revs[0], tmp_path / "clone", shallow=False, checkout=False)
+    ops.checkout_rev(tmp_path / "clone", rev)
+    assert slow_of == [True]
+
+
+@pytest.mark.parametrize(("rev", "at", "head"), [("v1", "first", "HEAD"), ("feature", "feature", "feature")])
+def test_a_good_rev_clones_when_the_default_branch_cannot_be_checked_out_here(
+    producer_revs: tuple[str, dict[str, str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    rev: str, at: str, head: str,
+) -> None:
+    """Real git: the default branch's tip holds a 300-character file name, which no computer can write; an older
+    tag and another branch are fine. Mutations: check the default branch out before the rev; drop `--force` from
+    either checkout, which then looks at the default branch's names -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    url, commits = producer_revs
+    _git("update-ref", "refs/heads/main", commits["long"], cwd=tmp_path / "producer")
+
+    class _LocalProducer(SubprocessRegistryGitOps):
+        def clone(self, _url: str, dest: Path, **kw: Any) -> None:
+            super().clone(url, dest, **kw)
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    clone_and_pull_product(client, _FakeDvcOps(), _LocalProducer(), _fast(), all_outputs=True, name="demo-map", rev=rev)
+    dest = tmp_path / "data_demo-map"
+    assert _out("rev-parse", "HEAD", cwd=dest) == commits[at]
+    assert _out("rev-parse", "--abbrev-ref", "HEAD", cwd=dest) == head
+    # Tracked files only: the pulled `a` is there too.
+    assert (dest / "a.dvc").exists() and _out("status", "--porcelain", "--untracked-files=no", cwd=dest) == ""
 
 
 @pytest.mark.parametrize("rev", ["nosuch", "0123456789abcdef0123456789abcdef01234567", "abcdef1", "",
@@ -1440,6 +1483,7 @@ def test_a_clone_left_in_a_folder_turned_read_only_says_what_to_do(
             super().clone(f"file://{src}", dest, **kw)
 
         def checkout_rev(self, repo_dir: Path, rev: str) -> None:
+            (repo_dir / "a.dvc").write_text("written before the folder turned read-only\n")
             repo_dir.chmod(0o555)
             if origin == "gone":
                 src.rename(tmp_path / "moved")
@@ -1528,9 +1572,8 @@ def test_a_rev_checkout_that_fails_removes_the_clone_and_says_why(
 
 def test_a_rev_checkout_that_fails_part_way_leaves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Real git: the rev changes one pointer, drops one and adds one, and a file whose smudge filter fails comes
-    after them, so the checkout fails having written part of the rev over the default branch. Nothing of that
-    mix is left to pull from, and the retry isn't refused for a non-empty folder. On Windows this is also the
-    row for git's read-only objects, which a plain delete leaves behind there. Mutations: keep the clone on
+    after them, so the checkout fails having written part of the rev. Nothing of that is left to pull from, and
+    the retry isn't refused for a non-empty folder. On Windows this is also the row for git's read-only objects, which a plain delete leaves behind there. Mutations: keep the clone on
     a checkout failure -> red; on Windows only, don't make the objects writable first -> red."""
     from mintd._registry_git_ops import SubprocessRegistryGitOps
 
@@ -1624,13 +1667,21 @@ def test_a_rev_checkout_whose_clone_cannot_be_removed_says_so(
 
 
 def test_an_empty_rev_is_a_plain_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`--rev ""` clones the default branch, as main did, and never reaches `checkout_rev`."""
+    """`--rev ""` clones the default branch, as main did, checked out by the clone itself, and never reaches
+    `checkout_rev`. Mutation: clone without a checkout whatever the rev -> red."""
     monkeypatch.chdir(tmp_path)
     client = InMemoryCatalogClient()
     _register(client)
-    git = _NoopCloneGitOps()
+    asked: list[bool] = []
+
+    class _Records(_NoopCloneGitOps):
+        def clone(self, url: str, dest: Path, *, checkout: bool = True, **kw: Any) -> None:
+            asked.append(checkout)
+            super().clone(url, dest, **kw)
+
+    git = _Records()
     clone_and_pull_product(client, _FakeDvcOps(), git, _fast(), all_outputs=True, name="demo-map", rev="")
-    assert git.checkout_rev_calls == []
+    assert git.checkout_rev_calls == [] and asked == [True]
 
 
 def test_a_clone_of_a_producer_that_refuses_connections_is_unreachable(tmp_path: Path) -> None:
@@ -1909,8 +1960,8 @@ def test_a_clone_that_cant_list_what_it_left_says_so_and_stands(
     from mintd._console import Reporter
 
     class _CutCloneGitOps(_NoopCloneGitOps):
-        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
-            super().clone(url, dest, shallow=shallow, branch=branch)
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(url, dest, **kw)
             (Path(dest) / "data").mkdir()
             (Path(dest) / "data" / "raw.dvc").write_text("outs:\n- path: raw\n  hash: md5\n  files:\n")
 
@@ -1964,8 +2015,8 @@ class _PipelineCloneGitOps(_NoopCloneGitOps):
 
     pipeline: tuple[str, str] = ("", "")
 
-    def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
-        super().clone(url, dest, shallow=shallow, branch=branch)
+    def clone(self, url: str, dest: Path, **kw: Any) -> None:
+        super().clone(url, dest, **kw)
         (Path(dest) / "dvc.yaml").write_text(self.pipeline[0], encoding="utf-8")
         (Path(dest) / "dvc.lock").write_text(self.pipeline[1], encoding="utf-8")
 
@@ -2100,8 +2151,8 @@ def test_clone_default_accepts_a_primary_git_keeps(
     from mintd._console import Reporter
 
     class _KeepsPrimaryInGit(_NoopCloneGitOps):
-        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
-            super().clone(url, dest, shallow=shallow, branch=branch)
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(url, dest, **kw)
             (Path(dest) / "outputs").mkdir()
             (Path(dest) / "outputs" / "main.parquet").write_bytes(b"kept in git")
 
@@ -2173,8 +2224,8 @@ def test_clone_default_refuses_a_primary_folder_holding_only_a_placeholder(
     before. Mutation: count a placeholder as the primary's data -> accepted, exit 0, red."""
 
     class _KeepsAnEmptyFolder(_NoopCloneGitOps):
-        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
-            super().clone(url, dest, shallow=shallow, branch=branch)
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(url, dest, **kw)
             (Path(dest) / "data" / "final").mkdir(parents=True)
             (Path(dest) / "data" / "final" / ".gitkeep").write_bytes(b"")
 
@@ -2199,8 +2250,8 @@ def test_clone_default_pulls_a_primary_folder_whose_files_dvc_tracks_beside_git_
     Mutation: drop `and not outs_matching(...)` from the kept-in-git check -> nothing pulled, red."""
 
     class _ReadmeBesideAnOut(_NoopCloneGitOps):
-        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
-            super().clone(url, dest, shallow=shallow, branch=branch)
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(url, dest, **kw)
             (Path(dest) / "data" / "final" / "README.md").write_text("about the data\n")
 
     monkeypatch.chdir(tmp_path)
@@ -2246,8 +2297,8 @@ def test_clone_default_refuses_a_primary_that_is_not_a_usable_path(
         pytest.skip("creating a symlink needs a privilege Windows runners lack")
 
     class _LoopingPrimary(_MetadataWritingGitOps):
-        def clone(self, url: str, dest: Path, *, shallow: bool = True, branch: str | None = None) -> None:
-            super().clone(url, dest, shallow=shallow, branch=branch)
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(url, dest, **kw)
             if shape == "symlink-loop":
                 (Path(dest) / "data").mkdir(exist_ok=True)
                 (Path(dest) / "data" / "loop").symlink_to("loop")

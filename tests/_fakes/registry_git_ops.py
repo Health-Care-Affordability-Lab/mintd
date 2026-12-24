@@ -75,11 +75,12 @@ class _FakeRegistryGitOps:
         dest: Path,
         *,
         shallow: bool = True,
+        checkout: bool = True,
         branch: str | None = None,
         env: dict[str, str] | None = None,
     ) -> None:
         self.clone_calls.append(CloneCall(url, Path(dest), shallow, branch))
-        argv: list[str] = ["clone"]
+        argv: list[str] = ["clone", *([] if checkout else ["--no-checkout"])]
         if branch:
             argv.extend(["--branch", branch])
         argv.extend([url, str(dest)])

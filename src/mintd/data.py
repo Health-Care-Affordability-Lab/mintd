@@ -825,8 +825,9 @@ def _remove_clone(dest: Path, *, created_here: bool) -> None:
 
 def _check_out_rev(git_ops: RegistryGitOps, dest: Path, rev: str, *, repo_url: str, created_here: bool) -> None:
     """The fresh clone ``dest`` checked out at ``rev``. Not ``clone --branch``, which takes only a branch or tag
-    name: a released version is a commit. On any failure the clone goes, since it holds the default branch, or
-    that with part of the rev written over it: a rev the producer lacks is a missing pin; a checkout that failed
+    name: a released version is a commit. The clone is made without a checkout, so a default branch this
+    computer can't check out doesn't stop a good rev. On any failure the clone goes, since it holds no files, or
+    only part of the rev's: a rev the producer lacks is a missing pin; a checkout that failed
     here, or failed otherwise, says so; only a failed fetch, the one step that reaches the producer, is an
     unreachable producer."""
     try:
@@ -856,7 +857,7 @@ def _failed_here_or_checkout(exc: GitOpError, *, what: str, left: str, folder: s
 
 
 def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Path) -> MintdError:
-    """A failed `git clone` of the producer's default branch (the rev, if any, is checked out after it, by
+    """A failed `git clone` of the producer (its default branch checked out, or, with a rev, nothing until
     `checkout_rev`): an unreachable producer, unless it failed on this computer or in its checkout
     (`_failed_here_or_checkout`)."""
     if isinstance(exc, GitHubAccessMissing):  # refused before git ran: nothing was cloned
@@ -1049,9 +1050,9 @@ def clone_and_pull_product(
     try:
         if reporter is not None:
             with reporter.status(f"Cloning {name} repository..."):
-                registry_git_ops.clone(repo_url, resolved_dest, shallow=False)
+                registry_git_ops.clone(repo_url, resolved_dest, shallow=False, checkout=not rev)
         else:
-            registry_git_ops.clone(repo_url, resolved_dest, shallow=False)
+            registry_git_ops.clone(repo_url, resolved_dest, shallow=False, checkout=not rev)
     except GitOpError as exc:
         raise _clone_failure(exc, repo_url=repo_url, rev=rev, dest=resolved_dest) from exc
     if rev:  # an empty --rev is the default, as `clone --branch=""` never was: a plain clone
