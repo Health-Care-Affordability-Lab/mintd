@@ -1859,6 +1859,27 @@ def test_a_broken_head_is_not_read_as_no_commit_yet(tmp_path: Path, s3, ref: str
         check_project(proj, remote=True)
 
 
+@pytest.mark.parametrize("flag", ["--remote", "--staged"])
+def test_a_branch_that_holds_no_commit_is_not_blamed_on_github(
+    tmp_path: Path, s3, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flag: str,
+) -> None:
+    """HEAD's branch names an object that isn't there. Reading it reaches no
+    remote, so the hint points at the message, which names the branch.
+
+    Mutation: `has_commit` raises a plain `GitOpError` -> `gh auth status`,
+    red.
+    """
+    proj, files = _pinned_repo(tmp_path)
+    _folder_pointer(proj, "final", {rel: (md5, None) for rel, (md5, _) in files.items()})
+    _git(proj, "add", "data/final.dvc")
+    (proj / ".git" / "refs" / "heads" / "main").write_text("1234567890" * 4 + "\n")
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(tmp_path / "no-config"))
+    assert cli.main(["check", flag, str(proj)]) == 1
+    err = capsys.readouterr().err
+    assert "HEAD names refs/heads/main, which isn't a commit" in err
+    assert "git's message above says why" in err and "gh auth" not in err
+
+
 def test_check_staged_exits_1_on_a_dropped_id(tmp_path: Path) -> None:
     proj, files = _pinned_repo(tmp_path)
     _folder_pointer(proj, "final", {rel: (md5, None) for rel, (md5, _) in files.items()})

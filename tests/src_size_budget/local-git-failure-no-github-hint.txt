@@ -1,0 +1,1 @@
++3: a failed git call that reaches no remote points at git's own message, not at GitHub access

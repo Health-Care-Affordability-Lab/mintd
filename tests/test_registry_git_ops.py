@@ -1042,3 +1042,83 @@ def test_git_uses_gh_reads_the_helper_from_git_config(
     _git(["config", "--file", str(config), "--add", "credential.https://github.com.helper", helper], cwd=tmp_path)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     assert _git_uses_gh(None) is uses_gh
+
+
+@pytest.mark.parametrize("call", [
+    lambda ops, repo: ops.checkout(repo, "no-such-branch"),
+    lambda ops, repo: ops.reset_hard(repo, "no-such-branch"),
+], ids=["checkout", "reset-hard"])
+def test_a_failed_local_call_points_at_gits_message_not_github(tmp_path: Path, call) -> None:
+    """A local call reaches no remote, so GitHub access can't be why it failed: its hint points at git's own
+    message. A caller's own advice still comes first (``specific_hint`` stays None). Mutation: the local hint
+    dropped, so the GitHub access hint is back."""
+    from mintd._registry_git_ops import GITHUB_ACCESS_HINT, specific_hint
+
+    _git(["init", "-q", "-b", "main"], cwd=tmp_path)
+    _git(["-c", "user.email=t@mintd", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c"], cwd=tmp_path)
+
+    with pytest.raises(GitOpError) as exc:
+        call(SubprocessRegistryGitOps(), tmp_path)
+    assert "no-such-branch" in exc.value.stderr
+    assert exc.value.hint != GITHUB_ACCESS_HINT
+    assert exc.value.hint is not None and "git's message above says why" in exc.value.hint
+    assert specific_hint(exc.value) is None
+
+
+def test_a_failed_network_call_whose_remote_isnt_known_keeps_the_github_hint(tmp_path: Path) -> None:
+    """An option before the remote that may take a value hides which remote a fetch reaches, so access stays a
+    possible cause and the GitHub hint stands."""
+    from mintd._registry_git_ops import GITHUB_ACCESS_HINT
+
+    _git(["init", "-q", "-b", "main"], cwd=tmp_path)
+    _git(["remote", "add", "origin", str(tmp_path / "nowhere")], cwd=tmp_path)
+
+    with pytest.raises(GitOpError) as exc:
+        SubprocessRegistryGitOps()._git(["fetch", "--depth", "1"], cwd=tmp_path)
+    assert exc.value.hint == GITHUB_ACCESS_HINT
+
+
+@pytest.mark.parametrize(("argv", "has_git", "said", "hint"), [
+    (["data", "clone", "no-such-product"], True, "pathspec 'main' did not match", "git's message above says why"),
+    (["register", "project"], True, "pathspec 'main' did not match",
+     "git's message above says why; fix it, then rerun `mintd register`"),
+    (["data", "clone", "no-such-product"], False, "git not installed", "install git, or put it on your PATH"),
+], ids=["data-clone", "register", "no-git"])
+def test_a_registry_clone_git_cant_refresh_is_not_blamed_on_github(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], remote_registry_empty: Path,
+    argv: list[str], has_git: bool, said: str, hint: str,
+) -> None:
+    """End to end: a refresh of mintd's registry clone starts with `git checkout -f main`, which fails on this
+    computer: the clone has lost its `main`, or there is no git to run. The error says which and the hint what to do,
+    never `gh auth status`. Mutations: register's GitHub advice for a local failure too -> register red; a missing
+    git raised as a plain `GitOpError` -> no-git red."""
+    from mintd import cli
+
+    cache = tmp_path / "cache"
+    registry = cache / "registry"
+    _git(["clone", "-q", str(remote_registry_empty), str(registry)])
+    _git(["checkout", "-q", "-b", "other"], cwd=registry)
+    _git(["branch", "-q", "-D", "main"], cwd=registry)
+    _git(["update-ref", "-d", "refs/remotes/origin/main"], cwd=registry)
+    _git(["remote", "set-head", "origin", "-d"], cwd=registry)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.yaml").write_text(
+        f"registry_url: '{remote_registry_empty}'\ncache_dir: '{cache}'\n", encoding="utf-8")
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(config_dir))
+    project = _repo(tmp_path, "project")
+    minimal = Path(__file__).with_name("fixtures") / "metadata_v2_minimal.json"
+    (project / "metadata.json").write_bytes(minimal.read_bytes())
+    _git(["add", "-A"], cwd=project)
+    _git(["commit", "-q", "-m", "metadata"], cwd=project)
+    monkeypatch.chdir(tmp_path)
+    if not has_git:
+        monkeypatch.setenv("PATH", str(tmp_path / "no-bin"))
+
+    rc = cli.main(argv)
+
+    err = " ".join(capsys.readouterr().err.split())
+    assert rc != 0
+    assert said in err
+    assert hint in err
+    assert "gh auth" not in err

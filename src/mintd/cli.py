@@ -53,7 +53,7 @@ from . import _s3
 from ._s3 import S3AccessDenied
 from .errors import MintdError, strip_userinfo, unreachable_repo_hint
 from ._push_verify import Gate, Prepared, PutBack, judge as judge_push, put_back_unverified
-from ._registry_git_ops import RegistryGitOps, SubprocessRegistryGitOps
+from ._registry_git_ops import LocalGitFailed, RegistryGitOps, SubprocessRegistryGitOps
 from .catalog import (
     CatalogAlreadyExists,
     CatalogClient,
@@ -2837,9 +2837,9 @@ def _handle_register(args: argparse.Namespace) -> int:
             raise MintdError(
                 f"could not open the registration PR for {name!r}: {exc}",
                 hint=specific_hint(exc) or (
-                    "check `gh auth status` and network access to the registry, then rerun "
-                    "`mintd register` (nothing in this project changed)"
-                ),
+                    f"{exc.hint}; fix it" if isinstance(exc, LocalGitFailed)
+                    else "check `gh auth status` and network access to the registry"
+                ) + ", then rerun `mintd register` (nothing in this project changed)",
             ) from exc
     if result.dry_run:
         reporter.info(f"Would register {result.name!r} (dry-run; no PR opened).")
