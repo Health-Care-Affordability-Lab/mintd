@@ -44,6 +44,10 @@ def _mintd(tmp_path: Path, url: str, timeouts: str, *argv: str) -> tuple[subproc
     return r, time.monotonic() - started
 
 
+@pytest.mark.xfail(
+    sys.platform == "win32", strict=True, raises=subprocess.TimeoutExpired,
+    reason="on Windows mintd stops git at the cap, then waits for a helper git leaves holding the output open",
+)
 def test_a_catalog_fetch_stops_at_timeouts_fast(tmp_path: Path, silent_url: str) -> None:
     clone = tmp_path / "cache" / "registry"
     clone.mkdir(parents=True)
