@@ -185,10 +185,9 @@ mintd import my-cleaned-survey --bump    # move the pin when you're ready
 mintd init     {data|code|project|enclave} NAME   Scaffold a new project
 mintd import   NAME [--all | --path P…] [--rev R] Bring a product's primary output into this project, pinned
 mintd clone    NAME [--all | --path P…] [--rev R] Get a product's whole project in its own folder
-mintd check    [path] [--upgrades] [--remote | --local | --staged]
+mintd check    [path] [--upgrades] [--remote | --local]
                                                   Validate metadata, output delivery and, on S3, every pinned version;
-                                                  without S3 access it notes so, --remote fails, --local skips S3;
-                                                  --staged checks a commit for dropped IDs
+                                                  without S3 access it notes so, --remote fails, --local skips S3
 mintd data     import|clone|pull|push|add|verify|remove|schema|list|ls
 mintd cache    push|pull|ls                        Durable file cache for untracked repo files
 mintd share    put|get                             Ephemeral per-user file handoff
@@ -212,9 +211,14 @@ Every subcommand has `--help`.
 
 These v0.18.0 commands are gone or do something else now. What to run instead:
 
+- Four old names still run in v0.20.0, each with one warning on stderr, and
+  stop in v0.21.0: `clone --primary`, `check --all`, `check --staged` and
+  `registry update`.
 - `mintd clone NAME --primary` (the same under `mintd data clone`): drop
   `--primary`. A plain clone now brings the primary output, and `--all` brings
   what a plain v0.18.0 clone did, every tracked output.
+- `mintd check --all`: drop `--all`. Check covers every output dvc pushes.
+- `mintd check --staged`: run `mintd check` before you commit.
 - `mintd import NAME --all` now brings everything the product's DVC tracks, raw
   and intermediate data included. For declared outputs only, name each with
   `--path`; `--all` and `--path` can't be combined.
@@ -226,7 +230,9 @@ These v0.18.0 commands are gone or do something else now. What to run instead:
   `mintd data push` and merge to the default branch, and the registry's catalog
   job updates the entry. `mintd release` sets a numbered version on a branch you
   merge. `publish`'s `-y` and `-m` have no replacement: release asks nothing, and
-  its commit message is always `release vX.Y.Z`.
+  its commit message is always `release vX.Y.Z`. `mintd registry update`
+  warns that the catalog job does this and exits 0. `mintd publish` stops with
+  an error naming what to run.
 - `mintd registry register [path]`: run `mintd register [path]`.
 - A version's `v<version>` tag: `mintd release` makes none, so pin an import to
   a version by its full commit (`mintd import NAME --rev COMMIT`), as the

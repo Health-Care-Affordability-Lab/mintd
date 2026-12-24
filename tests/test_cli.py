@@ -1440,6 +1440,19 @@ def test_with_stderr_closed_stdout_is_still_one_line(release_cache) -> None:
     assert result.stdout == f"mintd {pkg_version('mintd')}\n"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="closes stderr with a POSIX shell")
+@pytest.mark.parametrize("old", [["check", "--all", "--local"], ["check", "--staged"]], ids=["all", "staged"])
+def test_with_stderr_closed_an_old_flag_s_warning_stays_off_stdout(tmp_path: Path, old: list[str]) -> None:
+    """With no stderr, print would fall back to stdout and put the warning ahead of `--json`'s lines: it is
+    dropped instead. Mutation: print whenever the flag is typed -> red."""
+    result = subprocess.run(
+        ["bash", "-c", '"$0" -m mintd --json "$@" 2>&-', sys.executable, *old, str(tmp_path)],
+        capture_output=True, text=True, timeout=15, env={**os.environ, "MINTD_CONFIG_DIR": str(tmp_path / "cfg")},
+    )
+    lines = result.stdout.splitlines()
+    assert lines and all(line.startswith("{") for line in lines) and "warning" not in result.stdout
+
+
 def test_bare_mintd_prints_help_and_the_notice_but_a_bare_group_does_not(release_cache, capsys) -> None:
     release_cache("999.0.0")
     assert cli.main([]) == 0
@@ -1559,8 +1572,6 @@ def test_releases_version_argument_is_not_the_version_flag() -> None:
 @pytest.mark.parametrize(("argv", "verb", "names"), [
     (["publish"], "publish", "mintd release"),
     (["-v", "publish", "1.2.3", "--yes"], "publish", "mintd release"),
-    (["registry", "update", "."], "registry update", "a pull request to the registry"),
-    (["--json", "registry", "update", "--dry-run"], "registry update", "a pull request to the registry"),
     (["registry", "register", "."], "registry register", "it is now mintd register [path]"),
     (["-q", "registry", "register"], "registry register", "it is now mintd register [path]"),
     (["update", "metadata"], "update metadata", f"mintd 0.18.0, the last release with it, migrates a schema 1.x "
@@ -1581,10 +1592,29 @@ def test_a_removed_verb_says_what_replaced_it_and_exits_64(
     assert names in err and "invalid choice" not in err
 
 
+@pytest.mark.parametrize("argv", [["registry", "update", "."], ["--json", "registry", "update", "--dry-run"]])
+def test_registry_update_warns_that_the_catalog_job_does_its_work_and_exits_0(
+    argv: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The registry's catalog job updates an entry now, so an old script's `mintd registry update` warns, saying
+    where the job went and that v0.21.0 stops taking it, and exits 0, not 64. `--json` doesn't hide the warning.
+    Mutations: drop it from `_NO_LONGER_NEEDED` -> red; every removed verb a warning -> `publish` and
+    `registry register` red above; the release left out -> red."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    assert exc.value.code == 0
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.startswith("warning: mintd registry update is no longer needed; the registry's catalog job updates")
+    assert "a pull request to the registry" in err and err.count("\n") == 1
+    assert err.endswith(". It stops working in v0.21.0\n")
+
+
 def test_retired_reads_only_the_leading_words() -> None:
     """The verb is the first one or two words that aren't flags: a product or a
     path named like a removed verb is not one, and a bare `update` is not `update metadata`."""
-    assert (cli._retired(["--no-color", "registry", "update"]) or "").startswith("mintd registry update was removed;")
+    line, code = cli._retired(["--no-color", "registry", "update"]) or ("", None)
+    assert line.startswith("warning: mintd registry update is no longer needed;") and code == 0
     for argv in (["registry", "status", "publish"], ["data", "push", "publish"], ["update"],
                  ["release"], []):
         assert cli._retired(argv) is None, argv
@@ -1933,6 +1963,8 @@ def test_data_pull_reports_what_landed_not_what_was_requested(
 # Slice 24: mintd data clone -----------------------------------------------
 
 
+@pytest.mark.parametrize("primary", ["", "after-the-name", "before-the-name"], ids=["plain", "primary-after",
+                                                                                   "primary-before"])
 @pytest.mark.parametrize("spelling", [["data", "clone"], ["clone"]], ids=["data-clone", "clone"])
 def test_cli_data_clone_invokes_clone_and_pull_product(
     tmp_path: Path,
@@ -1940,8 +1972,14 @@ def test_cli_data_clone_invokes_clone_and_pull_product(
     monkeypatch: pytest.MonkeyPatch,
     patched_clients,
     spelling: list[str],
+    primary: str,
 ) -> None:
-    """`mintd clone` and `mintd data clone` hand the clone the same arguments."""
+    """`mintd clone` and `mintd data clone` hand the clone the same arguments. v0.18.0's `--primary` pulled only
+    the primary output, which a plain clone does now: it is still taken, before or after the name, warns once
+    saying what to do instead and that v0.21.0 stops taking it, and the clone gets a plain clone's arguments.
+    Typed twice, it still warns once.
+    Mutations: no warning -> red; the flag taking a value -> primary-before red; the flag gone (as on main) -> red;
+    the release left out -> red; a warning each time it is typed -> primary-after red."""
     monkeypatch.chdir(tmp_path)  # clone runs anywhere; this test keeps it outside a project
     from mintd.data import CloneResult
 
@@ -1957,10 +1995,11 @@ def test_cli_data_clone_invokes_clone_and_pull_product(
     )
 
     rc = cli.main([
-        *spelling, "demo-map",
+        *spelling, *(["--primary"] if primary == "before-the-name" else []), "demo-map",
         "--dest", "/tmp/x",
         "--rev", "v1.2",
         "--jobs", "4",
+        *(["--primary", "--primary"] if primary == "after-the-name" else []),
     ])
 
     assert rc == 0
@@ -1968,12 +2007,26 @@ def test_cli_data_clone_invokes_clone_and_pull_product(
     assert received["dest"] == Path("/tmp/x")
     assert received["rev"] == "v1.2"
     assert received["jobs"] == 4
+    assert received["paths"] is None and received["all_outputs"] is False  # a plain clone's: the primary only
     captured = capsys.readouterr()
+    warning = ("warning: --primary is no longer needed: clone brings the primary output by default. It stops "
+               "working in v0.21.0\n")
+    assert captured.err.count(warning) == (1 if primary else 0)
     # Slice 25: success line is chatter → stderr; result payload → stdout.
     # Slice 38b: success line now names the product, rev, and remote bucket.
     assert "cloned demo-map" in captured.err
     assert "abc1234" in captured.err
     assert "s3://my-bucket" in captured.err
+
+
+@pytest.mark.parametrize("spelling", [["clone"], ["data", "clone"]], ids=["clone", "data-clone"])
+def test_clone_help_leaves_out_primary(spelling: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    """`--primary` is kept only so old scripts keep working: clone's help doesn't offer it.
+    Mutation: give it a help line -> red."""
+    with pytest.raises(SystemExit):
+        cli.main([*spelling, "--help"])
+    out = capsys.readouterr().out
+    assert "--all" in out and "--primary" not in out
 
 
 def test_cli_data_clone_threads_dvc_args(
@@ -3881,9 +3934,13 @@ def test_no_handler_calls_sys_stderr_directly() -> None:
     evasion without relabelling anything, which is the only honest way to close
     a ratchet hole.
 
+    A method is listed with its class (`_Going.__call__`), so allowing one class's method allows no other's.
+
     Allowlist rationale:
-      - error: argparse framework override (not a handler).
+      - _MintdArgumentParser.error: argparse framework override (not a handler).
       - _render_bump_blocked: shared renderer; 38b cleanup candidate.
+      - _Going.__call__: an argparse action (not a handler). It warns while parsing, before a reporter
+        exists, and `Reporter.warn` prints nothing under `--json`, where an old script must still see it.
     """
     import ast
     src = Path("src/mintd/cli.py").read_text(encoding="utf-8")
@@ -3893,7 +3950,7 @@ def test_no_handler_calls_sys_stderr_directly() -> None:
         for child in ast.iter_child_nodes(node):
             parent[child] = node
 
-    allowlist = {"error", "_render_bump_blocked"}
+    allowlist = {"_MintdArgumentParser.error", "_render_bump_blocked", "_Going.__call__"}
     writers: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -3922,7 +3979,8 @@ def test_no_handler_calls_sys_stderr_directly() -> None:
         while cur in parent:
             cur = parent[cur]
             if isinstance(cur, ast.FunctionDef):
-                fn_name = cur.name
+                owner = parent.get(cur)
+                fn_name = f"{owner.name}.{cur.name}" if isinstance(owner, ast.ClassDef) else cur.name
                 break
         writers.add(fn_name or "<module>")
 
@@ -6078,13 +6136,3 @@ def test_import_all_with_path_is_a_usage_error(
         cli.main([*group, "import", "demo-map", "--all", "--path", "data/final/"])
     assert exc.value.code == 64
     assert "argument --path: not allowed with argument --all" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("group", [[], ["data"]], ids=["mintd", "mintd-data"])
-def test_clone_primary_is_gone(patched_clients, group: list[str], capsys: pytest.CaptureFixture[str]) -> None:
-    """`--primary` was removed, since the default brings the primary. Mutation: put the flag back, even
-    hidden -> red."""
-    with pytest.raises(SystemExit) as exc:
-        cli.main([*group, "clone", "demo-map", "--primary"])
-    assert exc.value.code == 64
-    assert "unrecognized arguments: --primary" in capsys.readouterr().err

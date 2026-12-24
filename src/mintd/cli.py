@@ -276,6 +276,22 @@ class _Removed(argparse.Action):
         parser.exit(64, f"{option_string} was removed; {self.instead.format(value=shown)}\n")
 
 
+class _Going(argparse.Action):
+    """A switch that stops in v0.21.0. Typing it warns once, however often it is typed, on stderr itself so
+    `--json` runs show it too, and stores True as the switch did. With no stderr (`2>&-`) it says nothing, since
+    print would fall back to stdout. Its last release makes it ``_Removed``."""
+
+    def __init__(self, option_strings: list[str], dest: str, *, warning: str, **_kw: Any) -> None:
+        super().__init__(option_strings, dest, nargs=0, default=False, help=argparse.SUPPRESS)
+        self.warning = warning
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace,
+                 values: Any, option_string: str | None = None) -> None:
+        if sys.stderr is not None and not getattr(namespace, self.dest, False):
+            print(f"warning: {option_string} {self.warning}. It stops working in v0.21.0", file=sys.stderr)
+        setattr(namespace, self.dest, True)
+
+
 #: Verbs a release removed, by their words, and where their job went: one line in `_Removed`'s shape, exit 64.
 _RETIRED = {
     ("publish",): "the registry's catalog job updates each product's entry from its default branch: push the data, "
@@ -288,15 +304,20 @@ _RETIRED = {
                             f"metadata.json once without installing it, run in the project's folder: "
                             f"{config_ops.LAST_V1_MINTD} update metadata",
 }
+#: Of those, the verbs v0.20 still takes, as `_Going` takes a switch: typing one warns with its line and exits 0.
+_NO_LONGER_NEEDED = frozenset({("registry", "update")})
 
 
-def _retired(argv: Sequence[str]) -> str | None:
-    """The line for a removed verb, found by the first one or two words that aren't flags (no global flag takes a
-    value), so every old spelling gets it whatever follows; None for anything else."""
+def _retired(argv: Sequence[str]) -> tuple[str, int] | None:
+    """The line for a removed verb and the exit code, found by the first one or two words that aren't flags (no
+    global flag takes a value), so every old spelling gets it whatever follows; None for anything else."""
     words = tuple(a for a in argv if not a.startswith("-"))
     for verb, instead in _RETIRED.items():
         if words[:len(verb)] == verb:
-            return f"mintd {' '.join(verb)} was removed; {instead}"
+            if verb in _NO_LONGER_NEEDED:
+                return (f"warning: mintd {' '.join(verb)} is no longer needed; {instead}. It stops working in "
+                        f"v0.21.0"), 0
+            return f"mintd {' '.join(verb)} was removed; {instead}", 64
     return None
 
 
@@ -304,7 +325,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     retired = _retired(sys.argv[1:] if argv is None else argv)
     if retired is not None:
-        parser.exit(64, f"{retired}\n")  # as `_Removed` does, before argparse reads a word
+        parser.exit(retired[1], f"{retired[0]}\n")  # as `_Removed` does, before argparse reads a word
     args = parser.parse_args(argv)
     args._reporter = _build_reporter(args)
     if args.show_version:
@@ -581,6 +602,8 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
              "product's data_products.outputs (repeatable). Default: the "
              "primary.",
     )
+    p_clone.add_argument("--primary", action=_Going,
+                         warning="is no longer needed: clone brings the primary output by default")
     p_clone.add_argument("--jobs", type=int, help="DVC parallelism")
     p_clone.add_argument("--timeout", type=_timeout_seconds, default=None,
                          help="Seconds each slow git or dvc call (git clone, dvc pull or checkout) may run, not the whole clone; other git and dvc calls keep timeouts.fast or a fixed limit, and mintd's own S3 downloads have none (default: timeouts.transfer; 0 lifts it)")
@@ -657,12 +680,11 @@ def _build_parser() -> argparse.ArgumentParser:
              "check asks S3 whether every pinned file version is there, and only notes when it can't",
     )
     s3_mode.add_argument("--local", action="store_true", help="don't ask S3")
-    s3_mode.add_argument(
-        "--staged", action="store_true",
-        help="only check the staged .dvc and dvc.lock files for version IDs dropped from unchanged files",
-    )
-    # v0.18's `--remote --all`: the S3 check covers every output dvc pushes now. Accepted until v0.20.
-    p_check.add_argument("--all", action="store_true", help=argparse.SUPPRESS)
+    # v0.18's two: `--staged` only checks the staged .dvc and dvc.lock files for version IDs dropped from unchanged
+    # files, and `--remote --all` is what the S3 check covers now. Accepted until v0.21.
+    s3_mode.add_argument("--staged", action=_Going, warning="is going: run mintd check before you commit")
+    p_check.add_argument("--all", action=_Going,
+                         warning="is no longer needed: check covers every output dvc pushes")
     p_check.set_defaults(_handler=_handle_check)
 
     p_data = subs.add_parser("data", help="Data commands")

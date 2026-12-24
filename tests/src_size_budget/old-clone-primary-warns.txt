@@ -1,0 +1,1 @@
++13: v0.18.0's check --all, check --staged, clone --primary and registry update each run with one warning on stderr naming v0.21.0, through one shared argparse action for the three flags
