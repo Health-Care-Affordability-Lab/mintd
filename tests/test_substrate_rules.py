@@ -33,6 +33,7 @@ _COMPOSITION_ROOT_EXACT = "mintd.cli._build_reporter"
 # Process / network boundaries: the only things a double may stand in for.
 _BOUNDARY_SUFFIXES = (
     "subprocess.run",
+    "run_streaming",
     "os.replace",
     "time.sleep",
     "_create_s3_client",
@@ -108,29 +109,38 @@ BANNED_TARGETS: dict[str, int] = {
 # files as `git archive` would, at the boundaries every other such test fakes.
 # `SubprocessDvcOps` 1 → 2: tests/test_cli.py pastes each command a plain import hints at, `clone --all`
 # included, and clone's handler builds its own dvc ops, so the fake stands in at that constructor.
+# The seam fault matrix (tests/test_seam_fault_matrix.py) adds eleven sites. Its `seams` fixture has seven:
+# `_resolve_catalog_client` 5 → 6, `_resolve_dvc_ops` 5 → 6 and `SubprocessDvcOps` 2 → 3 hand every verb the
+# in-memory catalog and the dvc fake; the three `_create_s3_client` (fast-sync 7 → 8, push 3 → 4, check 1 → 2)
+# hand them the moto client its faults are served on; `_s3.time.sleep` 9 → 10 skips the wait between retries.
+# One helper has `_producer_git_ops.subprocess.run` 8 → 9, the git that fails as real git does. Another helper
+# and one test have `_subprocess.run_streaming` 0 → 2, a new boundary suffix: it is the one call that starts a
+# streamed child process, here the `git clone` that fails and the one whose cap is read. That test also has
+# `_registry_git_ops.subprocess.run` 3 → 4, to read the timeout each catalog call got.
 PERMITTED_TARGETS: dict[str, int] = {
     "mintd.cli._build_reporter": 1,
     "mintd.cli._resolve_cache_ops": 2,
-    "mintd.cli._resolve_catalog_client": 5,
-    "mintd.cli._resolve_dvc_ops": 5,
+    "mintd.cli._resolve_catalog_client": 6,
+    "mintd.cli._resolve_dvc_ops": 6,
     "mintd.cli._resolve_fast_sync_ops": 7,
     "mintd.cli._resolve_git_ops": 8,
     "mintd.cli._resolve_s3_listing_ops": 1,
     "mintd._atomic.os.replace": 1,
     "mintd._aws_credentials.os.replace": 1,
-    "mintd._fast_sync_ops._create_s3_client": 7,
-    "mintd._push_verify._create_s3_client": 3,
+    "mintd._fast_sync_ops._create_s3_client": 8,
+    "mintd._push_verify._create_s3_client": 4,
     "mintd._init_ops.subprocess.run": 1,
     "mintd._fast_sync_ops.subprocess.run": 1,
     # The retry sleep and the boto3 guard live in mintd._s3: same sites, same totals.
-    "mintd._s3.time.sleep": 9,
-    "mintd._producer_git_ops.subprocess.run": 8,
-    "mintd._registry_git_ops.subprocess.run": 3,
+    "mintd._s3.time.sleep": 10,
+    "mintd._producer_git_ops.subprocess.run": 9,
+    "mintd._registry_git_ops.subprocess.run": 4,
     "mintd._share_ops._create_s3_client": 2,
-    "mintd.check._create_s3_client": 1,
+    "mintd._subprocess.run_streaming": 2,
+    "mintd.check._create_s3_client": 2,
     "mintd._templates._render.importlib.metadata.version": 1,
     "mintd.cli.GitCatalogClient": 3,
-    "mintd.cli.SubprocessDvcOps": 2,
+    "mintd.cli.SubprocessDvcOps": 3,
     "mintd.init.SubprocessInitOps": 1,
     "mintd.producer.os.replace": 1,
 }
