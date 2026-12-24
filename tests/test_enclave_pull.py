@@ -1974,14 +1974,14 @@ def test_a_pull_that_stops_at_its_second_product_records_the_first_and_leaves_no
 
 
 def test_a_pull_that_fails_keeps_a_product_folder_that_is_a_link(tmp_path, monkeypatch):
-    """`downloads/b` is a link to a bigger disk, with nothing in it yet, when b's
-    first pull fails. mintd removes what it staged there, and the link stays.
+    """`downloads/b` is a link to a bigger disk, with nothing in it yet. b's first
+    pull stops there and stages nothing in it, and the link stays.
     `rmdir` refuses a link, except on Windows, where it removes the link
     whatever the link leads to; the patch does as Windows does.
 
     Mutation: take a link for the product's own empty folder -> red.
     """
-    from mintd.enclave import EnclavePullError
+    from mintd.errors import MintdError
 
     rmdir = Path.rmdir
     monkeypatch.setattr(Path, "rmdir", lambda p: p.unlink() if p.is_symlink() else rmdir(p))
@@ -1993,8 +1993,8 @@ def test_a_pull_that_fails_keeps_a_product_folder_that_is_a_link(tmp_path, monke
     EnclaveManifest(enclave_name="test", approved_products=[
         ApprovedProduct(repo="b", registry_entry="e", pin="1", source_path="out")]).save(m_path)
 
-    with pytest.raises(EnclavePullError):
-        enclave_pull(_Client(), _PartialFailDvc("b"), manifest_path=m_path)
+    with pytest.raises(MintdError, match="is a link to"):
+        enclave_pull(_Client(), _FakeDvcOps(), manifest_path=m_path)
 
     assert (tmp_path / "downloads" / "b").is_symlink()
     assert list(bigger.iterdir()) == []
@@ -2003,6 +2003,145 @@ def test_a_pull_that_fails_keeps_a_product_folder_that_is_a_link(tmp_path, monke
 def _error(capsys) -> str:
     """The error and hint lines `cli.main` printed."""
     return "\n".join(ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(("error:", "  hint:")))
+
+
+def test_a_force_pull_stops_at_a_version_folder_that_links_out_of_downloads(
+    local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """acme's version folder was moved, to where someone else keeps files too, and
+    linked back. `mintd enclave pull --force` the same day would land in it
+    again. It exits 1, names the link and where it leads, and leaves the files
+    there, the link and the manifest as they were. It used to print a tick and
+    delete everything there but acme's output. With the link removed, as the
+    hint says, the same pull lands in a folder of its own.
+
+    Mutation: drop the check of the version folder -> red.
+    """
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    m_path, shared = enclave / "enclave_manifest.yaml", tmp_path / "shared"
+    local_producer.publish({"data/final": {"t.csv": b"one\n"}})
+    assert cli.main(["enclave", "add", "acme"]) == 0
+    assert cli.main(["enclave", "pull"]) == 0
+    (row,) = EnclaveManifest.load(m_path).downloaded
+    folder = enclave / "downloads" / "acme" / Path(row.local_path).name
+    folder.rename(shared)
+    folder.symlink_to(shared, target_is_directory=True)
+    (shared / "thesis").mkdir()
+    for theirs in ("notes.txt", "thesis/draft.txt"):
+        (shared / theirs).write_text("not mintd's\n")
+    files, manifest = _files(shared), m_path.read_bytes()
+    capsys.readouterr()
+
+    code = cli.main(["enclave", "pull", "--force"])
+
+    assert _files(shared) == files
+    assert (code, m_path.read_bytes()) == (1, manifest)
+    assert _error(capsys) == (
+        f"error: {Path('downloads', 'acme', folder.name)} is a link to {shared}, outside downloads, "
+        "where a pull could delete files it didn't write\n"
+        "  hint: remove the link, not what it leads to, then run the pull again")
+    assert list(folder.parent.iterdir()) == [folder]  # nothing left staged
+
+    folder.unlink()
+    assert cli.main(["enclave", "pull", "--force"]) == 0
+    assert not folder.is_symlink()
+    assert _files(folder) == {"final/t.csv": b"one\n"}
+    assert _files(shared) == files
+
+
+@pytest.mark.parametrize("downloads_is", ["a folder", "a link"])
+def test_pull_cleans_up_in_downloads_wherever_that_is_and_not_through_a_link_out_of_it(downloads_is, tmp_path):
+    """`downloads/` may itself be a link, to a bigger disk: a --force pull lands
+    there and cleans up as it does in a folder. A version folder in it that is a
+    link to the enclave's own `data/` stops the pull, --force or not: `data/`
+    holds a file with the output's name, which even a plain pull used to
+    replace. A fake dvc, as the real one imports nothing below a link.
+
+    Mutations: drop the check of the version folder -> both red; ask whether it
+    leaves the enclave, not downloads/ -> both red; ask that of the product's
+    folder when a copy aside is removed -> `a link` red.
+    """
+    import shutil
+
+    from mintd.errors import MintdError
+
+    enclave, disk = tmp_path / "enclave", tmp_path / "bigger-disk"
+    downloads, data = enclave / "downloads", enclave / "data"
+    for made in (data, disk):
+        made.mkdir(parents=True)
+    if downloads_is == "a link":
+        downloads.symlink_to(disk, target_is_directory=True)
+    folder = downloads / "a" / f"{'f' * 7}-{_DAY}"
+    for left in (folder / "by-hand", downloads / "a" / "_replaced-old"):
+        left.mkdir(parents=True)
+    m_path = enclave / "enclave_manifest.yaml"
+    no_rows = EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="a", registry_entry="e", pin="1", source_path="out")])
+    no_rows.save(m_path)
+
+    enclave_pull(_Client(), _FakeDvcOps(), manifest_path=m_path, today=_DAY, force=True)
+
+    assert [p.name for p in (downloads / "a").iterdir()] == [folder.name]
+    assert [p.name for p in folder.iterdir()] == ["out"]
+
+    shutil.rmtree(folder)
+    folder.symlink_to(data, target_is_directory=True)
+    for theirs in ("notes.txt", "out"):
+        (data / theirs).write_text("not pull's\n")
+    files = _files(data)
+    for force in (False, True):
+        no_rows.save(m_path)  # so a plain pull fetches it too
+        said = ""
+        try:
+            enclave_pull(_Client(), _FakeDvcOps(), manifest_path=m_path, today=_DAY, force=force)
+        except MintdError as stopped:
+            said = str(stopped)
+        assert _files(data) == files, f"force={force}"
+        assert f"{folder} is a link to {data}, outside {downloads}" in said, f"force={force}"
+
+
+@pytest.mark.parametrize("declares", ["an output", "no outputs"])
+def test_pull_deletes_nothing_through_a_product_folder_that_links_out_of_downloads(
+    declares, local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """`downloads/acme` is a link to a shared folder, where someone else keeps a
+    `_staging` and a `_replaced-old`: the names pull gives what it stages and the
+    copies it sets aside. `mintd enclave pull --force` deletes neither. It exits
+    1 and names the link; it used to clear that `_staging`, and only then did dvc
+    refuse to import below a link. With `--all` of a product that declares no
+    outputs there is nothing to import, and the pull passes, as it did; it used
+    to delete `_replaced-old`.
+
+    Mutations: drop the check of the product's folder -> `an output` red; clear
+    what a pull left without asking where the product's folder is -> both red.
+    """
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    local_producer.publish({"data/final": {"t.csv": b"one\n"}})
+    if declares == "no outputs":
+        meta = local_producer.metadata()
+        meta["data_products"]["outputs"] = []
+        local_producer._write_metadata(meta)
+        local_producer._commit_and_push("declare no outputs")
+    assert cli.main(["enclave", "add", "acme", "--all"]) == 0
+    shared = tmp_path / "shared"
+    for theirs in ("_staging", "_replaced-old"):
+        (shared / theirs).mkdir(parents=True)
+        (shared / theirs / "theirs.csv").write_text("not mintd's\n")
+    (enclave / "downloads").mkdir()
+    (enclave / "downloads" / "acme").symlink_to(shared, target_is_directory=True)
+    files = _files(shared)
+    capsys.readouterr()
+
+    code = cli.main(["enclave", "pull", "--force"])
+
+    assert _files(shared) == files
+    assert code == (1 if declares == "an output" else 0)
+    said = f"error: {Path('downloads', 'acme')} is a link to {shared}, outside downloads"
+    assert (said in _error(capsys)) == (declares == "an output")
 
 
 def test_add_refuses_a_whole_repo_and_says_to_use_all(

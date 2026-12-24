@@ -625,7 +625,9 @@ def enclave_pull(
                     continue
                 if not force and _already_downloaded(new_downloaded, ap.repo, output, ap.pin):
                     continue
-                staging_dir = downloads_root / ap.repo / "_staging"
+                # Checked before the clear: dvc refuses a linked product folder
+                # too, but only after it.
+                staging_dir = _in_downloads(downloads_root, downloads_root / ap.repo) / "_staging"
                 # A _staging left by a killed run: import_ won't overwrite it.
                 _remove_payload(staging_dir)
                 # `dvc import` won't create the folder its pointer goes in.
@@ -649,7 +651,7 @@ def enclave_pull(
                     _require_deliverable(repo_url, output, dvc_path, name=ap.repo, force=force, rev_requested=False,
                                          retry=f"'mintd enclave bump {ap.repo}' and 'mintd enclave pull {ap.repo}'")
                 artifact_pin = _read_artifact_pin(dvc_path)
-                target_dir = downloads_root / ap.repo / f"{artifact_pin[:7]}-{today_iso}"
+                target_dir = _in_downloads(downloads_root, downloads_root / ap.repo / f"{artifact_pin[:7]}-{today_iso}")
                 # Outputs with the same bytes share this folder, so even --force
                 # replaces only this output's own copy below, never the folder:
                 # what no row names goes after the loop, once every output landed.
@@ -698,7 +700,7 @@ def enclave_pull(
             # and the product's folder if that was all in it, then re-raise
             # unchanged. Not a linked folder: Windows' rmdir removes the link.
             _save_downloaded()
-            _remove_payload(downloads_root / ap.repo / "_staging")
+            _remove_leftovers(downloads_root, {ap.repo}, "_staging")
             _remove_empty_dirs([d for d in (downloads_root / ap.repo,) if not d.is_symlink()])
             raise
         # Saved per product, so a later failure or an interrupt can't lose it.
@@ -727,7 +729,7 @@ def enclave_pull(
     # Every output landed and every row is saved; a failure never gets here.
     if force:
         _keep_only_what_rows_name(downloads_root, landed_in, new_downloaded)
-        _remove_copies_aside(downloads_root, in_scope)
+        _remove_leftovers(downloads_root, in_scope, "_replaced-*")
     # Name each in-scope row whose output is missing (a fresh clone has no
     # downloads/), but never fetch it unasked: the manifest records no prunes,
     # so the folder may have been removed after transfer on purpose. `--force`
@@ -749,12 +751,26 @@ def enclave_pull(
             )
     return manifest_path, written
 
-def _remove_copies_aside(downloads_root: Path, repos: set[str]) -> None:
-    """Once a --force pull has every output in, each copy a kill left aside,
-    on any day, is a stale second copy of the product."""
+def _in_downloads(downloads_root: Path, folder: Path) -> Path:
+    """`folder`, or an error when it is a link out of downloads/, which may itself
+    be a link. Pull clears `_staging`, replaces what has an output's name and,
+    with --force, removes what no row names: through such a link each may be
+    someone else's. So it stops, rather than land and skip only the clean-up."""
+    if inside(downloads_root, folder, read="follow") is None:
+        raise MintdError(f"{folder} is a link to {os.path.realpath(folder)}, outside {downloads_root}, where a pull could "
+                         "delete files it didn't write", hint="remove the link, not what it leads to, then run the pull again")
+    return folder
+
+
+def _remove_leftovers(downloads_root: Path, repos: set[str], name: str) -> None:
+    """Remove what pull left under `name` in each product's folder: what it staged,
+    or each copy a kill left aside, on any day, a stale second copy once a --force
+    pull has every output in. Not through a link out of downloads/, where pull
+    leaves nothing."""
     for r in repos:
-        for stale in (downloads_root / r).glob("_replaced-*"):
-            _remove_payload(stale)
+        if inside(downloads_root, downloads_root / r, read="follow"):
+            for stale in (downloads_root / r).glob(name):
+                _remove_payload(stale)
 
 
 def _missing_warning(downloads_root: Path, d: DownloadedItem) -> str:
