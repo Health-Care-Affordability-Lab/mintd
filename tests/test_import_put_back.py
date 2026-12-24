@@ -170,15 +170,23 @@ def test_a_read_only_pointer_is_put_back(project, fails: str) -> None:
     assert project.reporter.events_of("warn") == []
 
 
-@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+@pytest.mark.parametrize("held", ["committed", "staged", "untracked"])
 @pytest.mark.parametrize("fails", ["after", "nothing"])
-def test_a_pointer_that_cannot_be_put_back_is_named_and_left_whole(project, full_disk, fails, tracked) -> None:
+def test_a_pointer_that_cannot_be_put_back_is_named_and_left_whole(project, full_disk, fails, held) -> None:
     """The disk stays full. The error is still the import's own, git's index is still put back, and one warning
-    names the pointer and a way to get it back that works once there is room.
+    names the pointer and both ways to get it back: git's committed copy, and for a pointer that was never
+    committed (`staged`: over an older one in HEAD) importing its commit again.
 
     Mutations: let the `OSError` out -> it hides the import's error; restore the index only after a pointer that
     went back -> the rejected pointer stays staged; write in place -> the pointer is empty; drop the warning."""
-    if not tracked:
+    if held == "staged":
+        _git(["reset", "-q"], cwd=project.root)
+        now_staged = project.pointer.read_bytes()
+        project.pointer.write_bytes(now_staged.replace(PIN.encode(), b"0" * 40))
+        _git(["commit", "-q", "-am", "an older import"], cwd=project.root)
+        project.pointer.write_bytes(now_staged)
+        _git(["add", "--", project.pointer.name], cwd=project.pointer.parent)
+    if held == "untracked":
         _git(["rm", "-q", "--cached", "--", project.pointer.name], cwd=project.pointer.parent)
     old = project.state()
 
@@ -190,11 +198,12 @@ def test_a_pointer_that_cannot_be_put_back_is_named_and_left_whole(project, full
     assert now[0].startswith(b"outs:") and b"rev_lock" in now[0], "dvc's pointer, whole"
     [(_, message, *_rest)] = project.reporter.events_of("warn")
     assert project.pointer.name in message and "No space left on device" in message
-    if tracked:
-        subprocess.run(shlex.split(message.rpartition(": ")[2]), check=True, cwd=project.root)
+    assert "The files beside it are the old ones" in message
+    assert "never committed" in message and f"--rev {PIN} --force" in message
+    command = message[message.index("git checkout HEAD -- "):].partition(" (or")[0]
+    if held == "committed":
+        subprocess.run(shlex.split(command), check=True, cwd=project.root)
         assert project.pointer.read_bytes() == old[0]
-    else:
-        assert f"--rev {PIN} --force" in message
 
 
 def test_ctrl_c_while_the_pointer_goes_back_warns_and_restores_the_index(project, monkeypatch) -> None:
@@ -246,6 +255,41 @@ def test_ctrl_c_while_the_old_copy_is_deleted_keeps_the_new_import(project, monk
     assert [project.pointer.read_bytes()] == wrote
     assert _git(["diff", "--name-only"], cwd=project.root) == "", "git's index holds the new pointer"
     assert not [e for e in project.reporter.events_of("warn") if "could not" in e[1]]
+
+
+@pytest.mark.parametrize("ends", ["fails", "ctrl-c", "ctrl-c-in-the-put-back", "lands-nothing"])
+def test_files_a_failed_import_leaves_where_no_data_was_are_named_and_kept(project, monkeypatch, ends) -> None:
+    """The import's data was never pulled, so there is no old copy to put back and the download stays. Nothing is
+    deleted; one warning names the folder. An import that left no file has nothing to name.
+
+    Mutations: drop the warning; give it whether or not a file is there -> `lands-nothing` warns; give it when there
+    was an old copy -> every other test here that wants no warning."""
+    shutil.rmtree(project.dest)
+    pointer, real = project.pointer.read_bytes(), os.replace
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    def interrupted(src: Any, dst: Any, **kwargs: Any) -> None:
+        if Path(dst).name == project.pointer.name:
+            raise KeyboardInterrupt
+        real(src, dst, **kwargs)
+
+    if ends == "ctrl-c-in-the-put-back":
+        monkeypatch.setattr(os, "replace", interrupted)
+    dvc = _Dvc("nothing" if ends == "lands-nothing" else "after", **{"on_failure": interrupt} if ends == "ctrl-c" else {})
+    with pytest.raises((DvcOpError, UndeliverableImport, KeyboardInterrupt)):
+        project.run(dvc)
+
+    warned = [e[1] for e in project.reporter.events_of("warn")]
+    left = [w for w in warned if "from the import that failed" in w]
+    if ends == "lands-nothing":
+        assert warned == []
+        return
+    assert (project.dest / "partial").read_bytes() == b"half"
+    assert len(left) == 1 and str(project.dest) in left[0] and "before the next 'mintd data pull'" in left[0]
+    assert not any("are the old ones" in w for w in warned), "there are no old files"
+    assert (project.pointer.read_bytes() == pointer) == (ends != "ctrl-c-in-the-put-back")
 
 
 def test_a_backup_an_earlier_run_left_is_refused_and_nothing_changes(project) -> None:

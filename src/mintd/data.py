@@ -499,7 +499,11 @@ def _pointer_put_back(
 
     Goes OUTSIDE `_payload_backup`: the old files go back first, which clears the partial download that may have
     filled the disk. Written only when dvc changed it, and through a temporary file and a rename, so a write that
-    fails leaves the pointer whole. Such a failure is a warning: the error the user sees is the import's own."""
+    fails leaves the pointer whole. Such a failure is a warning: the error the user sees is the import's own.
+
+    Where no data was before (an import nobody pulled) no old files go back, and what dvc wrote stays: named in a
+    warning, never deleted."""
+    had_data = os.path.lexists(dest := pointer.with_suffix(""))  # a dangling link too, as `_payload_backup`
     pin = DataDependency.from_dvc_file(pointer).contract_pin if previous is not None else ""
     landed: list[bool] = []
     try:
@@ -514,14 +518,17 @@ def _pointer_put_back(
         except (OSError, KeyboardInterrupt) as exc:
             if reporter is not None:
                 # HEAD's copy, not the staged one: that is dvc's new pointer if the index can't be put back either.
-                back = (f"take the committed one: git checkout HEAD -- {shlex.quote(str(pointer))}"
-                        if pointer.name in (staged or {}) else f"import again with {f'--rev {pin} ' if pin else ''}--force")
-                reporter.warn(f"could not put {pointer} back as it was ({str(exc) or 'interrupted'}). The files beside "
-                              f"it are the old ones. To get it back, {back}")
+                reporter.warn(f"could not put {pointer} back as it was ({str(exc) or 'interrupted'})."
+                              f"{' The files beside it are the old ones.' if had_data else ''} To get it back, take the "
+                              f"committed one: git checkout HEAD -- {shlex.quote(str(pointer))} (or, if the last import "
+                              f"or bump was never committed, import again with {f'--rev {pin} ' if pin else ''}--force)")
             if isinstance(exc, KeyboardInterrupt):
                 raise
         finally:
             _restore_index(git_ops, pointer, staged, reporter)
+            if reporter is not None and not had_data and _landed_a_file(dest):
+                reporter.warn(f"what is at {dest} is from the import that failed; there was no data there before. "
+                              f"Delete it before the next 'mintd data pull'")
         raise
 
 

@@ -1174,10 +1174,49 @@ def test_the_printed_way_back_takes_the_committed_pointer(payload_journey, capsy
     assert "cannot be delivered" in out and "could not restore git's index" in out, out
     assert pointer.read_bytes() != old
     [warning] = [line for line in out.splitlines() if "git checkout" in line]
-    subprocess.run(shlex.split(warning[warning.index("git checkout"):]), check=True, cwd=consumer)
+    command = warning[warning.index("git checkout"):].partition(" (or")[0]
+    subprocess.run(shlex.split(command), check=True, cwd=consumer)
     assert pointer.read_bytes() == old
     assert _imported_bytes(consumer, PRIMARY_OUT) == b"v1\n"
     assert _git(["status", "--porcelain"], cwd=consumer).strip() == ""
+
+
+@pytest.mark.parametrize("flag", ["--bump", "--force"])
+def test_a_failed_import_over_one_never_pulled_names_the_files_it_leaves(
+    payload_journey, capsys, monkeypatch, flag
+) -> None:
+    """dvc lands the new files, then its autostage `git add` meets a held
+    `index.lock`. The old pointer goes back beside the new files, which had no
+    older copy to give way to: they are kept and named, and once they are gone
+    `data pull` brings the pointer's own.
+
+    Mutation: drop the warning -> nothing names them.
+    """
+    producer, consumer, register = payload_journey
+    monkeypatch.setenv("COLUMNS", "10000")  # one line per warning
+    _autostage(consumer)
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v1\n"}})
+    register()
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    _git(["commit", "-q", "-m", "import v1"], cwd=consumer)
+    dest = _import_dir(consumer) / "final"
+    shutil.rmtree(dest)  # a clone nobody pulled
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v2\n"}}, message="v2 payload")
+    _drain(capsys)
+    lock = consumer / ".git" / "index.lock"
+    lock.touch()
+    rc = cli.main(["data", "import", PRODUCT, flag])
+    lock.unlink()
+    out = _drain(capsys)
+
+    assert rc == 1, out
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"v2\n"
+    assert _git(["status", "--porcelain"], cwd=consumer).strip() == ""  # the old pointer
+    [warning] = [line for line in out.splitlines() if "from the import that failed" in line]
+    assert str(dest.relative_to(consumer)) in warning
+    shutil.rmtree(dest)
+    assert cli.main(["data", "pull"]) == 0, _drain(capsys)
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"v1\n"
 
 
 def test_forced_reimport_that_lands_nothing_keeps_the_previous_import(
