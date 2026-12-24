@@ -31,8 +31,8 @@ from ._cache_ops import dvc_tracked_paths
 from ._paths import inside, physical
 from ._dvc_ops import DvcImportStorageMissing, DvcOpError, DvcOps
 from ._dvc_state import (
-    _all_dvc_outs, abbreviate, default_remote_name, delivery, discover_all_outs, normalize_target, outs_matching,
-    path_covers, require_default_remote, workspace_path_for,
+    _all_dvc_outs, abbreviate, default_remote_name, delivery, discover_all_outs, gitignored_pointers, normalize_target,
+    outs_matching, path_covers, require_default_remote, workspace_path_for,
 )
 from ._fast_sync_ops import FastSyncOps
 from ._registry_git_ops import GitHubAccessMissing, GitOpError, RegistryGitOps, _credentials_out
@@ -1864,6 +1864,10 @@ def _resolve_import_source(
         # derived name.
         namespace = _namespace_by_scan(imports_root, name)
     index = _imports_index(imports_root / namespace, name=name)
+    if not index and (hidden := [imports_root / namespace / p for p in gitignored_pointers(imports_root / namespace)]):
+        raise ImportNotFound(f"{name!r} is imported, but .gitignore hides {_named(hidden, project_path)}, so dvc skips it",
+                             hint="remove or narrow the ignore rule, then re-run; this command names its file and line: "
+                                  f"git check-ignore -v --no-index -- {shlex.quote(_shown(hidden[0], project_path))}")
 
     if path is not None:
         key = path.rstrip("/")

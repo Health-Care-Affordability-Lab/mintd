@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import shutil
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -609,28 +610,42 @@ def test_bump_with_drift_rewrites_dvc_file(tmp_path: Path) -> None:
     assert list(dvc_path.parent.glob("*.dvc")) == [dvc_path]
 
 
-def test_bump_leaves_alone_an_import_gitignore_hides(tmp_path: Path) -> None:
+@pytest.mark.parametrize("path", [None, "outputs/core_rows/"], ids=["no-path", "path"])
+def test_bump_leaves_alone_an_import_gitignore_hides(tmp_path: Path, path) -> None:
     """dvc reads no pointer under a folder `.gitignore` excludes, so pull skips that import, and the bump must not
     act on what pull never reads. The ignore sits above the folder the lookup walks, which must still honour it.
 
-    Mutation: put `rglob` back in `_imports_index` -> the bump runs dvc."""
+    The error says the import is there and what hides it, and prints a git command that names the rule, for a
+    tracked file too.
+
+    Mutations: put `rglob` back in `_imports_index` -> the bump runs dvc; drop the hidden-pointer arm -> "not
+    imported"; drop `--no-index` from the command -> git says nothing about a tracked file."""
+    import shlex
+
     from tests._harness.git import _git
 
     dvc_path = _stage_project(tmp_path)
     _git(["init", "-q", "-b", "main"], cwd=tmp_path)
+    _git(["add", "-A"], cwd=tmp_path)
     (tmp_path / ".gitignore").write_text("/data/imports/core_rows/\n", encoding="utf-8")
     before = dvc_path.read_bytes()
     fake = _FakeDvcOps()
 
-    with pytest.raises(ImportNotFound):
+    with pytest.raises(ImportNotFound) as refused:
         bump_import(
-            InMemoryCatalogClient(), fake, project_path=tmp_path, name="core_rows",
+            InMemoryCatalogClient(), fake, project_path=tmp_path, name="core_rows", path=path,
             producer_view_factory=lambda repo: (_view_with_primary("outputs/core_rows/"), HEAD_SHA),
             check_findings=[_drift_finding(dvc_path)],
         )
 
     assert fake.calls == []
     assert dvc_path.read_bytes() == before
+    message, hint = str(refused.value), refused.value.hint or ""
+    assert "'core_rows' is imported" in message and "not imported" not in message
+    assert ".gitignore hides" in message and dvc_path.relative_to(tmp_path).as_posix() in message
+    command = shlex.split(hint.rpartition(": ")[2])
+    assert command[:2] == ["git", "check-ignore"]
+    assert ".gitignore:1:/data/imports/core_rows/" in _git(command[1:], cwd=tmp_path)
 
 
 def _pin_at_rev(dvc_path: Path, *, url: str, rev: str, path: str | None = "outputs/core_rows/") -> bytes:
@@ -683,14 +698,18 @@ def test_a_bump_check_already_blocked_offline_makes_no_branch_lookup(tmp_path: P
     assert fake.calls == []
 
 
+@pytest.mark.parametrize("kind", ["drift", "schema_too_old"])
 @pytest.mark.parametrize(
     ("path", "tail"), [("outputs/core_rows/", " --path outputs/core_rows/"), (None, "")], ids=["path", "no-path"],
 )
-def test_a_bump_refuses_to_leave_a_branch_spelled_in_full(local_producer, tmp_path: Path, path, tail: str) -> None:
+def test_a_bump_refuses_to_leave_a_branch_spelled_in_full(
+    local_producer, tmp_path: Path, path, tail: str, kind: str,
+) -> None:
     """`rev: refs/heads/fix-ages` names the branch as `fix-ages` does. The refusal prints the two ways on, each
-    with the rev as the pointer records it, and `--path` only when the pointer records an output path.
+    with the rev as the pointer records it, and `--path` only when the pointer records an output path. A pin whose
+    metadata schema is too old would move to HEAD as well, so it is refused too.
 
-    Mutations: skip the `refs/heads/` strip in `is_side_branch` -> the bump runs dvc; always print `--path` ->
+    Mutations: drop `schema_too_old` from the kinds that ask -> that cell runs dvc; skip the `refs/heads/` strip in `is_side_branch` -> the bump runs dvc; always print `--path` ->
     the `no-path` cell prints `--path ''`."""
     from mintd.errors import MintdError
     from tests._harness.git import _git
@@ -706,7 +725,7 @@ def test_a_bump_refuses_to_leave_a_branch_spelled_in_full(local_producer, tmp_pa
         bump_import(
             InMemoryCatalogClient(), fake, project_path=project, name="core_rows",
             producer_view_factory=lambda repo: (_view_with_primary("outputs/core_rows/"), HEAD_SHA),
-            check_findings=[_drift_finding(dvc_path)],
+            check_findings=[replace(_drift_finding(dvc_path), kind=kind)],
         )
 
     assert type(refused.value) is MintdError
