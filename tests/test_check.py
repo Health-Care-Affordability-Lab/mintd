@@ -2426,7 +2426,7 @@ def test_plain_check_refuses_an_empty_dvc_rev_lock(tmp_path: Path, rev_lock_yaml
     # An error with no way out is half a finding: `--dvc-arg=--no-exec`
     # produces this state without any hand-editing, so the line has to say
     # how to get back. Mutation: drop the `hint=` -> this reddens.
-    assert consumer[0].hint and "mintd data import" in consumer[0].hint
+    assert consumer[0].hint and "mintd import" in consumer[0].hint
 
 
 @pytest.mark.parametrize("pin_yaml", ["''", "'   '"])

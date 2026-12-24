@@ -92,6 +92,7 @@ mintd data schema generate  --output  store type=Path
 mintd data schema generate  --recursive, --no-recursive  booleanoptional nargs=0 default=True
 mintd data schema generate  --allow-numeric-column-names  storetrue nargs=0 default=False
 mintd data list
+mintd data list  one of: --imported | --type
 mintd data list  --imported  storetrue nargs=0 default=False
 mintd data list  --detailed  storetrue nargs=0 default=False
 mintd data list  --width  store type=int default=80

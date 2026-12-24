@@ -217,7 +217,7 @@ class DvcImportRevRefused(DvcOpError):
     pin; ``EnclavePullError`` names the manifest."""
 
     wrote_nothing = True
-    hint = "pass a commit SHA, a tag or a branch:\nmintd data import <name> --rev <rev>"
+    hint = "pass a commit SHA, a tag or a branch:\nmintd import <name> --rev <rev>"
 
 
 class DvcImportStorageMissing(DvcOpError):

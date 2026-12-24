@@ -872,7 +872,7 @@ def test_top_level_import_and_clone_parse_as_their_data_twins(verb: str, tail: l
     parser = cli._build_parser()
     top = vars(parser.parse_args([verb, *tail]))
     data = vars(parser.parse_args(["data", verb, *tail]))
-    for spelling_only in ("command", "data_command", "_parser"):
+    for spelling_only in ("command", "data_command", "_parser", "_group"):
         top.pop(spelling_only, None)
         data.pop(spelling_only, None)
     assert top == data
@@ -1707,12 +1707,12 @@ def test_an_import_is_named_for_its_folder_under_data_imports_or_else_its_reposi
 
 
 def test_data_list_imported_with_type_exits_64(patched_clients, capsys):
-    # Slice 25: handler now uses reporter.error + return 2 (architectural
-    # consistency) instead of argparse's SystemExit(64) for arg-combo errors.
-    rc = cli.main(["data", "list", "--imported", "--type", "data"])
-    assert rc == 2
-    err = capsys.readouterr().err
-    assert "--imported" in err and "--type" in err
+    """`--imported` lists imports and `--type` filters the catalog: the parser takes one or the other, so typing
+    both is a usage error (64) like any other pair that can't go together. Mutation: two plain flags -> red."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["data", "list", "--imported", "--type", "data"])
+    assert exc.value.code == 64
+    assert "argument --type: not allowed with argument --imported" in capsys.readouterr().err
 
 
 # Slice 22: data list grouped + truncated + --json -------------------------
@@ -5432,7 +5432,7 @@ def test_check_reports_an_undeliverable_output_with_its_repair(
 
     assert rc == 1
     assert "no issues found" not in out
-    assert "cannot be delivered by 'mintd data import'" in out
+    assert "cannot be delivered by 'mintd import'" in out
     assert "💡" in out and "mintd data push" in out
     assert "1 error(s), 0 warning(s)" in out
 
@@ -5474,7 +5474,7 @@ def test_registry_register_refuses_an_output_without_version_ids(
     out = capsys.readouterr().out
 
     assert rc == 1
-    assert "cannot be delivered by 'mintd data import'" in out
+    assert "cannot be delivered by 'mintd import'" in out
     assert "mintd publish" not in out and "mintd release" not in out  # neither pins data
     with pytest.raises(CatalogNotFound):
         client.fetch("test_project")

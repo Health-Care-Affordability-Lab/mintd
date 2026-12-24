@@ -495,7 +495,9 @@ def _check_repository_identity(meta: Metadata, metadata_path: Path) -> list[Chec
             field_path="repository.github_url",
             source=metadata_path,
             kind="repository_github_url_missing",
-            hint="set repository.github_url to this project's GitHub URL (e.g. 'https://github.com/<org>/<full_name>'). Without it, 'mintd data clone' against this entry exits 1.",
+            hint="set repository.github_url to this project's GitHub URL, such as\n"
+                 "https://github.com/<org>/<full_name>\n"
+                 "without it, cloning this product fails:\nmintd clone <name>",
         )
     ]
 
@@ -1052,7 +1054,7 @@ def check_staged(project_path: Path, git_ops: RegistryGitOps | None = None) -> l
     from ._push_verify import PushRefused, default_for_pins, in_subrepo, pinned_remote
     from ._registry_git_ops import SubprocessRegistryGitOps
 
-    hint = "run mintd check --staged in the DVC project's folder, or pass it as the path"
+    hint = "run it in the DVC project's folder, or pass that folder as the path"
 
     def unchecked(why: str, hint: str | None = hint) -> list[CheckFinding]:
         return [CheckFinding(
@@ -1241,7 +1243,7 @@ def _check_data_products_delivery(
         what = (
             "is not a DVC-tracked output"
             if verdict.state == "untracked"
-            else "cannot be delivered by 'mintd data import'"
+            else "cannot be delivered by 'mintd import'"
         )
         findings.append(
             CheckFinding(
@@ -1513,12 +1515,12 @@ def _consumer_findings_from_dvc(
                     # `mintd data import --dvc-arg=--no-exec` writes one. Say
                     # how to get back rather than only that the state is bad.
                     hint=(
-                        "the .dvc file carries no rev_lock: re-run `mintd data import "
-                        "<name> --force` to rewrite it at a real commit, or set rev_lock "
-                        "by hand to the producer commit this import was taken from."
+                        "the .dvc file carries no rev_lock: rewrite it at a real commit\n"
+                        "mintd import <name> --force\n"
+                        "or set rev_lock by hand to the producer commit it was imported at"
                     ) if not dep.contract_pin.strip() else (
                         "set rev_lock in this .dvc file to the producer's commit SHA\n"
-                        "or rewrite it at a real commit:\nmintd data import <name> --force"
+                        "or rewrite it at a real commit:\nmintd import <name> --force"
                     ),
                 )
             )
