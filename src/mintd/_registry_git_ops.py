@@ -21,7 +21,7 @@ import subprocess
 from dataclasses import dataclass
 
 from ._git_invoke import git_env
-from .errors import MintdError
+from .errors import MintdError, _credentials_out  # re-exported: callers import it from here
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 from urllib.parse import urlsplit
@@ -168,30 +168,6 @@ def _credential_host(repo: RepoURL) -> str:
     own host, else github.com (GitHub answers www.github.com with a redirect
     there, and git then asks github.com's credential helper)."""
     return _GIST if repo.host == _GIST else "github.com"
-
-
-def _credentials_out(url: str) -> str:
-    """``url`` with its credentials taken out of its structure and its shape
-    kept: for http(s) all of the userinfo, for another scheme the password (a
-    login name is no secret, and SSH needs it), and scp-like
-    ``user:pw@host:path`` becomes ``user@host:path``."""
-    url = url.strip()
-    if "://" in url:
-        # The userinfo ends at the last "@" before the first "/" after the
-        # scheme, as git reads it. Not urlsplit's netloc, which also stops at
-        # a "#" or "?" a password may hold.
-        scheme, _, rest = url.partition("://")
-        authority = rest.split("/", 1)[0]
-        userinfo, at, hostport = authority.rpartition("@")
-        if not at:
-            return url
-        http = scheme.lower() in ("http", "https", "git+http", "git+https")
-        login = "" if http else f"{userinfo.split(':', 1)[0]}@"
-        return f"{scheme}://{login}{hostport}{rest[len(authority):]}"
-    userinfo, at, rest = url.rpartition("@")
-    if at and ":" in rest and "/" not in userinfo:  # scp-like with userinfo; not an "@" in a path
-        return f"{userinfo.split(':', 1)[0]}@{rest}"
-    return url
 
 
 def https_remote(raw: str) -> str:
@@ -576,14 +552,23 @@ def specific_hint(exc: BaseException) -> str | None:
     return hint if isinstance(hint, str) else None
 
 
-#: curl's and git's words for a network that didn't carry the call, as against a host that answered.
-_NETWORK = ("Could not resolve host", "Failed to connect", "Couldn't connect", "Connection refused", "timed out",
-            "Network is unreachable")
+#: curl's, git's and ssh's words for a network that didn't carry the call, as against a host that answered.
+_NETWORK = ("Could not resolve host", "Could not resolve proxy", "Failed to connect", "Couldn't connect",
+            "Connection refused", "timed out", "Network is unreachable")
+#: curl's words for a proxy that wants a login (newer curl, older curl, a plain-http URL).
+_PROXY_LOGIN = ("response 407", "HTTP code 407", "error: 407")
+#: curl's words for a certificate git won't trust: OpenSSL's, GnuTLS's, Windows' own, a name that doesn't match.
+_CERTIFICATE = ("SSL certificate problem", "server certificate verification failed", "SEC_E_UNTRUSTED_ROOT",
+                "certificate subject name")
+def _own_words(stderr: str) -> str:
+    """``stderr`` less what the remote said (its ``remote:`` lines), each quoted path or URL left out."""
+    return "\n".join(re.sub(r"'[^'\n]*'", "''", line) for line in stderr.split("\n") if not line.startswith("remote:"))
 
 
 def _failure_hint(target: str | None, stderr: str, *, cwd: Path | None, folder: str, push: bool = False) -> str | None:
     """What to do about a failed git call, by the first cause ``stderr`` shows: this computer (``folder``), the
-    network to the remote ``target`` (None for a local call), then access to it. None: the class hint stands."""
+    network to the remote ``target`` (None for a local call), a proxy or a certificate, then access to it. None:
+    the class hint stands."""
     from ._producer_git_ops import FetchError, _classify_stderr
     from .errors import failed_here_hint
 
@@ -591,8 +576,13 @@ def _failure_hint(target: str | None, stderr: str, *, cwd: Path | None, folder: 
         return here
     used = url_git_uses(target, cwd=cwd, push=push)
     shown = _credentials_out(used)
-    if any(token in stderr for token in _NETWORK):
+    words = _own_words(stderr)
+    if any(token in words for token in _NETWORK):
         return f"check your network, then the repository's URL:\n{shown}"
+    if any(token in words for token in _PROXY_LOGIN):
+        return "your proxy wants a login: put its user and password\nin http.proxy or HTTPS_PROXY"
+    if any(token in words for token in _CERTIFICATE):
+        return f"git doesn't trust the certificate of\n{shown}\ncheck the URL, or set http.sslCAInfo to your CA's file"
     if _classify_stderr(stderr) is not FetchError.Reason.UNREACHABLE:
         return None
     if not github_owner(used):
@@ -663,6 +653,8 @@ class RegistryGitOps(Protocol):
     ) -> None: ...
     def fetch(self, repo_dir: Path) -> None: ...
     def checkout_rev(self, repo_dir: Path, rev: str) -> None: ...
+
+    def set_origin(self, repo_dir: Path, url: str) -> None: ...
     def reset_hard(self, repo_dir: Path, ref: str) -> None: ...
     def checkout(self, repo_dir: Path, ref: str, *, force: bool = False) -> None: ...
     def checkout_new_branch(self, repo_dir: Path, branch: str) -> None: ...
@@ -837,6 +829,9 @@ class SubprocessRegistryGitOps:
                                   "be unique and on a branch or tag; otherwise give the full commit") from exc
             sha = "FETCH_HEAD"
         self._git(["checkout", "--quiet", "--detach", sha], cwd=repo_dir)
+
+    def set_origin(self, repo_dir: Path, url: str) -> None:
+        self._git(["remote", "set-url", "origin", url], cwd=repo_dir)
 
     def require_github_access(self, work_dir: Path, remote: str = "origin", *, push: bool = False) -> None:
         require_github_access(remote, cwd=work_dir, push=push)

@@ -3282,3 +3282,40 @@ def test_a_project_below_its_repositorys_root_is_measured_from_the_root_through_
     _git(["commit", "-q", "-m", "x"], cwd=tmp_path)
     assert [m.split(" ")[0] for _, _, _, m in _windows(project, None)] == ["241"]
 
+
+
+def test_an_imports_summary_line_names_the_producer_without_its_credentials() -> None:
+    """mintd's last-step filter stops at the "#" in this password. Mutation: the URL printed as given -> red."""
+    from mintd.check import _summary_finding
+    from mintd.errors import strip_userinfo
+    from mintd.imports import DataDependency
+
+    dep = DataDependency(source=Path("x.dvc"), kind="dvc_file", producer_repo="https://someone:pw#9x@example.invalid/lab/p",
+                         contract_pin="a" * 40, output_path="data/final", local_path="final")
+    printed = strip_userinfo(_summary_finding(dep).message)
+    assert printed == "imported final from https://example.invalid/lab/p@aaaaaaa (path: data/final)"
+
+
+def test_a_git_error_with_nothing_on_stderr_names_its_command_without_credentials() -> None:
+    """With no stderr, `check` names the failed command, each word's credentials taken out. mintd's last-step
+    filter stops at the "#" in these passwords. Mutations: the command joined as given; the joined command
+    cleaned as one string -> red."""
+    from mintd.check import _git_error_summary
+    from mintd.errors import strip_userinfo
+
+    exc = GitOpError(["git", "remote", "set-url", "origin", "https://someone:pw#9x@example.invalid/lab/registry.git",
+                      "ssh://git:pw#9x@example.invalid/lab/old.git"], "")
+    assert _git_error_summary(exc) == ("git remote set-url origin https://example.invalid/lab/registry.git "
+                                       "ssh://git@example.invalid/lab/old.git")
+    assert strip_userinfo(_git_error_summary(exc)) == _git_error_summary(exc)
+
+
+def test_a_producer_pin_thats_gone_is_named_without_its_credentials() -> None:
+    """`check --upgrades` and a blocked bump print this finding. Mutation: the repo as given -> red."""
+    from mintd.check import _error_finding_for
+    from mintd.errors import strip_userinfo
+    from mintd.producer import ProducerError
+
+    err = ProducerError(ProducerError.Reason.PIN_MISSING, "https://someone:pw#9x@example.invalid/lab/p", "a" * 40)
+    finding = _error_finding_for(Path("x.dvc"), None, err)
+    assert strip_userinfo(finding.message) == "producer pin missing: aaaaaaa not found in https://example.invalid/lab/p"

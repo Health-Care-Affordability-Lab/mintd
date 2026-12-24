@@ -2131,3 +2131,77 @@ def test_an_import_that_landed_nothing_from_a_tree_git_cant_check_out_here_says_
     with pytest.raises(CloneFailedHere) as raised:
         data._require_deliverable(str(repo), "x", pointer, name="demo", force=False, rev_requested=False)
     assert (raised.value.hint or "").endswith("ask the producer to rename it")
+
+
+# --- a producer's URL is printed with its credentials taken out ------------------------------------------------------
+
+_SECRET_URL = "https://someone:pw#9x@example.invalid/lab/producer.git"
+_OTHER_SECRET_URL = "https://someone:pw#9x@example.invalid/lab/another.git"
+
+
+def _leaked(text: str) -> list[str]:
+    """The user or password parts left in ``text`` as mintd prints it: its last-step filter stops at a "#"."""
+    from mintd.errors import strip_userinfo
+
+    return [s for s in ("someone", "9x") if s in strip_userinfo(text)]
+
+
+def _secret_import(tmp_path: Path, url: str = _SECRET_URL) -> Path:
+    from tests._harness.consumer import Import, write_import
+
+    return write_import(
+        tmp_path, Import(name="demo", producer_url=url, pin="a" * 40, producer_path="data/final", local_path="demo"),
+        under="data/imports/demo",
+    )
+
+
+@pytest.mark.parametrize("case", ["unreadable", "undeliverable", "undeliverable-at-a-rev"])
+def test_an_import_that_landed_nothing_names_the_producer_without_its_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
+    """Mutation, per case: its hint printing the URL as given -> red."""
+    from mintd import data
+    from mintd.producer import GitArchiveFetcher
+
+    def checkout_at(self: GitArchiveFetcher, repo: str, pin: str, dest: Path) -> None:
+        if case == "unreadable":
+            raise FetchError.metadata_missing(repo, pin, detail="no tree")
+
+    monkeypatch.setattr(GitArchiveFetcher, "checkout_at", checkout_at)
+    with pytest.raises(data.UndeliverableImport) as raised:
+        data._require_deliverable(_SECRET_URL, "data/final", _secret_import(tmp_path), name="demo", force=False,
+                                  rev_requested=case == "undeliverable-at-a-rev")
+    assert "example.invalid/lab/producer.git" in (raised.value.hint or "")
+    assert _leaked(f"{raised.value}\n{raised.value.hint}") == []
+
+
+def test_another_products_import_is_named_without_either_urls_credentials(tmp_path: Path) -> None:
+    """Mutation: either URL printed as given -> red."""
+    from mintd import data
+
+    pointer = _secret_import(tmp_path, _OTHER_SECRET_URL)
+    with pytest.raises(data.ImportDestinationExists) as raised:
+        data._refuse_unlisted_pointer(pointer, pointer.with_suffix(""), "data/final", name="demo",
+                                      repo_url=_SECRET_URL, cwd=tmp_path, bumpable=True)
+    assert "lab/another.git, not https://example.invalid/lab/producer.git" in str(raised.value)
+    assert _leaked(str(raised.value)) == []
+
+
+def test_a_bump_over_another_products_import_names_it_without_either_urls_credentials(tmp_path: Path) -> None:
+    """Mutation: either URL printed as given -> red."""
+    from mintd.data import UnknownProductPath, _require_owner
+
+    with pytest.raises(UnknownProductPath) as raised:
+        _require_owner(_secret_import(tmp_path, _OTHER_SECRET_URL), _SECRET_URL, name="demo", cwd=tmp_path)
+    assert "lab/another.git, not https://example.invalid/lab/producer.git" in str(raised.value)
+    assert _leaked(str(raised.value)) == []
+
+
+def test_a_producer_whose_head_has_no_primary_is_named_without_its_credentials() -> None:
+    """`data bump` raises this. Mutation: the repo as given -> red."""
+    from mintd.data import PrimaryRemovedAtHead
+    from mintd.errors import strip_userinfo
+
+    err = PrimaryRemovedAtHead("demo", "https://someone:pw#9x@example.invalid/lab/p")
+    assert strip_userinfo(str(err)) == (
+        "producer 'https://example.invalid/lab/p' HEAD has no data_products.primary; cannot bump 'demo'")

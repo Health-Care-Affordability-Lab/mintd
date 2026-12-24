@@ -3,6 +3,7 @@ and the advice more than one verb shares."""
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 
@@ -28,13 +29,36 @@ def strip_userinfo(text: str) -> str:
     return _PASSWORD.sub(r"\1@", _HTTP_USERINFO.sub(r"\1", text))
 
 
+def _credentials_out(url: str) -> str:
+    """``url`` with its credentials taken out of its structure and its shape
+    kept: for http(s) all of the userinfo, for another scheme the password (a
+    login name is no secret, and SSH needs it), and scp-like
+    ``user:pw@host:path`` becomes ``user@host:path``."""
+    url = url.strip()
+    if "://" in url:
+        # The userinfo ends at the last "@" before the first "/" after the
+        # scheme, as git reads it. Not urlsplit's netloc, which also stops at
+        # a "#" or "?" a password may hold.
+        scheme, _, rest = url.partition("://")
+        authority = rest.split("/", 1)[0]
+        userinfo, at, hostport = authority.rpartition("@")
+        if not at:
+            return url
+        http = scheme.lower() in ("http", "https", "git+http", "git+https")
+        login = "" if http else f"{userinfo.split(':', 1)[0]}@"
+        return f"{scheme}://{login}{hostport}{rest[len(authority):]}"
+    userinfo, at, rest = url.rpartition("@")
+    if at and ":" in rest and "/" not in userinfo:  # scp-like with userinfo; not an "@" in a path
+        return f"{userinfo.split(':', 1)[0]}@{rest}"
+    return url
+
+
 def unreachable_repo_hint(repo_url: str) -> str:
     """What to do when a producer's repository can't be reached. One wording
     for every verb that meets it; the URL is quoted where it sits in a command,
     since the producer controls it."""
     from ._registry_git_ops import (
         NETWORK_TOO,
-        _credentials_out,
         github_access_hint,
         github_owner,
         github_refusal,
@@ -96,8 +120,20 @@ _REFUSED = (
 )
 #: git's own error line for a write this account may not make here. An SSH
 #: refusal ("git@github.com: Permission denied (publickey).") isn't one.
-_CANT_WRITE = re.compile(r"^(?:error|fatal): .*(?:: Permission denied|: Read-only file system|insufficient permission)",
+_CANT_WRITE = re.compile(r"^(?:error|fatal): .*(?:: Permission denied|: Read-only file system|insufficient permission.*)",
                          re.MULTILINE)
+#: The path in that line: its last quoted one, or the database git couldn't add to.
+_DENIED_PATH = re.compile(r"'([^'\n]+)'[^'\n]*$|repository database (\S+)")
+
+
+def _outside(path: str, folder: str) -> bool:
+    """Whether git's ``path`` is a full path out of ``folder`` (a relative one is git's own, in it)."""
+    if not os.path.isabs(path):
+        return False
+    try:
+        return os.path.commonpath([os.path.realpath(path), os.path.realpath(folder)]) != os.path.realpath(folder)
+    except ValueError:  # Windows: another drive
+        return True
 
 
 def failed_here_hint(stderr: str, folder: str, *, tmp: bool = False, producer: bool = True) -> str | None:
@@ -115,6 +151,9 @@ def failed_here_hint(stderr: str, folder: str, *, tmp: bool = False, producer: b
         if bad := refused.search(here):
             source, who = ("the producer's repo", "the producer") if producer else ("its repo", "whoever keeps it")
             return f"git won't write '{bad[1]}' from {source}:\nits name {why} this computer\nask {who} to rename it"
-    if _CANT_WRITE.search(here):
+    if line := _CANT_WRITE.search(here):
+        path = _DENIED_PATH.search(line[0])
+        if path and _outside(denied := path[1] or path[2], folder):
+            return f"this account was refused '{denied}'\ncheck its permissions"
         return f"this account can't write in {folder}\ncheck the permissions there"
     return None

@@ -166,3 +166,67 @@ def test_write_entry_rejects_unknown_type(tmp_path: Path, remote_registry: Path)
     bogus = CatalogEntry.model_validate({"project": {"name": "x", "type": "invalid"}})
     with pytest.raises(ValueError):
         cache.write_entry(bogus, "anything")
+
+
+# ---------------------------------------------------------------------------
+# A changed registry_url reaches the clone
+# ---------------------------------------------------------------------------
+
+
+def _served(monkeypatch: pytest.MonkeyPatch, urls: dict[str, Path]) -> None:
+    """git reaches each URL in ``urls`` at its local bare repository (``insteadOf``), from the env alone."""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(len(urls)))
+    for i, (url, repo) in enumerate(urls.items()):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", f"url.{repo.as_uri()}.insteadOf")
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", url)
+
+
+def test_a_changed_registry_url_reaches_the_clone_and_the_old_token_leaves_it(
+    tmp_path: Path, remote_registry: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The clone is made once, from the first URL; the next refresh reads the URL the config now gives. Real git,
+    as mintd runs it. Mutation: drop the `set_origin` call in `ensure_fresh` -> red (the old URL, token included,
+    stays origin, and the refresh reads the old repository)."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    moved = tmp_path / "moved.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(remote_registry), str(moved)], check=True)
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", "-q", str(moved), str(seed)], check=True)
+    (seed / "catalog" / "data" / "only_moved.yaml").write_text(
+        "project:\n  name: only_moved\n  type: data\n  full_name: data_only_moved\nmetadata:\n  description: ''\n  tags: []\n")
+    for args in (["add", "-A"], ["commit", "-qm", "only in the moved repository"], ["push", "-q", "origin", "HEAD:main"]):
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=seed, check=True)
+    old = "https://someone:made-up-token@example.invalid/lab/registry.git"
+    new = "https://example.invalid/lab/moved.git"
+    _served(monkeypatch, {old: remote_registry, new: moved})
+    work = tmp_path / "cache"
+    CatalogCache(work_dir=work, registry_url=old, git_ops=SubprocessRegistryGitOps()).ensure_fresh()
+
+    cache = CatalogCache(work_dir=work, registry_url=new, git_ops=SubprocessRegistryGitOps())
+    cache.ensure_fresh()
+
+    origin = subprocess.run(["git", "config", "remote.origin.url"], cwd=work, capture_output=True, text=True)
+    assert origin.stdout.strip() == new
+    assert "made-up-token" not in (work / ".git" / "config").read_text()
+    assert cache.read_entry("only_moved") is not None
+
+
+def test_registrations_waiting_for_a_merge_survive_a_changed_registry_url(
+    tmp_path: Path, remote_registry: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Their list sits in the clone's folder, so a fix that re-clones must keep it. Mutation: remove the folder
+    and clone again when the URL changes -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    old = "https://someone:made-up-token@example.invalid/lab/registry.git"
+    new = "https://example.invalid/lab/registry.git"
+    _served(monkeypatch, {old: remote_registry, new: remote_registry})
+    work = tmp_path / "cache"
+    CatalogCache(work_dir=work, registry_url=old, git_ops=SubprocessRegistryGitOps()).ensure_fresh()
+    pending = work / ".mintd_pending.json"
+    pending.write_text('{"made_up": {"pr_number": 7}}')
+
+    CatalogCache(work_dir=work, registry_url=new, git_ops=SubprocessRegistryGitOps()).ensure_fresh()
+
+    assert pending.read_text() == '{"made_up": {"pr_number": 7}}'

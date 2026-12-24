@@ -197,6 +197,21 @@ def test_compute_storage_prefix_licensed_rejects_bad_slug() -> None:
         )
 
 
+@pytest.mark.parametrize("slug", ["pub", "PUB", "lab", "Lab", "share", ".", ".."])
+def test_a_licensed_slug_cant_be_a_tier_or_a_dot_segment(slug: str) -> None:
+    """`pub` would put licensed data in the public tier (`pub/demo/`), `lab` in the lab tier, `share` in the
+    share lane; `.` and `..` build keys S3 and DVC read differently. Mutation: drop the reserved check -> red."""
+    with pytest.raises(ValueError, match="reserved: pub, lab, share, ., ..") as raised:
+        compute_storage_prefix(classification="licensed", project_name="demo", slug=slug)
+    assert repr(slug) in str(raised.value)
+
+
+def test_a_licensed_slug_ending_in_a_newline_is_refused() -> None:
+    """`$` matches before a trailing newline, so `match` let `acme\\n` through. Mutation: back to match -> red."""
+    with pytest.raises(ValueError, match="must match"):
+        compute_storage_prefix(classification="licensed", project_name="demo", slug="acme\n")
+
+
 def test_compute_storage_prefix_rejects_unknown_tier() -> None:
     with pytest.raises(ValueError, match="unknown classification"):
         compute_storage_prefix(

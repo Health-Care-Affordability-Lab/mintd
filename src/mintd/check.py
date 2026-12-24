@@ -60,7 +60,7 @@ from ._dvc_state import (
     wdir_map,
 )
 from ._paths import windows_refuses
-from ._registry_git_ops import GitOpError, RegistryGitOps, specific_hint
+from ._registry_git_ops import GitOpError, RegistryGitOps, _credentials_out, specific_hint
 from ._s3 import create_client as _create_s3_client  # the S3 boundary: tests stand a client in here
 from .catalog import CatalogClient, CatalogNotFound
 from .errors import MintdError, unreachable_repo_hint
@@ -1771,7 +1771,7 @@ def _git_error_summary(exc: GitOpError) -> str:
         for ln in (exc.stderr or "").splitlines()
         if ln.strip() and not ln.strip().startswith("Cloning into")
     ]
-    return lines[0] if lines else " ".join(exc.command)
+    return lines[0] if lines else " ".join(map(_credentials_out, exc.command))
 
 
 def _resolve_approved_product_url(client: CatalogClient, ap: ApprovedProduct) -> str:
@@ -1786,7 +1786,7 @@ def _summary_finding(dep: DataDependency) -> CheckFinding:
     return CheckFinding(
         severity="info",
         section="consumer",
-        message=f"imported {dep.local_path} from {dep.producer_repo}@{dep.contract_pin[:7]} (path: {dep.output_path})",
+        message=f"imported {dep.local_path} from {_credentials_out(dep.producer_repo)}@{dep.contract_pin[:7]} (path: {dep.output_path})",
         source=dep.source,
     )
 
@@ -2422,7 +2422,7 @@ def _error_finding_for(
         hint = unreachable_repo_hint(err.repo)
     elif err.reason == ProducerError.Reason.PIN_MISSING:
         severity = "error"
-        message = f"producer pin missing: {err.pin[:7]} not found in {err.repo}"
+        message = f"producer pin missing: {err.pin[:7]} not found in {_credentials_out(err.repo)}"
         kind = "pin_missing"
     elif err.reason == ProducerError.Reason.METADATA_MISSING:
         severity = "error"

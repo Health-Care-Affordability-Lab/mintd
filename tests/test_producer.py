@@ -446,3 +446,26 @@ def test_an_empty_dvc_rev_lock_is_refused_not_resolved_to_head(
         "sentinel swallowed user data on the .dvc lane"
     )
     assert "pin_missing" in kinds
+
+
+_WITH_CREDENTIALS = "https://someone:pw#9x@example.invalid/lab/p"  # mintd's last-step filter stops at the "#"
+
+
+def test_a_producer_error_names_the_repo_without_its_credentials() -> None:
+    """`import` and `bump` print this error's text. Mutation: the repo as given -> red."""
+    from mintd.errors import strip_userinfo
+
+    err = ProducerError(ProducerError.Reason.PIN_MISSING, _WITH_CREDENTIALS, PIN)
+    assert strip_userinfo(str(err)) == f"pin_missing: repo=https://example.invalid/lab/p pin={PIN} detail="
+    assert err.repo == _WITH_CREDENTIALS  # callers pass it on to git as given
+
+
+def test_a_producer_with_no_primary_is_named_without_its_credentials(tmp_path: Path) -> None:
+    """Mutation: the repo as given -> red."""
+    from mintd.errors import strip_userinfo
+
+    view = ProducerView.at(_WITH_CREDENTIALS, PIN, fetcher=StaticFetcher({(_WITH_CREDENTIALS, PIN): _valid_bytes(primary=None)}),
+                           cache_dir=tmp_path)
+    with pytest.raises(MissingPrimaryDataProduct) as raised:
+        view.primary_or_raise()
+    assert strip_userinfo(str(raised.value)) == f"producer https://example.invalid/lab/p@{PIN} has no data_products.primary"
