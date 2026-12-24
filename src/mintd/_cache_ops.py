@@ -34,7 +34,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Collection, Literal, Mapping
 
-from ._dvc_state import _all_dvc_outs, path_covers
+from ._dvc_state import _all_dvc_outs, path_covers, read_dvc_config
 from ._paths import inside, reads_as_a_drive, rel as rel_to
 from .errors import MintdError
 from ._dvc_state import (
@@ -56,6 +56,7 @@ from ._share_ops import (
     head_remote_object,
     upload_object,
 )
+from ._storage_state import refuse_a_wider_tier
 
 if TYPE_CHECKING:
     from ._config import Config
@@ -901,6 +902,8 @@ def cache_push(
     factory = s3_client_factory or _create_s3_client
     jobs = jobs or 8
     repo = resolve_repo_remote(project_path, remote)
+    file = "config" if repo.remote_name in read_dvc_config(project_path, "repo")["remote"] else "config.local"
+    refuse_a_wider_tier(project_path, repo.remote_cfg["url"], repo.prefix, f"remote {repo.remote_name} in .dvc/{file}")
     guard_no_dvc_outs_under_cache(project_path, repo.remote_name)
     tracked = dvc_tracked_paths(project_path, repo.remote_name)
 

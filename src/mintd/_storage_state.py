@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from .errors import MintdError
@@ -100,7 +100,7 @@ def inspect_storage(project_path: Path) -> StorageInspection:
 
     from ._dvc_state import remote_key
 
-    meta_bucket, meta_prefix, meta_name, meta_block_present = _read_metadata_storage(metadata_path)
+    meta_bucket, meta_prefix, meta_name, meta_block_present, _ = _read_metadata_storage(metadata_path)
     dvc_name, dvc_url, dvc_version_aware, dvc_refused = _read_dvc_config(dvc_config_path)
 
     meta_url: str | None = None
@@ -244,24 +244,43 @@ def compute_storage_prefix(
     )
 
 
+def refuse_a_wider_tier(root: Path, url: str, folder: str, named_in: str) -> None:
+    """Raise when an upload would land in a folder of a wider tier than the product's own: ``pub/`` unless metadata.json
+    says public, and for licensed data any folder but its licensor's, the first one of metadata.json's prefix.
+    ``folder`` is where in the bucket ``url`` leads, as the one that uploads reads it, and ``named_in`` is where the url
+    is set. Nothing is ever deleted from S3, so what lands there stays. Any other folder passes (`check` reports a url
+    that isn't metadata.json's), and so does a project with no metadata.json. A ``url`` that holds ``%(`` is refused for
+    every project, since dvc fills it in and mintd reads it as written."""
+    if "%(" in url:
+        raise MintdError(f"nothing was uploaded: dvc fills in the %(...)s part of {url}, so mintd can't tell where "
+                         f"{named_in} sends it: write the address out in full")
+    bucket, prefix, _, _, tier = _read_metadata_storage(root / "metadata.json")
+    # The top folder it lands in, after the prefix the bucket itself can hold (`bucket/team`).
+    top = folder.strip("/").removeprefix((bucket or "").strip("/").partition("/")[2] + "/").lstrip("/").split("/")[0]
+    licensor = (prefix or "").strip("/").split("/")[0] or None  # with none recorded, no folder is its own
+    wider = (top in RESERVED_SLUGS or top != licensor) if tier == "licensed" else (top == "pub" and tier != "public")
+    if wider and url.lower().startswith("s3://") and (root / "metadata.json").is_file():
+        raise MintdError(f"nothing was uploaded: {tier or 'untiered'} data (metadata.json: {prefix or 'no folder'}) "
+                         f"can't go to {top}/, where {named_in} sends it ({url})",
+                         hint=f"correct the url of {named_in}; a product's tier is changed by the maintainer")
+
+
 # ---------- helpers --------------------------------------------------
 
 
 def _read_metadata_storage(
     metadata_path: Path,
-) -> tuple[str | None, str | None, str | None, bool]:
-    """Return (bucket, prefix, remote_name, storage_block_present)."""
-    if not metadata_path.is_file():
-        return None, None, None, False
+) -> tuple[str | None, str | None, str | None, bool, Any]:
+    """Return (bucket, prefix, remote_name, storage_block_present, classification). What metadata.json doesn't give is
+    None, and so is all of it when the file is missing or isn't a JSON object."""
     try:
         data = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None, None, None, False
-    if not isinstance(data, dict):
-        return None, None, None, False
-    storage = data.get("storage")
+    except (OSError, ValueError):  # ValueError: broken JSON, or not UTF-8
+        data = None
+    storage, governance = (data.get(name) if isinstance(data, dict) else None for name in ("storage", "governance"))
+    tier = governance.get("classification") if isinstance(governance, dict) else None
     if not isinstance(storage, dict):
-        return None, None, None, False
+        return None, None, None, False, tier
     bucket = storage.get("bucket")
     prefix = storage.get("prefix")
     dvc = storage.get("dvc") or {}
@@ -271,6 +290,7 @@ def _read_metadata_storage(
         prefix if isinstance(prefix, str) else None,
         name if isinstance(name, str) and name else None,
         True,
+        tier,
     )
 
 

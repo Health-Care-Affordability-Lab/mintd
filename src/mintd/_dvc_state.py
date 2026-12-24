@@ -37,6 +37,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Literal
+from urllib.parse import urlsplit
 
 import pathspec
 import platformdirs
@@ -1233,6 +1234,22 @@ def merged_remote(root: Path, remote: str) -> dict[str, str]:
     merged = dict(read_dvc_config(root, "repo")["remote"].get(remote_key(remote), {}))
     merged.update(read_dvc_config(root, "local")["remote"].get(remote_key(remote), {}))
     return merged
+
+
+def upload_url(root: Path, remote: str) -> tuple[str, str, str]:
+    """The url dvc uploads to for ``remote``, its folder in the bucket, and what sets it, as ``remote storage in
+    .dvc/config``. It is the url of the highest of dvc's config files that has one, read here lowest first, and
+    ``remote://<base>/<path>`` is <base>'s url and the path. The folder is dvc's own reading: what follows a ``#`` is
+    part of its name. dvc fills in a ``%(name)s`` and this reader doesn't, so a url, or a default remote's name, that
+    holds ``%(`` is given as written. All three are empty when no file has a url for ``remote``."""
+    files = (*(f"{folder}/config" for folder in reversed(_dvc_config_dirs())), ".dvc/config", ".dvc/config.local")
+    urls = {name: (section["url"], f"remote {name} in {file}") for file in files
+            for name, section in _read_dvc_config_file(root / file)["remote"].items() if "url" in section}
+    url, named_in = (remote, "core.remote") if "%(" in remote else urls.pop(remote_key(remote), ("", ""))
+    # Each remote is followed once, so a circle of them ends.
+    while (at := urlsplit(url)).scheme == "remote" and "%(" not in url:
+        url = f"{urls.pop(remote_key(at.netloc), ('', ''))[0]}/{at.path.lstrip('/')}"
+    return url, at.path + (f"#{at.fragment}" if at.fragment else ""), named_in
 
 
 def parse_s3_url(url: str) -> tuple[str, str]:
