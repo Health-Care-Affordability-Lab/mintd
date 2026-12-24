@@ -185,8 +185,9 @@ def test_a_changed_registry_url_reaches_the_clone_and_the_old_token_leaves_it(
     tmp_path: Path, remote_registry: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The clone is made once, from the first URL; the next refresh reads the URL the config now gives. Real git,
-    as mintd runs it. Mutation: drop the `set_origin` call in `ensure_fresh` -> red (the old URL, token included,
-    stays origin, and the refresh reads the old repository)."""
+    as mintd runs it. The new URL carries a token of its own: one token changed for another. Mutations: drop the
+    `set_origin` call in `ensure_fresh` -> red (the old URL, token included, stays origin, and the refresh reads the
+    old repository); `set_origin` saving the URL without its token -> red."""
     from mintd._registry_git_ops import SubprocessRegistryGitOps
 
     moved = tmp_path / "moved.git"
@@ -198,7 +199,7 @@ def test_a_changed_registry_url_reaches_the_clone_and_the_old_token_leaves_it(
     for args in (["add", "-A"], ["commit", "-qm", "only in the moved repository"], ["push", "-q", "origin", "HEAD:main"]):
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=seed, check=True)
     old = "https://someone:made-up-token@example.invalid/lab/registry.git"
-    new = "https://example.invalid/lab/moved.git"
+    new = "https://someone:rotated-token@example.invalid/lab/moved.git"
     _served(monkeypatch, {old: remote_registry, new: moved})
     work = tmp_path / "cache"
     CatalogCache(work_dir=work, registry_url=old, git_ops=SubprocessRegistryGitOps()).ensure_fresh()
@@ -230,3 +231,31 @@ def test_registrations_waiting_for_a_merge_survive_a_changed_registry_url(
     CatalogCache(work_dir=work, registry_url=new, git_ops=SubprocessRegistryGitOps()).ensure_fresh()
 
     assert pending.read_text() == '{"made_up": {"pr_number": 7}}'
+
+
+def test_a_registry_url_starting_with_a_dash_is_refused_before_it_reaches_an_existing_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    remote_registry_empty: Path,
+) -> None:
+    """A fresh clone refuses `-x` as an option; a clone already on disk says the same, not git's usage text for
+    `remote set-url`. Through the CLI, as a user meets it. Mutation: drop the guard in `set_origin` -> red."""
+    from mintd import cli
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config = config_dir / "config.yaml"
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(config_dir))
+    config.write_text(f"registry_url: '{remote_registry_empty}'\ncache_dir: '{cache_dir}'\n", encoding="utf-8")
+    cli.main(["data", "clone", "no-such-product"])
+    assert any(cache_dir.rglob(".git")), "the first run leaves a registry clone"
+    capsys.readouterr()
+    config.write_text(f"registry_url: '-x'\ncache_dir: '{cache_dir}'\n", encoding="utf-8")
+
+    rc = cli.main(["data", "clone", "no-such-product"])
+
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert "can't be a repository: git would read it as an option" in err, err
+    assert "fix registry_url in mintd's config" in err, err
+    assert "unknown switch" not in err and "usage: git remote" not in err, err

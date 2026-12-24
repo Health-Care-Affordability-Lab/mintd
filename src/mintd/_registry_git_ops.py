@@ -784,6 +784,7 @@ class SubprocessRegistryGitOps:
         self._git(["fetch", "origin"], cwd=repo_dir)
 
     def set_origin(self, repo_dir: Path, url: str) -> None:
+        _refuse_an_option(url, "a repository", hint="the registry is an https:// URL or a path\nfix registry_url in mintd's config")
         self._git(["remote", "set-url", "origin", url], cwd=repo_dir)
 
     def require_github_access(self, work_dir: Path, remote: str = "origin", *, push: bool = False) -> None:

@@ -1,0 +1,1 @@
++1: a registry_url starting with - is refused as an option before it reaches an existing registry clone, as a fresh clone already refuses it

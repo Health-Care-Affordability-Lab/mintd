@@ -31,7 +31,8 @@ class CatalogCache:
     """Disk-backed cache of the registry repo.
 
     Initialization is lazy — the first `ensure_fresh()` call clones if no
-    repo is present, otherwise fetches + resets to `origin/main`.
+    repo is present, otherwise sets origin to `registry_url`, fetches + resets
+    to `origin/main`.
 
     Invariants:
       - After a successful `ensure_fresh()`, the working tree matches
@@ -62,7 +63,7 @@ class CatalogCache:
     # ------------------------------------------------------------------
 
     def ensure_fresh(self) -> None:
-        """Clone if absent, otherwise checkout main + fetch + reset.
+        """Clone if absent, otherwise checkout main + set origin + fetch + reset.
 
         Switching to main BEFORE ``reset --hard`` is load-bearing: if a
         prior ``register``/``update`` left us on a ``register/<name>``
