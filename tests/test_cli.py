@@ -3243,15 +3243,17 @@ def test_cli_config_show_prints_yaml(
 
 
 @pytest.mark.parametrize("json_out", [False, True])
-def test_cli_config_show_prints_no_credentials(
+def test_cli_config_show_refuses_a_url_with_credentials(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], json_out: bool,
 ) -> None:
-    """Mutation: render the config without `for_display` -> red."""
+    """One line naming the file and the field, and no part of the URL.
+    Mutation: drop `registry_url` from Config's validator -> shown, exit 0, red."""
     p = tmp_path / "cfg.yaml"
     p.write_text("registry_url: https://x-access-token:s3cr3tTOKEN@e.com/r.git\n")
-    assert cli.main([*(["--json"] if json_out else []), "config", "show", "--path", str(p)]) == 0
-    out = capsys.readouterr().out
-    assert "s3cr3tTOKEN" not in out and "https://e.com/r.git" in out
+    assert cli.main([*(["--json"] if json_out else []), "config", "show", "--path", str(p)]) == 1
+    said = " ".join("".join(capsys.readouterr()).split())
+    assert "s3cr3tTOKEN" not in said and "e.com" not in said
+    assert f"invalid config in {p}" in said and "registry_url: holds a credential" in said
 
 
 def test_cli_config_setup_set_writes_file(
@@ -3561,11 +3563,10 @@ def test_cli_data_ls_names_an_endpoint_it_cant_reach(
     monkeypatch: pytest.MonkeyPatch, patched_clients, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The entry's storage.endpoint answers nothing: here a port nothing
-    listens on, as for a typo in the host or no network, and a credential in
-    the URL. Real boto3 raised botocore's EndpointConnectionError, which the
-    listing didn't catch, and `data ls` ended in a traceback that printed the
-    credential. It is one error naming the endpoint without it, and where to
-    fix it. Mutation: drop the new catch in `list_product_objects` -> the
+    listens on, as for a typo in the host or no network. Real boto3 raised
+    botocore's EndpointConnectionError, which the listing didn't catch, and
+    `data ls` ended in a traceback. It is one error naming the endpoint, and
+    where to fix it. Mutation: drop the new catch in `list_product_objects` -> the
     traceback, red."""
     import socket
 
@@ -3573,7 +3574,7 @@ def test_cli_data_ls_names_an_endpoint_it_cant_reach(
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     client, _ = patched_clients
-    _register_with_storage(client, endpoint=f"http://user:s3cret@127.0.0.1:{port}")
+    _register_with_storage(client, endpoint=f"http://127.0.0.1:{port}")
     for var, value in {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test",
                        "AWS_DEFAULT_REGION": "us-east-1", "AWS_MAX_ATTEMPTS": "1"}.items():
         monkeypatch.setenv(var, value)
@@ -3583,7 +3584,7 @@ def test_cli_data_ls_names_an_endpoint_it_cant_reach(
     assert (f"error: the S3 endpoint http://127.0.0.1:{port} did not answer when listing bucket 'test-bucket' "
             "(EndpointConnectionError)\n") in err
     assert "hint: check storage.endpoint in the producer's metadata.json, and your network" in err
-    assert "s3cret" not in err and "Traceback" not in err
+    assert "Traceback" not in err
 
 
 
@@ -3592,10 +3593,10 @@ def test_cli_data_ls_refuses_a_page_that_isnt_an_s3_listing(
 ) -> None:
     """The entry's storage.endpoint answers 200 with a web page, as a captive portal or a wrong host does.
     `data ls` said "(no objects)" and exited 0, as if the product had no data. It is one error naming the
-    endpoint without the credential in its URL. Mutation: drop the check in `_pages` -> "(no objects)", red."""
+    endpoint. Mutation: drop the check in `_pages` -> "(no objects)", red."""
     endpoint = answering(PAGE)
     client, _ = patched_clients
-    _register_with_storage(client, endpoint=endpoint.replace("http://", "http://user:s3cret@"))
+    _register_with_storage(client, endpoint=endpoint)
     for var, value in {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test",
                        "AWS_DEFAULT_REGION": "us-east-1", "AWS_MAX_ATTEMPTS": "1"}.items():
         monkeypatch.setenv(var, value)
@@ -3605,7 +3606,7 @@ def test_cli_data_ls_refuses_a_page_that_isnt_an_s3_listing(
     assert (f"error: the S3 endpoint {endpoint} answered the listing of bucket 'test-bucket' with something "
             "that isn't an S3 listing (text/html)\n") in err
     assert "hint: sign in to the network if it asks, or check the endpoint" in err
-    assert "(no objects)" not in out and "s3cret" not in out + err and "Traceback" not in err
+    assert "(no objects)" not in out and "Traceback" not in err
 
 def test_cli_enclave_bump_shows_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_clients, recording_reporter,

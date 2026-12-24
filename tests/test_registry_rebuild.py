@@ -355,10 +355,11 @@ def test_the_next_good_commit_clears_the_hold(tmp_path: Path) -> None:
     assert _read(path)["source"] == {"commit": good}
 
 
-def test_a_credential_in_the_products_url_is_reported_never_printed(
+def test_a_product_whose_own_url_holds_a_credential_is_held_and_never_printed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Mutation: print the URL -> the token shows."""
+    """`check` makes it an error, so the entry keeps its last good fields. Mutation: print the URL -> the token
+    shows."""
     repo, _ = _product(tmp_path, "demo", _meta("demo", lambda m: m["repository"].update(
         github_url="https://x-access-token:s3cret@github.com/example-org/data_demo")))
     _entry(tmp_path / "registry", "demo", repo)
@@ -366,8 +367,7 @@ def test_a_credential_in_the_products_url_is_reported_never_printed(
     [result] = _rebuild(tmp_path / "registry", write=False)
     rc = cli.main(["--json", "registry", "rebuild", "--check", "--registry", str(tmp_path / "registry")])
 
-    assert ("metadata.json holds a credential in repository.github_url; remove it from the file and revoke it"
-            in result.reports)
+    assert result.verdict == "held" and "metadata_invalid" in result.why  # the product's own check names the field
     assert rc == 1
     assert "s3cret" not in repr(result) and "s3cret" not in capsys.readouterr().out
 

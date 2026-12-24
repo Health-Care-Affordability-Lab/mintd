@@ -834,8 +834,8 @@ def test_a_full_disk_reading_the_producer_is_this_computers_failure_not_an_unrea
 
 # --------------------------------------------------------------------------
 # A producer's URL is printed with its credentials taken out, whatever its
-# password holds. Each test fails while the line prints the URL as given:
-# mintd's last-step filter stops at the "#" in this password.
+# password holds. Each test handed such a URL fails while the line prints it
+# as given: mintd's last-step filter stops at the "#" in this password.
 # --------------------------------------------------------------------------
 
 _SECRET_URL = "https://someone:pw#9x@example.invalid/lab/producer.git"
@@ -912,9 +912,9 @@ def _client_error(code: str, status: int):
     pytest.param(_client_error("InternalError", 500), id="another-s3-error"),
     pytest.param(OSError("connection reset"), id="another-error"),
 ])
-def test_a_rescue_names_the_producer_without_its_credentials(producer_bucket, tmp_path, monkeypatch, raised):
-    """The status line, and each fetch failure's reason and hint. Mutations: the status line, or the failure's
-    reason or hint, printing the URL as given -> red."""
+def test_a_rescue_that_cant_fetch_fails_naming_the_producer(producer_bucket, tmp_path, monkeypatch, raised):
+    """The status line names the producer, and each fetch failure ends the rescue. The pointer here holds no
+    credential: one that does is refused where it is read."""
     from mintd import _import_rescue_ops
     from mintd._import_rescue_ops import rescue_import_pull
 
@@ -922,7 +922,7 @@ def test_a_rescue_names_the_producer_without_its_credentials(producer_bucket, tm
     producer = tmp_path / "producer"
     sha = _git_repo(producer, {".dvc/config": PRODUCER_CONFIG, "data/final.dvc": _pointer_dvc(entries)})
     consumer = tmp_path / "consumer"
-    _consumer(consumer, _SECRET_URL, sha, "d" * 32 + ".dir", 3)
+    _consumer(consumer, "https://example.invalid/lab/producer.git", sha, "d" * 32 + ".dir", 3)
 
     def fails(*args, **kwargs):
         raise raised
@@ -934,4 +934,17 @@ def test_a_rescue_names_the_producer_without_its_credentials(producer_bucket, tm
     result = rescue_import_pull(consumer, TARGET, dvc_ops=fake, reporter=rep, fetcher=_ReadsLocally(producer))
     infos = [e[1] for e in rep.events_of("info")]
     assert not result.ok and any("https://example.invalid/lab/producer.git" in m for m in infos), infos
-    assert _leaked(*infos, result.reason, result.hint) == []
+
+
+@pytest.mark.parametrize("raised", [
+    pytest.param(_client_error("NoSuchKey", 404), id="gone-from-the-bucket"),
+    pytest.param(_client_error("AccessDenied", 403), id="access-denied"),
+])
+def test_a_blob_gone_or_denied_names_the_producer_without_its_credentials(raised):
+    """A backstop, handed a dependency built without the pointer's read. Mutation, per case: its reason or hint
+    printing the URL as given -> red."""
+    from mintd._import_rescue_ops import _client_error_result
+
+    result = _client_error_result(raised, _dep(repo=_SECRET_URL), "lab", "p/big.dta", "a" * 32)
+    assert result is not None and "https://example.invalid/lab/producer.git" in f"{result.reason}\n{result.hint}"
+    assert _leaked(result.reason, result.hint) == []

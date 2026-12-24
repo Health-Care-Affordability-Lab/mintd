@@ -59,6 +59,14 @@ class CatalogEntryInvalid(MintdError):
     hint = "fix the entry in the registry repo, then 'mintd registry sync'"
 
 
+class CatalogEntryRefused(CatalogEntryInvalid):
+    """A catalog entry with a URL that holds a credential. Its own type, so a listing can leave out the one
+    entry and still show the rest. The file it names is in the registry cache, which the next sync resets, so the
+    fix is made in the registry; `rebuild`, which reads a checkout, says to edit the file."""
+
+    hint = "fix the entry in the registry repo and revoke the credential\nthen run 'mintd registry sync'"
+
+
 class CatalogNotFound(MintdError):
     """Raised by fetch() when the named entry is not in the catalog."""
 
@@ -164,6 +172,7 @@ class CatalogClient(Protocol):
         self, metadata: Metadata, *, dry_run: bool = False,
         reporter: Optional["Reporter"] = None,
     ) -> RegisterResult: ...
+    refused: list[str]  # why each entry the last `list` or `sync` left out was refused, one line each
     def fetch(self, name: str) -> CatalogEntry: ...
     def list(self, filter: CatalogFilter | None = None) -> list[CatalogEntry]: ...
     def status(self, name: str) -> RegistrationStatus: ...
@@ -202,6 +211,8 @@ class InMemoryCatalogClient:
         if not dry_run:
             self._entries[name] = entry
         return RegisterResult(name=name, dry_run=dry_run)
+
+    refused: list[str] = []
 
     def fetch(self, name: str) -> CatalogEntry:
         if name not in self._entries:
@@ -276,6 +287,7 @@ class GitCatalogClient:
             registry_url=registry_repo_url,
             git_ops=self._git_ops,
         )
+        self.refused = self._cache.refused  # one list: the cache empties and refills it on each listing
         self._pending = PendingRegistrations(path=work_dir / self._PENDING_FILE)
 
     # ------------------------------------------------------------------
@@ -517,11 +529,13 @@ def _rebuild_entry(
     from ._catalog_serializer import deserialize, dump
     from ._registry_git_ops import GitOpError
     from ._subprocess import WallTimeoutExceeded
-    from .errors import strip_userinfo
+    from .errors import CREDENTIAL_FIX, strip_userinfo
 
     rel = path.relative_to(registry).as_posix()
     try:
         old = deserialize(path.read_text(encoding="utf-8"), source=rel)
+    except CatalogEntryRefused as e:
+        return Rebuilt(path.stem, rel, "skipped", why=f"{str(e).removeprefix(f'{rel}: ')}; {CREDENTIAL_FIX.splitlines()[0]}")
     except (CatalogEntryInvalid, OSError, ValueError):
         return Rebuilt(path.stem, rel, "skipped", why="the registry entry can't be read")
     entry = old.model_dump()
@@ -660,18 +674,12 @@ def _copy_leaves(entry: dict[str, Any], product: dict[str, Any]) -> None:
 
 
 def _reports(entry: dict[str, Any], meta: "Metadata") -> tuple[str, ...]:
-    from ._registry_git_ops import _credentials_out
-
     product = meta.model_dump(mode="json")
-    out = [
+    return tuple(
         f"{field} differs from the entry's; the registry keeps its own (a registry PR changes it)"
         for field in _REPORTED
         if _get(product, field) is not None and _get(product, field) != _get(entry, field)
-    ]
-    url = meta.repository.github_url
-    if _credentials_out(url) != url.strip():
-        out.append("metadata.json holds a credential in repository.github_url; remove it from the file and revoke it")
-    return tuple(out)
+    )
 
 
 def _get(tree: dict[str, Any], dotted: str) -> Any:

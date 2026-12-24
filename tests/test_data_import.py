@@ -2134,9 +2134,12 @@ def test_an_import_that_landed_nothing_from_a_tree_git_cant_check_out_here_says_
 
 
 # --- a producer's URL is printed with its credentials taken out ------------------------------------------------------
+# A backstop: a pointer whose URL holds a credential is refused where it is read, so the pointers here hold none and
+# each function is handed the catalog's URL with one.
 
 _SECRET_URL = "https://someone:pw#9x@example.invalid/lab/producer.git"
-_OTHER_SECRET_URL = "https://someone:pw#9x@example.invalid/lab/another.git"
+_PLAIN_URL = "https://example.invalid/lab/producer.git"
+_OTHER_URL = "https://example.invalid/lab/another.git"
 
 
 def _leaked(text: str) -> list[str]:
@@ -2146,7 +2149,7 @@ def _leaked(text: str) -> list[str]:
     return [s for s in ("someone", "9x") if s in strip_userinfo(text)]
 
 
-def _secret_import(tmp_path: Path, url: str = _SECRET_URL) -> Path:
+def _plain_import(tmp_path: Path, url: str = _PLAIN_URL) -> Path:
     from tests._harness.consumer import Import, write_import
 
     return write_import(
@@ -2169,17 +2172,39 @@ def test_an_import_that_landed_nothing_names_the_producer_without_its_credential
 
     monkeypatch.setattr(GitArchiveFetcher, "checkout_at", checkout_at)
     with pytest.raises(data.UndeliverableImport) as raised:
-        data._require_deliverable(_SECRET_URL, "data/final", _secret_import(tmp_path), name="demo", force=False,
+        data._require_deliverable(_SECRET_URL, "data/final", _plain_import(tmp_path), name="demo", force=False,
                                   rev_requested=case == "undeliverable-at-a-rev")
     assert "example.invalid/lab/producer.git" in (raised.value.hint or "")
     assert _leaked(f"{raised.value}\n{raised.value.hint}") == []
 
 
-def test_another_products_import_is_named_without_either_urls_credentials(tmp_path: Path) -> None:
-    """Mutation: either URL printed as given -> red."""
+@pytest.mark.parametrize(("tracked", "rev_requested"), [(False, False), (True, True)], ids=["untracked", "at-a-rev"])
+def test_an_import_that_landed_nothing_names_the_producers_refused_url_before_anything_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tracked: bool, rev_requested: bool,
+) -> None:
+    """The rest of the tree was judged with no remote to go by. Mutations: a path the tree doesn't track gives that
+    reason instead -> red; a tree that looks fine passes at a `--rev` -> nothing raised, red."""
+    from mintd import data
+    from mintd.producer import GitArchiveFetcher
+    from tests._dvc_fixtures import write_dvc_config, write_pointer
+
+    def checkout_at(self: GitArchiveFetcher, repo: str, pin: str, dest: Path) -> None:
+        with write_dvc_config(dest).open("a", encoding="utf-8") as config:
+            config.write(f'    endpointurl = "{_SECRET_URL}"\n')
+        if tracked:
+            write_pointer(dest, "data/final", is_dir=True)
+
+    monkeypatch.setattr(GitArchiveFetcher, "checkout_at", checkout_at)
+    with pytest.raises(data.UndeliverableImport, match="the producer's .dvc/config: endpointurl of remote 'storage' "):
+        data._require_deliverable(_PLAIN_URL, "data/final", _plain_import(tmp_path), name="demo", force=False,
+                                  rev_requested=rev_requested)
+
+
+def test_another_products_import_is_named_without_the_catalog_urls_credentials(tmp_path: Path) -> None:
+    """Mutation: the catalog's URL printed as given -> red."""
     from mintd import data
 
-    pointer = _secret_import(tmp_path, _OTHER_SECRET_URL)
+    pointer = _plain_import(tmp_path, _OTHER_URL)
     with pytest.raises(data.ImportDestinationExists) as raised:
         data._refuse_unlisted_pointer(pointer, pointer.with_suffix(""), "data/final", name="demo",
                                       repo_url=_SECRET_URL, cwd=tmp_path, bumpable=True)
@@ -2187,12 +2212,12 @@ def test_another_products_import_is_named_without_either_urls_credentials(tmp_pa
     assert _leaked(str(raised.value)) == []
 
 
-def test_a_bump_over_another_products_import_names_it_without_either_urls_credentials(tmp_path: Path) -> None:
-    """Mutation: either URL printed as given -> red."""
+def test_a_bump_over_another_products_import_names_it_without_the_catalog_urls_credentials(tmp_path: Path) -> None:
+    """Mutation: the catalog's URL printed as given -> red."""
     from mintd.data import UnknownProductPath, _require_owner
 
     with pytest.raises(UnknownProductPath) as raised:
-        _require_owner(_secret_import(tmp_path, _OTHER_SECRET_URL), _SECRET_URL, name="demo", cwd=tmp_path)
+        _require_owner(_plain_import(tmp_path, _OTHER_URL), _SECRET_URL, name="demo", cwd=tmp_path)
     assert "lab/another.git, not https://example.invalid/lab/producer.git" in str(raised.value)
     assert _leaked(str(raised.value)) == []
 

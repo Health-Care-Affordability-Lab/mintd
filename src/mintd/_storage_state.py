@@ -71,9 +71,11 @@ class StorageInspection:
     # key is then the file's real path and a consumer's pull needs the version
     # ID recorded in the pointer, which is what the delivery gate checks for.
     dvc_version_aware: bool = False
-    # A ``version_aware`` or ``worktree`` dvc refuses: the remote is then never
-    # read as version-aware, and ``check`` reports this instead.
-    dvc_refused: "VersionAwareRefused | None" = None
+    # A ``version_aware`` or ``worktree`` dvc refuses (``VersionAwareRefused``): the
+    # remote is then never read as version-aware, and ``check`` reports this instead.
+    # Or a remote whose URL holds a credential (``RemoteRefused``): the config then reads
+    # as having no remote, so a caller that judges by the remote must look here too.
+    dvc_refused: MintdError | None = None
 
 
 def inspect_storage(project_path: Path) -> StorageInspection:
@@ -274,7 +276,7 @@ def _read_metadata_storage(
     )
 
 
-def _read_dvc_config(config_path: Path) -> tuple[str | None, str | None, bool, VersionAwareRefused | None]:
+def _read_dvc_config(config_path: Path) -> tuple[str | None, str | None, bool, MintdError | None]:
     """Return (default_remote_name, url, version_aware, refused) from .dvc/config.
 
     Read through ``_dvc_state``'s DVC config reader, as dvc reads it; the default is
@@ -285,14 +287,17 @@ def _read_dvc_config(config_path: Path) -> tuple[str | None, str | None, bool, V
     committed ``.dvc/config`` is read, never ``config.local``: a consumer's
     clone carries the former and not the latter, and the flag decides whether
     their pull needs an S3 version ID per file. ``refused`` is set when that flag
-    is one dvc refuses: it then reads as False, and ``check`` reports it.
+    is one dvc refuses: it then reads as False, and ``check`` reports it. It is also
+    set, with no default remote, when a remote's URL holds a credential.
     """
-    from ._dvc_state import default_remote_in, read_dvc_config_text
+    from ._dvc_state import RemoteRefused, default_remote_in, read_dvc_config_text
 
     try:
-        conf = read_dvc_config_text(config_path.read_text(encoding="utf-8"), str(config_path))
-    except (OSError, UnicodeDecodeError, MintdError):
-        return None, None, False, None  # a read-only classifier: a config dvc can't read either reads as no remote
+        conf = read_dvc_config_text(config_path.read_text(encoding="utf-8"), ".dvc/config")
+    except (OSError, UnicodeDecodeError, MintdError) as exc:
+        # a read-only classifier: a config dvc can't read either reads as no remote. So does one with a URL mintd
+        # refuses, and that is passed on.
+        return None, None, False, exc if isinstance(exc, RemoteRefused) else None
     name = default_remote_in(conf)
     section = conf["remote"].get(name) if name else None
     url = (section.get("url") or None) if section is not None else None

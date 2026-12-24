@@ -16,6 +16,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict
 
+from .errors import CREDENTIAL_FIX, MintdError, url_refusal
+
 
 class NotAnImportError(Exception):
     """Raised when a `.dvc` file has no `deps[*].repo` — it's a `dvc add` track,
@@ -50,7 +52,7 @@ class DataDependency(BaseModel):
         return cls(
             source=path,
             kind="dvc_file",
-            producer_repo=repo["url"],
+            producer_repo=_url(repo, path),
             # A null, absent or unquoted-numeric `rev_lock` is "no usable
             # pin". None of the three is a parse error, and raising any of
             # them out of `scan_imports` takes down every caller. They all
@@ -88,7 +90,7 @@ class DataDependency(BaseModel):
                 cls(
                     source=lock_path,
                     kind="dvc_lock_stage",
-                    producer_repo=repo["url"],
+                    producer_repo=_url(repo, lock_path),
                     contract_pin=_pin(repo),  # see `from_dvc_file`
                     output_path="",
                     local_path=dep.get("path", ""),
@@ -150,6 +152,15 @@ def _pin(repo: dict[str, Any]) -> str:
     is refused rather than coerced."""
     value = repo.get("rev_lock")
     return value if isinstance(value, str) else ""
+
+
+def _url(repo: dict[str, Any], source: Path) -> str:
+    """The producer URL an import records, refused when it holds a credential. Never as a ValueError or a
+    NotAnImportError: `_dvc_ops._import_urls` skips those and lets dvc run, which would use the URL."""
+    url: str = repo["url"]
+    if isinstance(url, str) and (why := url_refusal(url)):
+        raise MintdError(f"{source}: the import's repo url {why}", hint=CREDENTIAL_FIX)
+    return url
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:

@@ -31,7 +31,7 @@ def _dvc_reads(real_dvc, root: Path, key: str, *level: str) -> str:
 @pytest.mark.parametrize(("config", "local", "key", "want"), [
     pytest.param(f'{R}    url = "s3://b/p"\n', None, "url", "s3://b/p", id="a-quoted-value"),
     pytest.param(f"{R}    url = s3://b/p  # the lab bucket\n", None, "url", "s3://b/p", id="an-inline-comment"),
-    pytest.param(f"{R}    url = s3://b/p ; kept\n", None, "url", "s3://b/p ; kept", id="a-semicolon-is-no-comment"),
+    pytest.param(f"{R}    url = s3://b/p\n    profile = lab ; kept\n", None, "profile", "lab ; kept", id="a-semicolon-is-no-comment"),
     pytest.param(f"{R}    url = s3://b/50%\n", None, "url", "s3://b/50%", id="a-lone-percent"),
     pytest.param(f"{R}    URL = s3://b/p\n", None, "url", "s3://b/p", id="an-uppercase-key"),
     pytest.param('[remote "storage"]\n    url = s3://b/p\n', None, "url", "s3://b/p", id="a-double-quoted-header"),
@@ -220,6 +220,17 @@ def test_two_remotes_and_no_default_give_the_storage_check_no_remote(tmp_path: P
     from mintd._storage_state import _read_dvc_config
 
     (tmp_path / "config").write_text(f"{R}    url = s3://b/p\n['remote \"other\"']\n    url = s3://o/p\n")
+    assert _read_dvc_config(tmp_path / "config") == (None, None, False, None)
+
+
+@pytest.mark.parametrize("text", [None, "[core\n"], ids=["missing", "one-dvc-cant-read"])
+def test_the_storage_check_passes_on_no_refusal_for_a_config_it_cannot_read(tmp_path: Path, text: str | None) -> None:
+    """`check` and `data import` tell the user to fix what it passes on. Mutations that must redden this: pass on every
+    error -> the missing file's; every `MintdError` -> the one dvc can't read either."""
+    from mintd._storage_state import _read_dvc_config
+
+    if text is not None:
+        (tmp_path / "config").write_text(text)
     assert _read_dvc_config(tmp_path / "config") == (None, None, False, None)
 
 

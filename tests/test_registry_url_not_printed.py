@@ -1,4 +1,5 @@
-"""A `registry_url` can carry a token. What mintd prints of it, under `-v` and in its hints and errors, never does.
+"""A registry's URL can carry a token: mintd refuses one in the config, and what it prints of any URL it is handed,
+under `-v` and in its hints and errors, never shows one.
 
 The token here holds a `#`: a URL a user can save, and mintd then printed (a `,` reaches the host as typed, while curl
 refuses a raw `#` or `?`; here `insteadOf` gives git a local registry). The print-time backstop (`strip_userinfo`)
@@ -7,6 +8,7 @@ last "@" before the path, as git reads it."""
 
 from __future__ import annotations
 
+import logging
 import shlex
 import shutil
 from pathlib import Path
@@ -20,16 +22,20 @@ URL = "https://someone:made#up-token@example.invalid/lab/registry.git"
 MINIMAL = Path(__file__).parent / "fixtures" / "metadata_v2_minimal.json"
 
 
+PLAIN = "https://example.invalid/lab/registry.git"
+
+
 def _configure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: Path) -> Path:
-    """The config names `URL`, and git fetches it from ``registry``, as a user's own `insteadOf` would."""
+    """The config names `PLAIN`, and git fetches it and `URL` from ``registry``, as a user's own `insteadOf` would."""
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     cache_dir = tmp_path / "cache"
-    (config_dir / "config.yaml").write_text(f"registry_url: '{URL}'\ncache_dir: '{cache_dir}'\n", encoding="utf-8")
+    (config_dir / "config.yaml").write_text(f"registry_url: '{PLAIN}'\ncache_dir: '{cache_dir}'\n", encoding="utf-8")
     monkeypatch.setenv("MINTD_CONFIG_DIR", str(config_dir))
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{registry.as_uri()}.insteadOf")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", URL)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    for n, url in enumerate((URL, PLAIN)):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{n}", f"url.{registry.as_uri()}.insteadOf")
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{n}", url)
     return cache_dir
 
 
@@ -38,24 +44,28 @@ def _no_credentials(text: str) -> None:
 
 
 @pytest.mark.parametrize("reachable", [True, False], ids=["clone-works", "clone-fails"])
-def test_verbose_output_and_a_failed_clone_never_print_the_token(
-    reachable: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+def test_a_clone_of_a_url_with_a_token_never_logs_or_reports_it(
+    reachable: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     remote_registry_empty: Path,
 ) -> None:
-    """`-v` prints the resolved `registry_url` and each command mintd runs, the registry's `git clone` included; a
-    clone that fails prints the command in its error. Mutations: the `-v` line, the argv line or the git error's
-    command printed as given."""
+    """The config refuses such a URL, so the registry client is handed it directly, as a backstop: `-v` logs each
+    command mintd runs, and a clone that fails names the command in its error. Mutations: the argv line or the git
+    error's command printed as given."""
+    from mintd._registry_git_ops import GitOpError, SubprocessRegistryGitOps
+
     _configure(tmp_path, monkeypatch, remote_registry_empty if reachable else tmp_path / "no-registry")
+    caplog.set_level(logging.DEBUG)
+    failed = ""
+    try:
+        SubprocessRegistryGitOps().clone(URL, tmp_path / "clone")
+    except GitOpError as exc:
+        failed = str(exc)
 
-    rc = cli.main(["-v", "data", "clone", "no-such-product"])
-
-    err = capsys.readouterr().err
-    assert rc != 0
-    assert "resolved registry_url=https://example.invalid/lab/registry.git" in err
-    assert "subprocess argv: git" in err and "clone" in err
+    assert bool(failed) is not reachable
+    assert "subprocess argv: git" in caplog.text and "clone" in caplog.text
     if not reachable:
-        assert "git command failed: git" in err
-    _no_credentials(err)
+        assert "git command failed: git" in failed
+    _no_credentials(caplog.text + failed)
 
 
 def test_the_branch_taken_hint_deletes_it_without_printing_the_token(

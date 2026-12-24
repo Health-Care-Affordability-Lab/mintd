@@ -273,28 +273,37 @@ def test_no_key_secret_or_token_is_printed(aws: Path, tmp_path: Path, monkeypatc
         assert secret not in out.out + out.err
 
 
+@pytest.mark.parametrize("endpoint", ["http://user:pass@s3.example.com", "https://s3.example.com?token=pass",
+                                      "user:pass@s3.example.com"])
 @pytest.mark.parametrize("json_out", [False, True])
-def test_a_url_with_credentials_in_a_step_is_printed_without_them(
-    aws: Path, tmp_path: Path, monkeypatch, capsys, s3_server, json_out: bool,
+def test_an_endpoint_holding_a_credential_fails_the_schema_step(
+    aws: Path, tmp_path: Path, monkeypatch, capsys, endpoint: str, json_out: bool,
 ) -> None:
-    """An endpoint written with a user and password: the s3 step's message
-    names it. Mutation: print the text without strip_userinfo -> red."""
+    """The config is refused where it is read, so no later step sees the endpoint, and no part of it is printed.
+    Mutations: drop `storage_endpoint` from Config's validator -> the steps run and name the host, red; drop the
+    schema step's hint -> the fix line is gone, red."""
     _env_keys(monkeypatch)
-    host = s3_server.endpoint.removeprefix("http://")
-    path = _config(tmp_path, f"storage_endpoint: http://user:pass@{host}\nstorage_bucket_prefix: no-such-bucket\n")
-    cli.main([*(["--json"] if json_out else []), "config", "validate", "--path", str(path)])
-    out = capsys.readouterr().out
-    assert "user:pass" not in out and host in out
+    path = _config(tmp_path, f"storage_endpoint: '{endpoint}'\nstorage_bucket_prefix: no-such-bucket\n")
+    assert cli.main([*(["--json"] if json_out else []), "config", "validate", "--path", str(path)]) == 1
+    out = capsys.readouterr()
+    assert "pass" not in out.out + out.err and "s3.example.com" not in out.out + out.err
+    assert "storage_endpoint: holds a credential" in out.out and str(path) in out.out.replace("\\\\", "\\")
+    assert out.out.count("edit the URL in that file, then revoke the credential") == 1  # the fix, under the step
+
+
+def _bucket_step(endpoint: str):
+    """The s3 step for ``endpoint``, asked directly: the backstop for an endpoint no config that loads can hold."""
+    from mintd import config_ops
+
+    session, _ = _s3.load_credentials({}, None)
+    return config_ops._check_bucket("example-lab-data", session, None, endpoint)
 
 
 @pytest.mark.parametrize("password", ["p@SEKRET", "p#SEKRET", "p?SEKRET"])
-@pytest.mark.parametrize("json_out", [False, True])
-def test_the_endpoint_is_named_without_its_credentials(
-    aws: Path, tmp_path: Path, monkeypatch, capsys, password: str, json_out: bool,
-) -> None:
-    """A password holding "@", "#" or "?" stops strip_userinfo's regex, so the s3 step's "via" and the success
-    line printed it. The bucket answers through a stub: botocore itself refuses such an endpoint, in its own
-    words. Mutations: name the endpoint without `shown` in the s3 step -> red; in the success line -> red."""
+def test_the_endpoint_is_named_without_its_credentials(aws: Path, monkeypatch, password: str) -> None:
+    """A password holding "@", "#" or "?" stops strip_userinfo's regex, so the s3 step's "via" printed it. The
+    bucket answers through a stub: botocore itself refuses such an endpoint, in its own words.
+    Mutation: name the endpoint without `shown` in the s3 step -> red."""
     _env_keys(monkeypatch)
 
     class _Bucket:
@@ -302,12 +311,8 @@ def test_the_endpoint_is_named_without_its_credentials(
             return {}
 
     monkeypatch.setattr(_s3, "create_client", lambda *a, **k: _Bucket())
-    path = _config(tmp_path, f"storage_endpoint: 'https://user:{password}@s3.example.com'\n"
-                             "storage_bucket_prefix: example-lab-data\n")
-    assert cli.main([*(["--json"] if json_out else []), "config", "validate", "--path", str(path)]) == 0
-    out = capsys.readouterr()
-    assert "SEKRET" not in out.out + out.err and "via https://s3.example.com" in out.out
-    assert json_out or "via https://s3.example.com (profile" in out.err
+    step = _bucket_step(f"https://user:{password}@s3.example.com")
+    assert step.status == "ok" and "SEKRET" not in step.message and "via https://s3.example.com" in step.message
 
 
 @pytest.mark.parametrize(("endpoint", "said"), [
@@ -318,13 +323,12 @@ def test_the_endpoint_is_named_without_its_credentials(
     ("HTTP://user:p@SEKRET@{host}", 'head_bucket: EndpointConnectionError: Could not connect to the endpoint URL: "HTTP://{host}/'),
     ("user:p#SEKRET@{host}", "failed to create S3 client: ValueError: Invalid endpoint: user@{host}"),
 ])
-@pytest.mark.parametrize("json_out", [False, True])
 def test_botocores_own_error_names_the_endpoint_without_its_credentials(
-    aws: Path, tmp_path: Path, monkeypatch, capsys, endpoint: str, said: str, json_out: bool,
+    aws: Path, monkeypatch, endpoint: str, said: str,
 ) -> None:
     """A real client, no stub: botocore refuses an endpoint whose password holds "#" (before any request), can't
     reach one at a closed port, or won't build a client for one with no scheme, and its message names the endpoint
-    as configured, its scheme lower-cased. Mutations: print the exception without `said` in the client line, or in
+    as given, its scheme lower-cased. Mutations: print the exception without `said` in the client line, or in
     either head_bucket line -> red; match the endpoint case by case -> the upper-case scheme red; a plain
     replacement string in place of the function (`\\d` read as an escape) -> the backslash red."""
     import socket
@@ -334,12 +338,9 @@ def test_botocores_own_error_names_the_endpoint_without_its_credentials(
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         host = f"127.0.0.1:{s.getsockname()[1]}"  # closed once the socket is
-    path = _config(tmp_path, f"storage_endpoint: '{endpoint.format(host=host)}'\nstorage_bucket_prefix: example-lab-data\n")
-    assert cli.main([*(["--json"] if json_out else []), "config", "validate", "--path", str(path)]) == 1
-    out = capsys.readouterr()
-    assert "SEKRET" not in out.out + out.err
-    step = json.loads(out.out)["s3"]["message"] if json_out else out.out
-    assert said.format(host=host) in step
+    step = _bucket_step(endpoint.format(host=host))
+    assert step.status == "fail" and "SEKRET" not in step.message
+    assert said.format(host=host) in step.message
 
 
 @pytest.mark.parametrize(("prefix", "flag"), [

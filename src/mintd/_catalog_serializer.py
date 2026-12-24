@@ -14,7 +14,8 @@ from __future__ import annotations
 import yaml
 from pydantic import ValidationError
 
-from .catalog import CatalogEntry, CatalogEntryInvalid
+from .catalog import CatalogEntry, CatalogEntryInvalid, CatalogEntryRefused
+from .errors import url_refusal
 from .model import Metadata
 
 
@@ -38,7 +39,11 @@ def deserialize(yaml_text: str, *, source: object = None) -> CatalogEntry:
     """
     try:
         raw = yaml.safe_load(yaml_text) or {}
-        return CatalogEntry.model_validate(raw)
+        entry = CatalogEntry.model_validate(raw)
     except (yaml.YAMLError, ValidationError) as e:
         where = f" ({source})" if source is not None else ""
         raise CatalogEntryInvalid(f"catalog entry is unreadable{where}: {e}") from e
+    # By hand, never as a pydantic validator: the `except` above prints `{e}`, which holds the value.
+    if why := url_refusal(entry.repo_url):
+        raise CatalogEntryRefused(f"{source or 'catalog entry'}: repository.github_url {why}")
+    return entry

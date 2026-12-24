@@ -21,9 +21,9 @@ import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ._atomic import _atomic_write_text
-from ._config import Config, ConfigError, Timeouts, _default_config_path, _plain_errors
+from ._config import Config, ConfigError, Timeouts, _default_config_path, _invalid, _plain_errors
 from ._registry_git_ops import _credentials_out
-from .errors import strip_userinfo
+from .errors import strip_userinfo, url_refusal
 
 
 # ---------------------------------------------------------------------------
@@ -38,8 +38,9 @@ def _resolve_path(path: Path | None) -> Path:
 def _atomic_write_yaml(path: Path, content: str) -> None:
     """Write ``content`` to ``path`` atomically, creating ``path.parent``.
 
-    The file is 0600, and a folder this makes is 0700: a ``registry_url`` can
-    carry a token, which another account on a shared machine could read. A
+    The file is 0600, and a folder this makes is 0700: a file written by an
+    older mintd can hold a token in ``registry_url``, which another account
+    on a shared machine could read. A
     folder that was there keeps its mode, as ``MINTD_CONFIG_DIR`` may name one
     the user shares. Windows has no such modes: there the file takes its
     folder's access rules, which under the user's profile admit only the user,
@@ -141,9 +142,9 @@ def render_config(config: Config, *, json_out: bool = False, for_display: bool =
     could paste back through ``--from FILE``. ``mode="json"`` ensures
     ``Path`` values serialize as strings (matters for both YAML and JSON
     paths through ``yaml.safe_dump``). ``for_display`` passes each value
-    through ``shown``: for printing only, as the file must keep a URL's
-    credentials. What ``config show`` and setup's echo print is rendered so,
-    so pasting it back through ``--from FILE`` saves each URL without them.
+    through ``shown``, for printing only: a backstop, since a config that
+    loads holds no URL with a credential. ``config show`` and setup's echo
+    print this rendering.
     """
     import json
 
@@ -162,12 +163,12 @@ def render_config(config: Config, *, json_out: bool = False, for_display: bool =
 # ---------------------------------------------------------------------------
 
 
-def _validate_data(data: dict) -> Config:
+def _validate_data(data: dict, source: object) -> Config:
     _check_unknown_keys(data)
     try:
         return Config.model_validate(data)
     except ValidationError as e:
-        raise ConfigError(f"invalid config: {_plain_errors(e)}") from e
+        raise _invalid(f"invalid config in {source}", e) from e
 
 
 _SET_KEYS = [*(k for k in Config.model_fields if k != "timeouts"), *(f"timeouts.{p}" for p in Timeouts.model_fields)]
@@ -213,7 +214,7 @@ def apply_set_updates(
         data["timeouts"] = timeouts
     try:
         _refuse_dropping(path, data)
-        config = _validate_data(data)
+        config = _validate_data(data, path)
     except ConfigError as e:
         if any(key == "timeouts" for key, _ in updates):  # keep the error's own hint (a v1 file's) above this one
             parts = "set its parts: --set timeouts.fast=… or --set timeouts.transfer=…"
@@ -247,7 +248,7 @@ def apply_from_file(
             raw = Path(source).read_bytes()
         except FileNotFoundError as e:
             raise ConfigError(f"--from FILE not found: {source}") from e
-    config = _validate_data(_config_mapping(raw, "stdin" if source is None else source))
+    config = _validate_data(_config_mapping(raw, "stdin" if source is None else source), source or "stdin")
     if write:
         _atomic_write_yaml(target, render_config(config))
     return config
@@ -317,7 +318,7 @@ def validate_config(
         config = Config.load(path)
     except ConfigError as e:
         return [
-            ValidationStep(name="schema", status="fail", message=str(e)),
+            ValidationStep(name="schema", status="fail", message=str(e), hint=e.hint),
             ValidationStep(name="aws_profile", status="skipped", message="schema failed"),
             ValidationStep(name="s3", status="skipped", message="schema failed"),
         ]
@@ -446,6 +447,8 @@ def _prompt_field(name: str, current: object, *, prompt_fn=input) -> str:
     so tests can monkeypatch ``prompt_fn``.
     """
     current_display = "(unset)" if current is None else shown(current)
+    if name in ("registry_url", "storage_endpoint") and url_refusal(str(current)):
+        current_display = "(not shown: it may hold a credential)"  # `shown` leaves a query or a fragment in
     return prompt_fn(f"  {name} [{current_display}]: ").strip()
 
 
@@ -461,10 +464,6 @@ def _ask(label: str, description: str | None, current: object, check, *, prompt_
     print(f"  {description}")
     for _ in range(_TRIES):
         raw = _prompt_field(label, current, prompt_fn=prompt_fn)
-        if raw and current is not None and raw == shown(current) != str(current):
-            # The masked text typed back: most likely "no change", and saving it would drop the token unseen.
-            print(f"  kept the credentials saved in {label}; to drop them: mintd config setup --set {label}={raw}")
-            raw = ""
         value = current if raw == "" else raw
         if value is None:
             return None
@@ -588,7 +587,7 @@ def interactive_setup(
     except (KeyboardInterrupt, EOFError) as e:
         raise ConfigError("interactive setup aborted") from e
 
-    config = _validate_data(data)
+    config = _validate_data(data, path)
     if write:
         _atomic_write_yaml(path, render_config(config))
 

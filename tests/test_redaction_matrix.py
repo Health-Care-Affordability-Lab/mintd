@@ -6,6 +6,10 @@ shows the token on main is a strict xfail whose reason says what a user would se
 the path is fixed, and the marker goes then. A cell only counts if the URL got as far as the path's output, so each
 also checks for the URL's host, unless its `Sink` says why that path names no URL today.
 
+A command refuses a URL that holds a credential where it reads it, so its cells pass by that refusal, which counts
+as reaching the URL. The functions are handed the URL directly and are the backstop behind that: their cells that
+still show a token stay marked.
+
 Not here: a token in the URL's path. `https://host/TOKEN/lab/repo.git` reads the same as a repository in a nested
 group, so no rule could keep it out without refusing real URLs."""
 
@@ -393,22 +397,19 @@ PURE = [
 ]
 
 COMMANDS = [
-    Sink("-v on a registry clone that fails", _verbose_registry_clone_fails, "slash port_like query fragment"),
-    Sink("-v on a registry clone that works", _verbose_registry_clone_works, "slash port_like query fragment"),
+    Sink("-v on a registry clone that fails", _verbose_registry_clone_fails),
+    Sink("-v on a registry clone that works", _verbose_registry_clone_works),
     Sink("register's hint when the branch is taken", _register_branch_taken,
          silent="the hint names no URL today; the cells are here for the day it names the registry"),
-    Sink("config show", _config_show, "slash port_like query fragment"),
-    Sink("init enclave, in what it prints and writes", _init_enclave, "slash port_like query fragment"),
-    Sink("data clone of a product that can't be reached", _clone_producer_unreachable,
-         "slash port_like query fragment"),
-    Sink("data import of a product that can't be reached", _import_producer_unreachable,
-         "slash port_like query fragment"),
-    Sink("registry rebuild on a product that can't be reached", _rebuild_unreachable, "slash port_like query fragment"),
-    Sink("register, in what it prints or sends to the registry", _register_sends_to_the_registry,
-         ALL),
-    Sink("check's line for an import, plain and --json", _check_an_import, "slash port_like query fragment"),
-    Sink("enclave add of a product that can't be reached", _enclave_add, "slash port_like query fragment"),
-    Sink("data list --imported, plain and --json", _list_imports, "at hash slash port_like query fragment"),
+    Sink("config show", _config_show),
+    Sink("init enclave, in what it prints and writes", _init_enclave),
+    Sink("data clone of a product that can't be reached", _clone_producer_unreachable),
+    Sink("data import of a product that can't be reached", _import_producer_unreachable),
+    Sink("registry rebuild on a product that can't be reached", _rebuild_unreachable),
+    Sink("register, in what it prints or sends to the registry", _register_sends_to_the_registry),
+    Sink("check's line for an import, plain and --json", _check_an_import),
+    Sink("enclave add of a product that can't be reached", _enclave_add),
+    Sink("data list --imported, plain and --json", _list_imports),
 ]
 
 
@@ -433,7 +434,8 @@ def _token_lines(token: str, out: str) -> str:
 def _check(sink: Sink, form: Form, out: str) -> None:
     assert not _token_lines(form.token, out), _token_lines(form.token, out)
     assert "Traceback" not in out, out
-    assert sink.silent or "example.invalid" in out, f"the URL never reached this path:\n{out}"
+    reached = "example.invalid" in out or "holds a credential" in out  # printed without its token, or refused
+    assert sink.silent or reached, f"the URL never reached this path:\n{out}"
 
 
 @pytest.mark.parametrize(("sink", "form"), _cells(PURE, FORMS))
@@ -452,15 +454,13 @@ def test_no_command_prints_or_writes_a_urls_token(
 def test_a_token_taken_out_of_registry_url_leaves_the_registry_clone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], request: pytest.FixtureRequest,
 ) -> None:
-    """A token is retired by giving `registry_url` a new one. git keeps the clone's URL in the clone's own config, so
-    the next command has to put the new URL there: the new token is the one in use, and the old one is gone."""
+    """A token is retired by giving `registry_url` a URL without one. git keeps the clone's URL in the clone's own
+    config, so the next command has to put the new URL there, and the old token is gone."""
     env = Env(tmp_path, monkeypatch, capsys, request)
-    old, new = _BY_ID["password"].url(), _BY_ID["user"].url()
-    redirects = {old: env.registry, new: env.registry}
-    cache = env.configure(old, redirects=redirects)
-    assert "synced" in env.run("registry", "sync")
+    old, new = _BY_ID["password"].url(), "https://example.invalid/lab/registry.git"
+    cache = env.configure(new, redirects={old: env.registry, new: env.registry})
+    _git(["clone", old, str(cache / "registry")], cwd=tmp_path)  # as an older mintd, which took such a URL, left it
 
-    env.configure(new, redirects=redirects)
     assert "synced" in env.run("registry", "sync")
 
     assert _git(["config", "--get", "remote.origin.url"], cwd=cache / "registry").strip() == new

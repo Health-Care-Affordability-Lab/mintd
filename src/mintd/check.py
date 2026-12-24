@@ -44,7 +44,7 @@ from pydantic import ValidationError
 
 # `_dvc_state` imports no mintd module but the leaf `errors`; `_cache_ops` imports `_dvc_state`,
 # so this module must never import `_cache_ops` at module level.
-from ._dvc_state import Delivery, DeliveryState, _all_dvc_outs, abbreviate, delivery, path_covers
+from ._dvc_state import Delivery, DeliveryState, RemoteRefused, _all_dvc_outs, abbreviate, delivery, path_covers
 from ._pin_proof import Scope, unlisted_on_disk
 from ._push_verify import pushed_lockfiles
 from ._dvc_state import (
@@ -62,8 +62,8 @@ from ._dvc_state import (
 from ._paths import windows_refuses
 from ._registry_git_ops import GitOpError, RegistryGitOps, _credentials_out, specific_hint
 from ._s3 import create_client as _create_s3_client  # the S3 boundary: tests stand a client in here
-from .catalog import CatalogClient, CatalogNotFound
-from .errors import MintdError, unreachable_repo_hint
+from .catalog import CatalogClient, CatalogEntryRefused, CatalogNotFound
+from .errors import CREDENTIAL_FIX, MintdError, unreachable_repo_hint, url_refusal
 from .imports import DataDependency, scan_imports
 from .model import Metadata
 from .producer import FetchError, Fetcher, GitArchiveFetcher, ProducerError, ProducerView
@@ -329,7 +329,9 @@ def _producer_findings(project_path: Path, git_ops: RegistryGitOps | None = None
     # Slice 30: storage drift detection. Runs even when Pydantic validation
     # failed above — drift is independent of metadata-schema validity.
     inspection = inspect_storage(project_path)
-    if inspection.state not in (StorageState.FRESH, StorageState.INITIALIZED):
+    # A config with a URL mintd refuses reads as having no remote: that is no drift, and the refusal is said below.
+    if (inspection.state not in (StorageState.FRESH, StorageState.INITIALIZED)
+            and not isinstance(inspection.dvc_refused, RemoteRefused)):
         kind_map: dict[StorageState, Any] = {
             StorageState.PARTIAL_META_ONLY: "storage_partial_meta_only",
             StorageState.PARTIAL_DVC_ONLY: "storage_partial_dvc_only",
@@ -398,8 +400,9 @@ def _producer_findings(project_path: Path, git_ops: RegistryGitOps | None = None
                                                 remote=inspection.dvc_remote_name or "")
                 except MintdError as exc:  # .dvc/config or config.local dvc can't read: one finding, and go on
                     unlisted = []
-                    findings.append(CheckFinding(severity="error", section="producer", kind="dvc_state_unreadable",
-                                                 message=str(exc), hint=exc.hint))
+                    if not str(exc).startswith(f"{inspection.dvc_config_path}: "):  # a URL in .dvc/config: said above
+                        findings.append(CheckFinding(severity="error", section="producer", kind="dvc_state_unreadable",
+                                                     message=str(exc), hint=exc.hint))
                 findings.extend(
                     CheckFinding(
                         severity="error",
@@ -484,7 +487,19 @@ def _check_repository_identity(meta: Metadata, metadata_path: Path) -> list[Chec
     against such a catalog entry exits 1. Presence only -- the derived
     `{org}/{full_name}` shape is a scaffold default a human may legitimately
     override (e.g. a catalog entry whose repo name differs from its catalog name).
+
+    A URL that `register` would send to the registry and that holds a
+    credential is an error here, which stops `register` and `release` before
+    they write. Not a validator on the model: `ProducerView.at` reads
+    metadata.json at old pins, which nobody can edit, and `producer.py` and
+    `init.py` print a whole ValidationError, value included.
     """
+    urls = {"repository.github_url": meta.repository.github_url, "repository.mirror.url": meta.repository.mirror.url,
+            "storage.endpoint": meta.storage.endpoint if meta.storage else ""}
+    if refused := [CheckFinding(severity="error", section="producer", message=f"{field} {why}", field_path=field,
+                                source=metadata_path, kind="metadata_invalid", hint=CREDENTIAL_FIX)
+                   for field, url in urls.items() if (why := url_refusal(url))]:
+        return refused
     if meta.repository.github_url.strip():
         return []
     return [
@@ -1623,7 +1638,7 @@ def _consumer_findings_from_enclave_manifest(
 
         try:
             repo_url = _resolve_approved_product_url(client, ap)
-        except (ValueError, CatalogNotFound, GitOpError) as e:
+        except (ValueError, CatalogNotFound, CatalogEntryRefused, GitOpError) as e:
             # A GitOpError means the catalog read itself failed — the cache is
             # cloned/refreshed on every fetch. That is a documented path, not a
             # traceback, and since plain `check` resolves a client too, every
@@ -1636,14 +1651,14 @@ def _consumer_findings_from_enclave_manifest(
                     f"cannot read the catalog to resolve producer URL for "
                     f"{ap.repo}: {_git_error_summary(e)}"
                 )
-                hint = specific_hint(e) or (
+                hint: str | None = specific_hint(e) or (
                     "check your network and `registry_url` in "
                     "~/.config/mintd/config.yaml; if both are fine, delete the "
                     "local registry cache (~/.cache/mintd/registry by default) "
                     "and retry"
                 )
             else:
-                message, hint = str(e), None
+                message, hint = str(e), getattr(e, "hint", None)  # a refused entry says how to fix it
             findings.append(
                 CheckFinding(
                     severity="error",
