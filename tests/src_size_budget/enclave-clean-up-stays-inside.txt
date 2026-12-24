@@ -1,1 +1,0 @@
-+6: enclave pull stops at a product's folder or version folder that is a link out of downloads/, and removes nothing through one

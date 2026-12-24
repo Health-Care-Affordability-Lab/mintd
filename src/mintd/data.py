@@ -484,7 +484,7 @@ def import_product(
 
 
 def _require_deliverable(
-    repo_url: str, path: str, pointer: Path, *, name: str, force: bool, rev_requested: bool, retry: str | None = None,
+    repo_url: str, path: str, pointer: Path, *, name: str, force: bool = False, rev_requested: bool, retry: str | None = None,
 ) -> None:
     """dvc exited 0 and landed no file for ``path``. Raise unless the
     producer's tree at the pin dvc recorded can deliver it empty (an empty

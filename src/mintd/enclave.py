@@ -310,14 +310,19 @@ def _diff_transferred(existing: list[TransferredItem], current: list[Transferred
         changed.extend(range(len(current), len(existing)))
     return changed
 
+def _is_whole_repo(path: str) -> bool:
+    """True for a path no pull can land. A pull lands an output under the last
+    name in its path. `.`, `./` and an empty path have none, and the `..` that
+    ends `data/..` is not one: dvc would write outside `_staging`, over the
+    repo's good copies. `../data/o1` ends in a name, and lands."""
+    return Path(path).name in ("", "..")
+
+
 def _refuse_whole_repos(subscriptions: list[tuple[str, str | None]]) -> None:
-    """Raise for a (repo, source_path) that no pull can land. A pull lands an
-    output under the last name in its path. `.`, `./` and an empty path have
-    none, and the `..` that ends `data/..` is not one: dvc would write outside
-    `_staging`, over the repo's good copies. `../data/o1` ends in a name, and
-    lands."""
+    """Raise for a (repo, source_path), typed or in the manifest, that is a whole
+    repo. What the producer declares is `_declared_outputs`'s to check."""
     for repo, path in subscriptions:
-        if path is not None and Path(path).name in ("", ".."):
+        if path is not None and _is_whole_repo(path):
             raise MintdError(f"{path!r} is not one output of {repo!r}; for every declared one: mintd enclave add {repo} --all",
                              hint=f"if the manifest has it, drop it first: mintd enclave remove {repo} --source-path {path!r}")
 
@@ -371,8 +376,8 @@ def enclave_add(
     elif pin is None:
         factory = producer_view_factory or ProducerView.at_head
         head_view, resolved_pin = factory(repo_url)
-        if source_path is None and not all_:
-            head_view.primary_or_raise()
+        if source_path is None:
+            _declared_outputs(head_view, name, resolved_pin, all_)
     else:
         resolved_pin = pin
     new_ap = ApprovedProduct(
@@ -615,7 +620,11 @@ def enclave_pull(
             repo_url = entry.repo_url
             if not repo_url:
                 raise ValueError(f"catalog entry {ap.repo!r} has no repository.github_url")
-            outputs = _resolve_outputs(ap, repo_url, factory)
+            # What to run once the producer has repaired what this pin can't land.
+            # `--force`: a repair may change no byte, and a plain bump sees none.
+            retry = f"'mintd enclave bump {ap.repo} --force' and 'mintd enclave pull {ap.repo}'"
+            outputs = [ap.source_path] if ap.source_path is not None else _declared_outputs(
+                factory(repo_url, ap.pin), ap.repo, ap.pin, ap.all, retry)
             for output in outputs:
                 # Two rows of one repo can resolve to the same output
                 # (`--source-path x` beside `--all`). written_this_run stops one
@@ -648,8 +657,7 @@ def enclave_pull(
                 # deliver. Judged as `data import` judges it, before the old
                 # copy moves aside and before any row changes.
                 if not (dest.is_file() or any(p.is_file() for p in dest.rglob("*"))):
-                    _require_deliverable(repo_url, output, dvc_path, name=ap.repo, force=force, rev_requested=False,
-                                         retry=f"'mintd enclave bump {ap.repo}' and 'mintd enclave pull {ap.repo}'")
+                    _require_deliverable(repo_url, output, dvc_path, name=ap.repo, rev_requested=False, retry=retry)
                 artifact_pin = _read_artifact_pin(dvc_path)
                 target_dir = _in_downloads(downloads_root, downloads_root / ap.repo / f"{artifact_pin[:7]}-{today_iso}")
                 # Outputs with the same bytes share this folder, so even --force
@@ -824,26 +832,27 @@ def _output_name(d: DownloadedItem) -> str:
 
 def _row_entries(downloads_root: Path, d: DownloadedItem) -> list[Path]:
     """What holds a row's own output in its version folder: the entries whose
-    name `_output_name` matches, or else the one the disk finds under the row's
-    name, as macOS and Windows ignore case. A whole-repo row (`.`) has no name,
-    so every entry is its own. None when the output is missing, or a broken link."""
+    name `_output_name` matches, or else, on a disk that finds the row's name
+    anyway, as macOS and Windows ignore case, the one that differs only in case.
+    The name decides, not what an entry leads to: a removed output can be a link
+    to the kept one. A whole-repo row (`.`) has no name, so every entry is its
+    own. None when the output is missing, or a broken link."""
     vf, own = _row_download_dir(downloads_root, d), Path(d.output.rstrip("/")).name
-    there = list(vf.iterdir()) if vf.is_dir() else []
-    return [e for e in there if unicodedata.normalize("NFC", e.name) == _output_name(d) and e.exists()] or [
-        e for e in there if not own or ((vf / own).exists() and e.exists() and e.samefile(vf / own))]
+    there = {e: unicodedata.normalize("NFC", e.name) for e in vf.iterdir()} if vf.is_dir() else {}
+    return [e for e, name in there.items() if name == _output_name(d) and e.exists()] or [
+        e for e, name in there.items() if not own or (name.casefold() == _output_name(d).casefold() and (vf / own).exists())]
 
 
 def _copy_only_what_rows_name(downloads_root: Path, folder: Path, dest: Path, rows: list[DownloadedItem]) -> None:
     """Copy a version folder into a transfer with only the outputs `rows` name in
     it. The rest stays behind: the copy of an output whose row is gone, or a
-    file put there by hand.
+    file or link put there by hand, wherever the link leads.
 
     Links are copied as links, so `pack`'s link check sees them; followed, a
-    link to `/etc/passwd` would be packed as a plain file. One that leads out of
-    the folder goes along even if no row names it, for that check to judge."""
-    named = {e for d in rows if _row_download_dir(downloads_root, d) == folder for e in _row_entries(downloads_root, d)}
-    left = [e.name for e in folder.iterdir() if e not in named and inside(folder, e, read="follow", root_ok=True)]
-    shutil.copytree(folder, dest, symlinks=True, ignore=lambda at, _: left if Path(at) == folder else [])
+    link to `/etc/passwd` would be packed as a plain file. That check asks only
+    whether a link leaves the whole transfer, so one to another product passes."""
+    named = {e.name for d in rows if _row_download_dir(downloads_root, d) == folder for e in _row_entries(downloads_root, d)}
+    shutil.copytree(folder, dest, symlinks=True, ignore=lambda at, names: set(names) - named if Path(at) == folder else ())
     for p in dest.rglob("*"):  # a link that ships may lead to what stayed behind
         if p.is_symlink() and (to := inside(dest, p, read="follow")) and not p.exists() and (folder / to).exists():
             raise InvalidTransferManifest(f"{folder / p.relative_to(dest)} is a link to {folder / to}, "
@@ -871,17 +880,17 @@ def missing_downloads(
         if (repo is None or d.repo == repo) and not _row_entries(root, d)
     ]
 
-def _resolve_outputs(
-    ap: ApprovedProduct,
-    repo_url: str,
-    factory: Callable[[str, str], ProducerView],
-) -> list[str]:
-    if ap.source_path is not None:
-        return [ap.source_path]
-    view = factory(repo_url, ap.pin)
-    if ap.all:
-        return view.output_paths()
-    return [view.primary_or_raise()]
+def _declared_outputs(view: ProducerView, repo: str, pin: str, all_: bool, retry: str = "run this again") -> list[str]:
+    """What an `--all` or a bare subscription stands for at `pin`: each output
+    the producer's metadata.json declares, or its primary. Raises if one is a
+    whole repo, before any is fetched. The user has nothing to correct, so the
+    words say who has, and what to `retry` after that."""
+    outputs = view.output_paths() if all_ else [view.primary_or_raise()]
+    for path in outputs:
+        if _is_whole_repo(path):
+            raise MintdError(f"{path!r} is not one output, but the metadata.json of {repo!r} @ {pin[:7]} declares it as one",
+                             hint=f"ask the producer to correct it ('mintd check' there names the repair), then {retry}")
+    return outputs
 
 def _already_downloaded(
     downloaded: list[DownloadedItem], repo: str, output: str, pin: str

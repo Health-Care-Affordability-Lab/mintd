@@ -401,3 +401,37 @@ def test_add_refuses_a_path_that_ends_in_no_name_and_takes_any_other(tmp_path: P
     for source_path in taken:
         enclave_add(client, manifest_path=path, name="demo-map", pin=PIN_SHA, source_path=source_path)
     assert [ap.source_path for ap in EnclaveManifest.load(path).approved_products] == taken
+
+
+@pytest.mark.parametrize("primary, listed, all_, refused", [
+    ("data/..", "data/final/", False, "data/.."), ("data/final/", ".", True, ".")], ids=["primary", "--all"])
+def test_add_refuses_a_whole_repo_the_producer_declares(
+    tmp_path: Path, primary: str, listed: str, all_: bool, refused: str
+) -> None:
+    """The producer's metadata.json says its primary is `data/..`, or lists an
+    output `.`. A bare add of the first and an `--all` of the second are refused
+    and write nothing. The words name that metadata.json: nothing is wrong with
+    what the user typed. The other subscription, which doesn't stand for the bad
+    path, is taken.
+
+    Mutations: drop the check in add -> both red; check the primary alone ->
+    `--all` red; check every declared path whatever is asked for -> both red.
+    """
+    client = _Client()
+    client.register("demo-map")
+    path = tmp_path / "enclave_manifest.yaml"
+    metadata = {**FULL_METADATA, "data_products": {
+        "primary": primary, "outputs": [{"path": listed, "description": "d", "primary": False}]}}
+    at_head = _factory_returning(
+        ProducerView(repo=REPO_URL, pin=HEAD_SHA, metadata=Metadata.model_validate(metadata)))
+
+    with pytest.raises(MintdError) as refusal:
+        enclave_add(client, manifest_path=path, name="demo-map", all_=all_, producer_view_factory=at_head)
+
+    assert str(refusal.value) == (
+        f"{refused!r} is not one output, but the metadata.json of 'demo-map' @ {HEAD_SHA[:7]} declares it as one")
+    assert refusal.value.hint == "ask the producer to correct it ('mintd check' there names the repair), then run this again"
+    assert not path.exists()
+
+    enclave_add(client, manifest_path=path, name="demo-map", all_=not all_, producer_view_factory=at_head)
+    assert [(ap.pin, ap.all) for ap in EnclaveManifest.load(path).approved_products] == [(HEAD_SHA, not all_)]
