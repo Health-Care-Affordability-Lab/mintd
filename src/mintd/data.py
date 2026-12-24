@@ -814,7 +814,8 @@ def _remove_clone(dest: Path, *, created_here: bool) -> None:
     """Undo a clone this call made, so the corrected retry isn't refused as a non-empty destination: the folder
     when this call created it, else only its contents (an empty folder of the user's, such as `--dest .`)."""
     for obj in (dest / ".git" / "objects").rglob("*"):
-        if obj.is_file():  # git leaves its objects read-only, and Windows won't delete a read-only file
+        # git leaves its objects read-only, and Windows won't delete a read-only file; a link's target isn't ours
+        if obj.is_file() and not obj.is_symlink():
             _writable(obj)
     if created_here:
         shutil.rmtree(dest, ignore_errors=True)
@@ -833,13 +834,13 @@ def _check_out_rev(git_ops: RegistryGitOps, dest: Path, rev: str, *, repo_url: s
         git_ops.checkout_rev(dest, rev)
     except GitOpError as exc:
         _remove_clone(dest, created_here=created_here)
-        if isinstance(exc, RevNotFound):
-            raise ProducerError.pin_missing(repo_url, rev, exc.stderr.strip()) from exc
         gone = not dest.exists() or not any(dest.iterdir())
         left = "clone removed" if gone else f"clone could not be removed; delete {dest} before retrying"
+        if isinstance(exc, RevNotFound):
+            raise ProducerError.pin_missing(repo_url, rev, f"{exc.stderr.strip()}; {left}") from exc
         said = _failed_here_or_checkout(exc, what=f"checking out {rev} in {dest}", left=left,
                                         folder=str(dest), checkout="fetch" not in exc.command[:2])
-        raise (said or ProducerError.unreachable(repo_url, rev, exc.stderr.strip())) from exc
+        raise (said or ProducerError.unreachable(repo_url, rev, f"{exc.stderr.strip()}; {left}")) from exc
 
 
 def _failed_here_or_checkout(exc: GitOpError, *, what: str, left: str, folder: str, checkout: bool) -> MintdError | None:

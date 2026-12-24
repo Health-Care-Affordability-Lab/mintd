@@ -753,11 +753,13 @@ class SubprocessRegistryGitOps:
         # http.lowSpeedTime gives git its own dead-transfer abort.
         from ._subprocess import run_streaming
 
+        # --no-hardlinks: a clone of a local path would share its object files with that repo, so a chmod in the
+        # clone would change the producer's own files.
         argv: list[str] = [
             "git",
             "-c", "http.lowSpeedLimit=1000",
             "-c", "http.lowSpeedTime=300",
-            "clone", "--progress",
+            "clone", "--progress", "--no-hardlinks",
         ]
         if shallow:
             argv.append("--depth=1")

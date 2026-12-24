@@ -1334,22 +1334,71 @@ def test_a_clone_at_a_rev_the_producer_lacks_is_a_missing_pin_and_leaves_nothing
 
 
 def test_a_missing_rev_empties_a_dest_of_the_users_and_keeps_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`--dest` an empty folder of the user's (`--dest .`): only what the clone put there goes. Mutation: remove
-    it as if this call made it -> red."""
+    """`--dest` an empty folder of the user's (`--dest .`): only what the clone put there goes, and the error says
+    the clone was removed. Mutations: remove it as if this call made it; read an emptied folder as a clone still
+    there -> red."""
     monkeypatch.chdir(tmp_path)
     client = InMemoryCatalogClient()
     _register(client)
     dest = tmp_path / "mine"
     dest.mkdir()
-    with pytest.raises(ProducerError):
+    with pytest.raises(ProducerError, match="; clone removed$"):
         clone_and_pull_product(client, _FakeDvcOps(), _NoSuchRev(), _fast(), name="demo-map", rev="nosuch", dest=dest)
     assert dest.is_dir() and list(dest.iterdir()) == []
+
+
+def test_removing_a_clone_leaves_a_local_producers_own_files_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real git, a producer whose URL is a local path: git hard-links such a clone's objects to the producer's
+    unless told not to, and the clean-up makes the clone's objects writable, so a missing rev left the producer's
+    repo without its group's read. Mutations: drop `--no-hardlinks`; make files writable from the clone's parent
+    -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    src = tmp_path / "producer"
+    src.mkdir()
+    _git("init", "-q", "-b", "main", cwd=src)
+    (src / "a.dvc").write_text("a\n")
+    _git("add", ".", cwd=src)
+    _git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "tip", cwd=src)
+
+    def modes() -> dict[Path, int]:
+        return {p: p.stat().st_mode for p in src.rglob("*")}
+
+    class _LocalPath(SubprocessRegistryGitOps):
+        def clone(self, url: str, dest: Path, **kw: Any) -> None:
+            super().clone(str(src), dest, **kw)
+
+    monkeypatch.chdir(tmp_path)
+    client = InMemoryCatalogClient()
+    _register(client)
+    before = modes()
+    with pytest.raises(ProducerError, match="'nosuch' is not a branch"):
+        clone_and_pull_product(client, _FakeDvcOps(), _LocalPath(), _fast(), name="demo-map", rev="nosuch")
+    assert not (tmp_path / "data_demo-map").exists()
+    assert modes() == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating a symlink needs a privilege Windows runners lack")
+def test_removing_a_clone_does_not_follow_a_link_out_of_it(tmp_path: Path) -> None:
+    """Mutation: make a link's target writable too -> red."""
+    from mintd.data import _remove_clone
+
+    outside = tmp_path / "outside"
+    outside.write_text("theirs\n")
+    outside.chmod(0o444)
+    objects = tmp_path / "clone" / ".git" / "objects"
+    objects.mkdir(parents=True)
+    (objects / "link").symlink_to(outside)
+    _remove_clone(tmp_path / "clone", created_here=True)
+    assert not (tmp_path / "clone").exists()
+    assert outside.stat().st_mode & 0o777 == 0o444
 
 
 def test_a_rev_fetch_that_fails_for_another_reason_is_an_unreachable_producer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mutation: read every failure as a missing pin -> red."""
+    """The error says what became of the clone, too. Mutations: read every failure as a missing pin; leave the
+    clone out of the message -> red."""
     monkeypatch.chdir(tmp_path)
     client = InMemoryCatalogClient()
     _register(client)
@@ -1361,6 +1410,7 @@ def test_a_rev_fetch_that_fails_for_another_reason_is_an_unreachable_producer(
     with pytest.raises(ProducerError) as ei:
         clone_and_pull_product(client, _FakeDvcOps(), _Unreachable(), _fast(), name="demo-map", rev="abc1234")
     assert ei.value.reason == ProducerError.Reason.UNREACHABLE
+    assert str(ei.value).endswith("; clone removed")
     assert not (tmp_path / "data_demo-map").exists()
 
 
@@ -1441,12 +1491,15 @@ def test_a_rev_checkout_that_fails_part_way_leaves_nothing(tmp_path: Path, monke
 
 @pytest.mark.skipif(sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
                     reason="a folder's write bit, which Windows doesn't have and root ignores")
-def test_a_rev_checkout_whose_clone_cannot_be_removed_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Real git: `.git` turns read-only between the clone and the checkout, so the checkout fails here and the
-    clean-up can't delete `.git`. The error says the clone is still there and to delete it, not that it was
-    removed, and its hint names the clone's folder, where git couldn't write. Mutations: say 'clone removed'
-    regardless -> red; the hint naming the clone's parent -> red; the clean-up not making git's objects writable
-    first -> red."""
+@pytest.mark.parametrize("rev", ["feature", "main@{1}"])
+def test_a_rev_checkout_whose_clone_cannot_be_removed_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rev: str,
+) -> None:
+    """Real git: `.git` turns read-only between the clone and the checkout, so the clean-up can't delete `.git`.
+    Checking out `feature` fails here, and its hint names the clone's folder, where git couldn't write;
+    `main@{1}` is a rev the producer lacks. Either error says the clone is still there and to delete it, not that
+    it was removed. Mutations: say 'clone removed' regardless; leave the clone out of the missing rev's error;
+    the hint naming the clone's parent; the clean-up not making git's objects writable first -> red."""
     from mintd._registry_git_ops import SubprocessRegistryGitOps
 
     src = tmp_path / "producer"
@@ -1474,14 +1527,17 @@ def test_a_rev_checkout_whose_clone_cannot_be_removed_says_so(tmp_path: Path, mo
     dest = (tmp_path / "data_demo-map").resolve()
     try:
         with pytest.raises(MintdError) as exc:
-            clone_and_pull_product(client, _FakeDvcOps(), _LocalProducer(), _fast(), name="demo-map", rev="feature")
+            clone_and_pull_product(client, _FakeDvcOps(), _LocalProducer(), _fast(), name="demo-map", rev=rev)
     finally:
         for d in locked:
             d.chmod(0o755)
     assert "clone removed" not in str(exc.value)
     assert f"clone could not be removed; delete {dest} before retrying" in str(exc.value)
     assert (dest / ".git").exists()
-    assert exc.value.hint is not None and str(dest) in exc.value.hint
+    if rev == "feature":
+        assert exc.value.hint is not None and str(dest) in exc.value.hint
+    else:
+        assert isinstance(exc.value, ProducerError) and exc.value.reason == ProducerError.Reason.PIN_MISSING
     objects = [p for p in (dest / ".git" / "objects").rglob("*") if p.is_file()]
     assert objects and all(os.access(p, os.W_OK) for p in objects)  # read-only as cloned; Windows can't delete those
 
