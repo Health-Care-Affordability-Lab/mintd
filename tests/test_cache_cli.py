@@ -74,6 +74,32 @@ def test_cache_push_happy_line_and_durability_hint(
         assert "for versioned, citable outputs use: mintd data push" in err
 
 
+def test_cache_push_neither_reads_nor_mentions_expiry_rules(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
+) -> None:
+    """Pushing one new file to a versioned bucket with no expiry rule asks S3 to list the lane and to take the
+    file, nothing else, and prints no warning. An expiry rule deletes old versions, and nothing on S3 is ever
+    deleted, so mintd neither looks for one nor asks for one.
+
+    Mutations: the warning printed again, with no request behind it -> red; the bucket's lifecycle rules read
+    again, with nothing printed -> red.
+    """
+    with mock_aws():
+        client, bucket = _versioned_bucket()
+        requests: list[str] = []
+        client.meta.events.register("before-call.s3", lambda model, **_: requests.append(model.name))
+        proj = _project(tmp_path, bucket)
+        (proj / "a.bin").write_bytes(b"a" * 20)
+        _use_factory(monkeypatch, client)
+        _load_config(monkeypatch, Config())
+
+        rc = cli.main(["cache", "push", "a.bin", "--path", str(proj)])
+        err = capsys.readouterr().err
+        assert rc == 0
+        assert requests == ["ListObjectsV2", "PutObject"]
+        assert "warning" not in err and "expir" not in err.lower()
+
+
 def test_cache_push_json_has_failed_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
 ) -> None:

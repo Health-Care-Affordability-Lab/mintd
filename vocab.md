@@ -323,9 +323,9 @@ Mirrors untracked working-tree files to `s3://<bucket>/<prefix>/cache/<repo-rela
 
 **Skip-compare** (`decide_push` / `decide_pull`): push skips a file only when the remote object exists, its size matches, and its `mintd-sha256` user metadata equals the local SHA256; a missing object, size difference, missing metadata (e.g. uploaded with `aws s3 cp`) or mismatch all upload. Pull skips only when a local file has the same size and SHA256.
 
-**`mintd-lane=cache` tag**: every `cache push` upload carries this S3 object tag. After a real push to a versioned bucket, mintd reads (never writes) the bucket lifecycle configuration and warns if no enabled `NoncurrentVersionExpiration` rule filters on the tag.
+**`mintd-lane=cache` tag**: every `cache push` upload carries this S3 object tag. It marks the object as this lane's; mintd writes it and never reads it.
 
-Why the name: every user-facing string says "repo file cache (S3)" to avoid confusion with DVC's `.dvc/cache` and mintd's `config.cache_dir`. Pull refuses silent overwrites because a pull can land anywhere in the tree. Only a verified match skips; anything unverifiable transfers. The tag exists for an admin's lifecycle rule; without one, overwrites on a versioned bucket are billed forever.
+Why the name: every user-facing string says "repo file cache (S3)" to avoid confusion with DVC's `.dvc/cache` and mintd's `config.cache_dir`. Pull refuses silent overwrites because a pull can land anywhere in the tree. Only a verified match skips; anything unverifiable transfers.
 
 ---
 

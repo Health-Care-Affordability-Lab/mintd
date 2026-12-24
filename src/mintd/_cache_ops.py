@@ -7,7 +7,7 @@ repo files to ``<computed_prefix>/cache/<repo-relative-path>`` in the project's
 own S3 prefix (read from ``.dvc/config``, never recomputed). Any file in the
 working tree may be cached EXCEPT one that is DVC-tracked (that belongs to
 ``mintd data push``) or lives under ``.git/`` / ``.dvc/``. A pushed file's key
-is its full repo-relative path under the single lifecycle-tagged ``cache/``
+is its full repo-relative path under the single ``cache/``
 segment, so ``cache push data/scratch/x`` → ``<prefix>/cache/data/scratch/x``
 and ``cache pull`` restores it back to ``data/scratch/x`` — pull reconstructs
 files at their repo-relative paths, contained to the project root. ``cache pull``
@@ -40,7 +40,7 @@ from .errors import MintdError
 from ._dvc_state import (
     get_remote_config, parse_s3_url, remote_key, require_default_remote, s3_key_for_out, workspace_path_for,
 )
-from ._s3 import ClientError, create_client as _create_s3_client, check_bucket_versioning, retry_transient
+from ._s3 import create_client as _create_s3_client
 from ._s3_listing_ops import (
     NoS3Listing,
     S3ListingError,
@@ -63,11 +63,9 @@ if TYPE_CHECKING:
 
 # The ONLY occurrence of the literal cache-segment name.
 CACHE_DIR_NAME = "cache"
-# The per-object tag riding S1's extra_args; an admin lifecycle rule filters on
-# it for NoncurrentVersionExpiration (see ``lifecycle_covers_cache_tag``).
-CACHE_LANE_TAG_KEY = "mintd-lane"
-CACHE_LANE_TAG_VALUE = "cache"
-CACHE_LANE_TAGGING = f"{CACHE_LANE_TAG_KEY}={CACHE_LANE_TAG_VALUE}"
+# The per-object tag riding S1's extra_args. It marks the lane's objects in the
+# bucket; mintd writes it and never reads it.
+CACHE_LANE_TAGGING = "mintd-lane=cache"
 # The user-metadata key (``x-amz-meta-mintd-sha256``) carrying the full-file
 # SHA256; botocore lowercases/de-prefixes it on HEAD to ``mintd-sha256``.
 CACHE_SHA256_META_KEY = "mintd-sha256"
@@ -108,7 +106,7 @@ class CacheCollisionError(CacheError):
 def push_key(prefix: str, rel_posix: str) -> str:
     """FULL-KEY space. ``rel_posix`` is the file's full repo-relative path (any
     path, already refused if DVC-tracked / protected / forbidden). The cache
-    mirrors it under the project's lifecycle-tagged ``cache/`` S3 segment, so the
+    mirrors it under the project's ``cache/`` S3 segment, so the
     key is ``<prefix>/cache/<rel_posix>``. A file already under a top-level
     ``cache/`` dir maps to ``<prefix>/cache/cache/<…>`` — the outer ``cache/`` is
     the lane namespace, the inner is the repo path (intentional, uniform rule)."""
@@ -987,16 +985,13 @@ def cache_push(
                     advance.set_description(_push_label(done, n_files))
     outcomes.extend(symlink_outcomes)
 
-    summary = CachePushSummary(
+    return CachePushSummary(
         outcomes=outcomes,
         key_prefix=cache_list_prefix(repo.prefix),
         bucket=repo.bucket,
         elapsed_s=time.monotonic() - start,
         dry_run=dry_run,
     )
-    if not dry_run and summary.uploaded:
-        _maybe_warn_lifecycle(s3, repo.bucket, reporter)
-    return summary
 
 
 # ---------------------------------------------------------------------------
@@ -1296,73 +1291,3 @@ def cache_pull(
     return CachePullSummary(
         outcomes=outcomes, paths=keys, elapsed_s=time.monotonic() - start
     )
-
-
-# ---------------------------------------------------------------------------
-# §G — durability / lifecycle (mintd tags + reads; NEVER writes)
-# ---------------------------------------------------------------------------
-
-
-def lifecycle_covers_cache_tag(rules: list[dict]) -> bool:
-    """Pure predicate: does any Enabled rule with ``NoncurrentVersionExpiration``
-    filter on tag ``mintd-lane=cache`` (via ``Filter.Tag`` or
-    ``Filter.And.Tags[]``)?"""
-    for rule in rules:
-        if rule.get("Status") != "Enabled":
-            continue
-        if "NoncurrentVersionExpiration" not in rule:
-            continue
-        filt = rule.get("Filter") or {}
-        tags: list[dict] = []
-        if "Tag" in filt:
-            tags.append(filt["Tag"])
-        tags.extend((filt.get("And") or {}).get("Tags") or [])
-        for tag in tags:
-            if (
-                tag.get("Key") == CACHE_LANE_TAG_KEY
-                and tag.get("Value") == CACHE_LANE_TAG_VALUE
-            ):
-                return True
-    return False
-
-
-def _maybe_warn_lifecycle(s3: Any, bucket: str, reporter: Reporter) -> None:
-    """Best-effort, read-only durability check after a push. Never gates the
-    operation; mintd NEVER calls ``PutBucketLifecycleConfiguration``."""
-    try:
-        versioned = check_bucket_versioning(s3, bucket)
-    except Exception:
-        versioned = True  # conservative — a failed probe still warns
-    if not versioned:
-        return  # unversioned bucket => no noncurrent bill => no warn
-    try:
-        resp = retry_transient(
-            lambda: s3.get_bucket_lifecycle_configuration(Bucket=bucket)
-        )
-        rules = resp.get("Rules", [])
-    except ClientError as exc:
-        code = str(exc.response.get("Error", {}).get("Code", ""))
-        if code == "NoSuchLifecycleConfiguration":
-            rules = []
-        elif code in ("AccessDenied", "403"):
-            reporter.warn(
-                "could not read the bucket lifecycle configuration for the "
-                "repo file cache (S3) (AccessDenied) — ask an admin to confirm a "
-                "NoncurrentVersionExpiration rule on tag mintd-lane=cache"
-            )
-            return
-        else:
-            return  # unknown error must never fail the push
-    except Exception:
-        # A network-layer error (EndpointConnectionError/ReadTimeoutError/…)
-        # that survives retry_transient's budget is NOT a ClientError; on this
-        # read-only, post-push, best-effort probe it must never fail an
-        # already-successful push (§G: never gates the operation). Mirrors the
-        # `except Exception` on the versioning probe above.
-        return
-    if not lifecycle_covers_cache_tag(rules):
-        reporter.warn(
-            "noncurrent versions in the repo file cache (S3) never expire — "
-            "overwrites bill forever (admin: add a NoncurrentVersionExpiration "
-            "rule on tag mintd-lane=cache)"
-        )

@@ -1,7 +1,7 @@
 """``mintd cache`` policy tests (slices C1–C4).
 
 C1 — pure core + preflight: the two-space key mapping, the skip truth tables,
-the collision-guard oracle, remote resolution, and the lifecycle predicate.
+the collision-guard oracle, and remote resolution.
 Later slices append moto integration tests to this module.
 """
 
@@ -22,7 +22,6 @@ from mintd._cache_ops import (
     decide_pull,
     decide_push,
     guard_no_dvc_outs_under_cache,
-    lifecycle_covers_cache_tag,
     push_key,
     resolve_repo_remote,
     safe_cache_remainder,
@@ -435,57 +434,6 @@ def test_resolve_repo_remote_non_s3_raises_cache_error(tmp_path: Path) -> None:
     with pytest.raises(CacheError) as ei:
         resolve_repo_remote(tmp_path, None)
     assert "not an S3 remote" in str(ei.value)
-
-
-# ---------------------------------------------------------------------------
-# §G — lifecycle predicate (pure fixture matrix)
-# ---------------------------------------------------------------------------
-
-
-def _covering_rule() -> dict:
-    return {
-        "Status": "Enabled",
-        "NoncurrentVersionExpiration": {"NoncurrentDays": 30},
-        "Filter": {"Tag": {"Key": "mintd-lane", "Value": "cache"}},
-    }
-
-
-def test_lifecycle_covers_via_tag_filter() -> None:
-    assert lifecycle_covers_cache_tag([_covering_rule()]) is True
-
-
-def test_lifecycle_covers_via_and_tags_arm() -> None:
-    rule = {
-        "Status": "Enabled",
-        "NoncurrentVersionExpiration": {"NoncurrentDays": 30},
-        "Filter": {"And": {"Prefix": "lab/", "Tags": [{"Key": "mintd-lane", "Value": "cache"}]}},
-    }
-    assert lifecycle_covers_cache_tag([rule]) is True
-
-
-def test_lifecycle_not_covered_when_disabled() -> None:
-    rule = _covering_rule()
-    rule["Status"] = "Disabled"
-    assert lifecycle_covers_cache_tag([rule]) is False
-
-
-def test_lifecycle_not_covered_without_noncurrent_expiration() -> None:
-    rule = _covering_rule()
-    del rule["NoncurrentVersionExpiration"]
-    assert lifecycle_covers_cache_tag([rule]) is False
-
-
-def test_lifecycle_not_covered_by_prefix_only_filter() -> None:
-    rule = {
-        "Status": "Enabled",
-        "NoncurrentVersionExpiration": {"NoncurrentDays": 30},
-        "Filter": {"Prefix": "lab/proj/cache/"},
-    }
-    assert lifecycle_covers_cache_tag([rule]) is False
-
-
-def test_lifecycle_empty_rules_not_covered() -> None:
-    assert lifecycle_covers_cache_tag([]) is False
 
 
 # ---------------------------------------------------------------------------
@@ -1967,90 +1915,10 @@ def test_ls_hint_path_actually_pulls_the_named_file(
 
 
 # ---------------------------------------------------------------------------
-# C4 — lifecycle warn + naming discipline
+# C4 — naming discipline
 # ---------------------------------------------------------------------------
 
 import inspect  # noqa: E402
-
-from botocore.exceptions import ClientError  # noqa: E402
-
-
-class _LifecycleStub:
-    def __init__(self, *, versioning="Enabled", rules=None, lifecycle_error=None):
-        self.versioning = versioning
-        self.rules = rules
-        self.lifecycle_error = lifecycle_error
-        self.put_called = False
-
-    def get_bucket_versioning(self, Bucket):
-        return {"Status": self.versioning} if self.versioning else {}
-
-    def get_bucket_lifecycle_configuration(self, Bucket):
-        if self.lifecycle_error is not None:
-            raise self.lifecycle_error
-        return {"Rules": self.rules or []}
-
-    def put_bucket_lifecycle_configuration(self, **k):
-        self.put_called = True
-        raise AssertionError("mintd must never write bucket lifecycle config")
-
-
-def _lifecycle_err(code: str) -> ClientError:
-    return ClientError({"Error": {"Code": code}}, "GetBucketLifecycleConfiguration")
-
-
-def test_lifecycle_warn_when_no_covering_rule(capsys) -> None:
-    c._maybe_warn_lifecycle(_LifecycleStub(rules=[]), "b", Reporter())
-    assert "never expire" in capsys.readouterr().err
-
-
-def test_lifecycle_warn_on_no_such_lifecycle_config(capsys) -> None:
-    stub = _LifecycleStub(lifecycle_error=_lifecycle_err("NoSuchLifecycleConfiguration"))
-    c._maybe_warn_lifecycle(stub, "b", Reporter())
-    assert "never expire" in capsys.readouterr().err
-
-
-def test_lifecycle_silent_when_rule_covers_tag(capsys) -> None:
-    stub = _LifecycleStub(rules=[_covering_rule()])
-    c._maybe_warn_lifecycle(stub, "b", Reporter())
-    assert capsys.readouterr().err == ""
-
-
-def test_lifecycle_distinct_warn_on_access_denied(capsys) -> None:
-    stub = _LifecycleStub(lifecycle_error=_lifecycle_err("AccessDenied"))
-    c._maybe_warn_lifecycle(stub, "b", Reporter())
-    err = capsys.readouterr().err
-    assert "AccessDenied" in err and "never expire" not in err
-
-
-def test_lifecycle_silent_on_unversioned_bucket(capsys) -> None:
-    stub = _LifecycleStub(versioning=None, lifecycle_error=_lifecycle_err("AccessDenied"))
-    c._maybe_warn_lifecycle(stub, "b", Reporter())
-    assert capsys.readouterr().err == ""  # no noncurrent bill => no warn, no read
-
-
-def test_lifecycle_network_error_never_fails_push(capsys) -> None:
-    # A persistent botocore network error (survives retry_transient's budget) is
-    # NOT a ClientError; on this read-only, post-push, best-effort probe it must
-    # never propagate out and crash an already-successful push (§G).
-    from botocore.exceptions import EndpointConnectionError
-
-    stub = _LifecycleStub(
-        lifecycle_error=EndpointConnectionError(endpoint_url="https://s3.example")
-    )
-    c._maybe_warn_lifecycle(stub, "b", Reporter())  # must not raise
-    # Best-effort: swallowed silently (no misleading "never expire" warn).
-    assert "never expire" not in capsys.readouterr().err
-
-
-def test_mintd_never_writes_bucket_lifecycle_configuration() -> None:
-    # Spy: the stub raises if put is ever called; a full warn pass must not.
-    stub = _LifecycleStub(rules=[])
-    c._maybe_warn_lifecycle(stub, "b", Reporter())
-    assert stub.put_called is False
-    # Grep: the string must not appear anywhere in the cache module.
-    src = Path(c.__file__).read_text(encoding="utf-8")
-    assert "put_bucket_lifecycle_configuration" not in src.lower()
 
 
 # --- boundary + naming discipline (grep-enforced) ---
@@ -2099,9 +1967,9 @@ _SINK_FUNCS = {
 }
 _KW_SINKS = {"help", "hint", "desc"}
 # The approved appearances of the word "cache" in user-facing text: the full
-# store name, the local `cache/` directory, the `mintd cache` command, and the
-# per-object tag token. Everything else is a bare-noun regression.
-_ALLOWED_CACHE_USES = ["repo file cache (s3)", "cache/", "mintd cache", "mintd-lane=cache"]
+# store name, the local `cache/` directory, and the `mintd cache` command.
+# Everything else is a bare-noun regression.
+_ALLOWED_CACHE_USES = ["repo file cache (s3)", "cache/", "mintd cache"]
 
 
 def _static_text(node: ast.AST) -> str | None:
