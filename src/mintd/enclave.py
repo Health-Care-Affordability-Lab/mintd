@@ -780,14 +780,32 @@ def _output_name(d: DownloadedItem) -> str:
     return unicodedata.normalize("NFC", Path(d.output.rstrip("/")).name)
 
 
-def _row_output_present(downloads_root: Path, d: DownloadedItem) -> bool:
-    """Whether a row's own output is in its version folder, leading somewhere
-    (not a broken link): under its own name as the disk resolves it, which on
-    macOS and Windows ignores case, or under a name `_output_name` matches,
-    as where the disk keeps Unicode forms apart."""
-    vf, name = _row_download_dir(downloads_root, d), _output_name(d)
-    return vf.is_dir() and ((vf / Path(d.output.rstrip("/")).name).exists() or any(
-        unicodedata.normalize("NFC", e.name) == name and e.exists() for e in vf.iterdir()))
+def _row_entries(downloads_root: Path, d: DownloadedItem) -> list[Path]:
+    """What holds a row's own output in its version folder: the entries whose
+    name `_output_name` matches, or else the one the disk finds under the row's
+    name, as macOS and Windows ignore case. A whole-repo row (`.`) has no name,
+    so every entry is its own. None when the output is missing, or a broken link."""
+    vf, own = _row_download_dir(downloads_root, d), Path(d.output.rstrip("/")).name
+    there = list(vf.iterdir()) if vf.is_dir() else []
+    return [e for e in there if unicodedata.normalize("NFC", e.name) == _output_name(d) and e.exists()] or [
+        e for e in there if not own or ((vf / own).exists() and e.exists() and e.samefile(vf / own))]
+
+
+def _copy_only_what_rows_name(downloads_root: Path, folder: Path, dest: Path, rows: list[DownloadedItem]) -> None:
+    """Copy a version folder into a transfer with only the outputs `rows` name in
+    it. The rest stays behind: the copy of an output whose row is gone, or a
+    file put there by hand.
+
+    Links are copied as links, so `pack`'s link check sees them; followed, a
+    link to `/etc/passwd` would be packed as a plain file. One that leads out of
+    the folder goes along even if no row names it, for that check to judge."""
+    named = {e for d in rows if _row_download_dir(downloads_root, d) == folder for e in _row_entries(downloads_root, d)}
+    left = [e.name for e in folder.iterdir() if e not in named and inside(folder, e, read="follow", root_ok=True)]
+    shutil.copytree(folder, dest, symlinks=True, ignore=lambda at, _: left if Path(at) == folder else [])
+    for p in dest.rglob("*"):  # a link that ships may lead to what stayed behind
+        if p.is_symlink() and (to := inside(dest, p, read="follow")) and not p.exists() and (folder / to).exists():
+            raise InvalidTransferManifest(f"{folder / p.relative_to(dest)} is a link to {folder / to}, "
+                                          "which no downloaded[] row names, so it would ship broken")
 
 
 def missing_downloads(
@@ -800,7 +818,7 @@ def missing_downloads(
 
     Behind both enclave_pull's warnings and the CLI's `--json` result, which
     carries this list since warnings are silent in JSON mode. Each row's own
-    output is looked for through `_row_output_present`, as `enclave_package`
+    output is looked for through `_row_entries`, as `enclave_package`
     looks for it.
     """
     manifest = EnclaveManifest.load(manifest_path)
@@ -808,7 +826,7 @@ def missing_downloads(
     return [
         d
         for d in manifest.downloaded
-        if (repo is None or d.repo == repo) and not _row_output_present(root, d)
+        if (repo is None or d.repo == repo) and not _row_entries(root, d)
     ]
 
 def _resolve_outputs(
@@ -901,8 +919,9 @@ def enclave_package(
     unique across same-day runs. Takes `name`'s rows if given
     (`NothingToPackage` if none), skipping products whose `(repo, artifact_pin)`
     is in `transferred[]` unless `resend` (`NothingNewToPackage` if nothing is
-    left). Each packaged product gets a `transferred[]` row, saved only after
-    `pack` succeeds. The archive carries its own README (`_render_bundle_readme`).
+    left). A version folder ships only the outputs rows name in it. Each packaged
+    product gets a `transferred[]` row, saved only after `pack` succeeds. The
+    archive carries its own README (`_render_bundle_readme`).
 
     Returns `(archive, skipped)`, `skipped` being the rows already across the gap.
     """
@@ -957,7 +976,7 @@ def enclave_package(
     # Every row, not only the one by_bytes kept: a folder ships only with each
     # of its outputs in it.
     for d in fresh:
-        if not _row_output_present(downloads_root, d):
+        if not _row_entries(downloads_root, d):
             raise InvalidTransferManifest(
                 f"downloaded[] entry references missing output: {_row_download_dir(downloads_root, d) / _output_name(d)}"
             )
@@ -975,9 +994,11 @@ def enclave_package(
             src = _row_download_dir(downloads_root, d)
             version_folder = src.name
             dest = tmp / d.repo / version_folder
-            # Links copied as links, so `pack`'s link check sees them; followed,
-            # a link to `/etc/passwd` would be packed as a plain file.
-            shutil.copytree(src, dest, symlinks=True)
+            # Every row counts, one already sent too. Rows that share a folder
+            # have the same bytes, so all are sent or none is, unless two pins
+            # start with the same seven characters. There a sent row's output
+            # ships beside the new one: what a row names is never left out.
+            _copy_only_what_rows_name(downloads_root, src, dest, manifest.downloaded)
             contents.append(
                 TransferContent(
                     repo=d.repo,

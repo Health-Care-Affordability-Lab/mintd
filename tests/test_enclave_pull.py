@@ -1505,13 +1505,17 @@ def _files(root: Path) -> dict[str, bytes]:
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()} if root.exists() else {}
 
 
-def _shipped(m_path: Path, tmp_path: Path) -> set[str]:
+def _product_files(archive: Path) -> set[str]:
     import tarfile
 
-    archive, _ = enclave_package(manifest_path=m_path, output_dir=tmp_path / "out", today=_DAY)
     with tarfile.open(archive) as tar:
         names = {m.name.removeprefix("./") for m in tar.getmembers() if m.isfile()}
     return {n for n in names if "/" in n}  # what sits in the product folders, not the archive's own files
+
+
+def _shipped(m_path: Path, tmp_path: Path) -> set[str]:
+    archive, _ = enclave_package(manifest_path=m_path, output_dir=tmp_path / "out", today=_DAY)
+    return _product_files(archive)
 
 
 def _aside(folder: Path, name: str) -> Path:
@@ -1765,3 +1769,57 @@ def test_an_output_the_disk_lists_in_another_unicode_form_is_not_missing(
     assert missing_downloads(manifest_path=m_path) == []
     shipped = _shipped(m_path, tmp_path)
     assert {unicodedata.normalize("NFC", n) for n in shipped} == {f"acme/{folder.name}/{unicodedata.normalize('NFC', 'café')}/t.csv"}
+
+
+def test_package_leaves_out_the_removed_one_of_two_outputs_that_share_a_folder(
+    local_producer, real_dvc, tmp_path, monkeypatch
+):
+    """o1 and o2 have the same bytes, so pull lands both in one version folder.
+    `mintd enclave remove --source-path data/o2` drops o2's row and leaves its
+    copy there, beside a file put there by hand. `mintd enclave package` ships
+    o1 alone, and deletes nothing.
+
+    Mutation: copy the version folder whole -> red.
+    """
+    from mintd import cli
+
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, _SAME)
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=_DAY)
+    folders = {Path(d.local_path).name for d in EnclaveManifest.load(m_path).downloaded}
+    assert len(folders) == 1, folders  # one folder for both, or this test proves nothing
+    folder = m_path.parent / "downloads" / "acme" / folders.pop()
+    (folder / "by-hand.txt").write_text("notes\n")
+    config_dir = tmp_path / "config"  # remove reads no catalog entry, but needs a registry named
+    config_dir.mkdir()
+    (config_dir / "config.yaml").write_text(f"registry_url: {local_producer.url}\ncache_dir: {tmp_path / 'cache'}\n")
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(config_dir))
+    monkeypatch.chdir(m_path.parent)
+
+    assert cli.main(["enclave", "remove", "acme", "--source-path", "data/o2"]) == 0
+    assert cli.main(["enclave", "package"]) == 0
+
+    (archive,) = (m_path.parent / "transfers").iterdir()
+    assert _product_files(archive) == {f"acme/{folder.name}/o1/t.csv"}
+    assert sorted(p.name for p in folder.iterdir()) == ["by-hand.txt", "o1", "o2"]
+
+
+def test_package_leaves_out_the_old_copy_of_an_output_a_bump_changed(local_producer, real_dvc, tmp_path, monkeypatch):
+    """o1 and o2 have the same bytes at the first pin, so one version folder;
+    o2 changes at the second. After the bump, a plain pull the same day lands o1
+    in that folder again and o2 in a new one, and drops the rows at the old pin.
+    o2's old copy is still in the first folder, and package leaves it there: the
+    new copy alone crosses.
+
+    Mutation: copy the version folder whole -> red.
+    """
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, _SAME)
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=_DAY)
+    pin2 = local_producer.publish({"data/o2": {"t.csv": b"changed\n"}}, message="o2 changes")
+    EnclaveManifest.load(m_path).apply_pin_bump(repo="acme", new_pin=pin2).save(m_path)
+
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=_DAY)
+
+    rows = {d.output: Path(d.local_path).name for d in EnclaveManifest.load(m_path).downloaded}
+    downloads = m_path.parent / "downloads" / "acme"
+    assert _files(downloads / rows["data/o1"]) == {"o1/t.csv": b"same\n", "o2/t.csv": b"same\n"}  # the old copy is there
+    assert _shipped(m_path, tmp_path) == {f"acme/{rows['data/o1']}/o1/t.csv", f"acme/{rows['data/o2']}/o2/t.csv"}

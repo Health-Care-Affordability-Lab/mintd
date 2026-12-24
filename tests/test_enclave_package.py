@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+import shutil
+import tarfile
+import unicodedata
 from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
+from mintd import cli
 from mintd._archive_ops import (
     ArchiveAlreadyExists,
     TarGzArchiveOps,
@@ -16,6 +20,7 @@ from mintd._archive_ops import (
 from mintd.enclave import (
     DownloadedItem,
     EnclaveManifest,
+    InvalidTransferManifest,
     NothingNewToPackage,
     NothingToPackage,
     TransferredItem,
@@ -676,3 +681,203 @@ def test_pack_keeps_a_link_to_the_folder_itself(tmp_path: Path) -> None:
         pytest.skip(f"can't make a link here: {exc}")
     TarGzArchiveOps().pack(src, tmp_path / "out.tar.gz")
     assert (tmp_path / "out.tar.gz").exists()
+
+
+# --- a version folder ships only the outputs that rows name in it -------------
+
+_PIN = "abc1234" + "0" * 25
+
+
+def _shared_folder(
+    tmp_path: Path, outputs: dict[str, str], *on_disk: str, sent: tuple[str, ...] = ()
+) -> tuple[Path, Path]:
+    """An enclave whose rows, `{output: artifact pin}`, name one version folder
+    of acme, as outputs with the same bytes do; each of `on_disk` is a folder in
+    it with one file. (The manifest, the version folder.)"""
+    folder = tmp_path / "enclave" / "downloads" / "acme" / f"{_PIN[:7]}-2026-05-20"
+    folder.mkdir(parents=True)
+    for name in on_disk:
+        (folder / name).mkdir(parents=True, exist_ok=True)
+        (folder / name / "t.csv").write_text("same\n")
+    m_path = tmp_path / "enclave" / "enclave_manifest.yaml"
+    EnclaveManifest(
+        enclave_name="test-enclave",
+        downloaded=[
+            DownloadedItem(
+                repo="acme", output=output, contract_pin="c" * 40, artifact_pin=pin, fetch_strategy="dvc-import",
+                downloaded_at=datetime(2026, 5, 20), local_path=f"downloads/acme/{folder.name}",
+            )
+            for output, pin in outputs.items()
+        ],
+        transferred=[
+            TransferredItem(
+                repo="acme", contract_pin="c" * 40, artifact_pin=pin, transfer_date=date(2026, 5, 19),
+                transfer_id="transfer-2026-05-19-000000", local_path="/prior/acme",
+            )
+            for pin in sent
+        ],
+    ).save(m_path)
+    return m_path, folder
+
+
+def _link(link: Path, target: str | Path) -> None:
+    try:
+        link.symlink_to(Path(target), target_is_directory=(link.parent / target).is_dir())  # Path: Windows follows only its own separator
+    except OSError as exc:  # Windows without the privilege to make links
+        pytest.skip(f"can't make a link here: {exc}")
+
+
+def _shipped(m_path: Path, *args: str) -> list[str]:
+    """What `mintd enclave package` puts in acme's version folder: each file, and each link as `name -> target`."""
+    archive = m_path.parent.parent / "t.tar.gz"
+    assert cli.main(["enclave", "package", *args, "--manifest", str(m_path), "--output", str(archive)]) == 0
+    with tarfile.open(archive) as tar:
+        members = {m.name.removeprefix("./").removeprefix(f"acme/{_PIN[:7]}-2026-05-20/"): m for m in tar.getmembers()}
+    own = {"_transfer_manifest.yaml", "_transfer_manifest.json", "README.md", "land.py"}
+    return sorted(n + (" -> " + m.linkname.replace("\\", "/") if m.issym() else "")
+                  for n, m in members.items() if not m.isdir() and n not in own)
+
+
+@pytest.mark.parametrize("args", [[], ["acme"], ["--resend"], ["acme", "--resend"]],
+                         ids=["all", "by name", "resend", "by name, resend"])
+def test_package_ships_every_output_a_row_names_and_nothing_else(tmp_path: Path, args: list[str]) -> None:
+    """o1 and o2 have the same bytes, so they share a version folder. It also
+    holds o3, whose row `enclave remove` dropped, and a note and a folder put
+    there by hand. The archive holds o1 and o2 whole, o1's own subfolder called
+    o3 too, and nothing is deleted.
+
+    Mutations: copy the folder whole; count only the row whose pin crosses;
+    leave a name out at every depth; match the start of a name -> each all red."""
+    m_path, folder = _shared_folder(
+        tmp_path, {"data/o1": _PIN, "data/o2": _PIN}, "o1", "o1/o3", "o2", "o3", "o",
+        sent=(_PIN,) if "--resend" in args else (),
+    )
+    (folder / "o1-notes.txt").write_text("by hand\n")
+
+    assert _shipped(m_path, *args) == ["o1/o3/t.csv", "o1/t.csv", "o2/t.csv"]
+    assert sorted(p.name for p in folder.iterdir()) == ["o", "o1", "o1-notes.txt", "o2", "o3"]
+
+
+def test_a_row_already_sent_still_names_its_output(tmp_path: Path) -> None:
+    """Rows that share a folder have the same bytes, so all of them have been
+    sent or none has, unless two pins start with the same seven characters. Then
+    a new row ships the folder with the sent row's output in it, as it always
+    has: a row in the manifest never ships less for having been sent.
+
+    Mutation: count only the rows being sent -> red."""
+    m_path, _ = _shared_folder(
+        tmp_path, {"data/o1": _PIN, "data/o2": _PIN[:7] + "f" * 25}, "o1", "o2", "o3", sent=(_PIN,))
+
+    assert _shipped(m_path) == ["o1/t.csv", "o2/t.csv"]
+
+
+def test_package_ships_the_entry_the_disk_finds_for_a_row_in_another_case(tmp_path: Path) -> None:
+    """The row says `Out`. A disk that ignores case (macOS, Windows) lists it as
+    `out`, the name of another output with the same bytes, and it ships as
+    listed. A disk that doesn't (Linux) holds both, and only `Out` ships.
+
+    Mutations: match only the names the folder lists -> red on macOS and
+    Windows; ignore case on every disk -> red on Linux."""
+    m_path, folder = _shared_folder(tmp_path, {"data/a/Out": _PIN}, "out", "Out", "o2")
+    (listed,) = [p.name for p in folder.iterdir() if p.samefile(folder / "Out")]
+
+    assert _shipped(m_path) == [f"{listed}/t.csv"]
+
+
+@pytest.mark.parametrize("row_form, disk_form", [("NFC", "NFD"), ("NFD", "NFC")], ids=["row-nfc-disk-nfd", "row-nfd-disk-nfc"])
+def test_package_ships_an_output_the_disk_lists_in_another_unicode_form(
+    tmp_path: Path, row_form: str, disk_form: str
+) -> None:
+    """`café` with é as one character (NFC), or as e plus a combining accent
+    (NFD): the row has one, the disk lists the other, and the output ships.
+
+    Mutation: compare the names exactly -> both red where the disk keeps the two
+    apart (Linux, Windows)."""
+    row, disk = (unicodedata.normalize(form, "café") for form in (row_form, disk_form))
+    m_path, folder = _shared_folder(tmp_path, {f"data/{row}": _PIN}, disk, "o2")
+    assert disk in [p.name for p in folder.iterdir()] and row != disk  # or this test proves nothing
+
+    assert [unicodedata.normalize("NFC", n) for n in _shipped(m_path)] == [unicodedata.normalize("NFC", "café/t.csv")]
+
+
+def test_a_whole_repo_row_ships_all_its_folder_holds_and_stops_when_that_is_nothing(tmp_path: Path) -> None:
+    """`--source-path .` names no output, so whatever its version folder holds is
+    the row's own, under any name: pull lands it as `_staging`. Once the folder
+    is empty, package stops instead of recording it as sent.
+
+    Mutations: look for the row's name alone -> red; ship the folder whatever it
+    holds -> red."""
+    m_path, folder = _shared_folder(tmp_path, {".": _PIN}, "_staging/data/o1")
+    assert _shipped(m_path) == ["_staging/data/o1/t.csv"]
+
+    shutil.rmtree(folder / "_staging")
+    with pytest.raises(InvalidTransferManifest, match="missing output"):
+        enclave_package(manifest_path=m_path, output_dir=tmp_path / "out", resend=True)
+
+
+def test_package_leaves_a_removed_file_that_is_a_hard_link_to_the_kept_one(tmp_path: Path) -> None:
+    """Two single-file outputs with the same bytes are one file under two names
+    when dvc links files out of its cache. The names tell them apart.
+
+    Mutation: ship every entry that is the same file as the row's -> red."""
+    m_path, folder = _shared_folder(tmp_path, {"data/o1.csv": _PIN})
+    (folder / "o1.csv").write_text("same\n")
+    os.link(folder / "o1.csv", folder / "o2.csv")
+
+    assert _shipped(m_path) == ["o1.csv"]
+
+
+def test_package_reads_a_linked_version_folder_and_ships_a_link_as_a_link(tmp_path: Path) -> None:
+    """The version folder is itself a link, to a bigger disk, and is read
+    through it. A link inside o1 crosses as a link, so `pack` sees where it
+    leads. o2 and a link beside them that no row names stay behind.
+
+    Mutations: follow the links; ask what leads out of downloads/, as all of
+    the bigger disk does, not out of the folder; keep every link -> each red."""
+    m_path, folder = _shared_folder(tmp_path, {"data/o1": _PIN}, "o1", "o2")
+    folder.rename(tmp_path / "bigger disk")
+    _link(folder, tmp_path / "bigger disk")
+    _link(folder / "o1" / "latest.csv", "t.csv")
+    _link(folder / "latest", "o1")
+
+    assert _shipped(m_path) == ["o1/latest.csv -> t.csv", "o1/t.csv"]
+
+
+@pytest.mark.parametrize("links", [{"o1": "o2"}, {"o1/a.csv": "../o2/t.csv"}, {"latest": "o2", "o1": "latest"}],
+                         ids=["the output", "a file in it", "through another link"])
+def test_package_stops_when_a_kept_output_is_a_link_to_what_stays_behind(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], links: dict[str, str]
+) -> None:
+    """o1, or a file in it, is a link into o2, as a tool that finds duplicate
+    files leaves it, and o2's row is gone. Without o2 the link would cross
+    broken, so package says so, builds nothing and changes no row.
+
+    Mutations: don't look -> all red; look at the output alone -> `a file in it`
+    red."""
+    m_path, folder = _shared_folder(tmp_path, {"data/o1": _PIN}, "o2", *(["o1"] if "o1" not in links else []))
+    for link, target in links.items():
+        _link(folder / link, target)
+    before = m_path.read_bytes()
+
+    assert cli.main(["enclave", "package", "--manifest", str(m_path)]) == 1
+
+    err = " ".join(capsys.readouterr().err.split())
+    link = "o1" if "o1" in links else "o1/a.csv"
+    assert str(folder / link) in err and "no downloaded[] row names" in err and "mintd enclave pull --force" in err, err
+    assert m_path.read_bytes() == before and not (m_path.parent / "transfers").exists()
+
+
+def test_package_ships_a_link_that_was_broken_already(tmp_path: Path) -> None:
+    """Package stops for a link it would break, not for one that leads nowhere
+    in downloads/ either, or to another product, which can land on its own.
+
+    Mutations: stop for every broken link -> red; stop for one that leads to
+    another product -> red."""
+    m_path, folder = _shared_folder(tmp_path, {"data/o1": _PIN}, "o1", "o2")
+    other = folder.parent.parent / "other" / "v"
+    other.mkdir(parents=True)
+    (other / "t.csv").write_text("other\n")
+    _link(folder / "o1" / "gone.csv", "nowhere.csv")
+    _link(folder / "o1" / "other.csv", "../../../other/v/t.csv")
+
+    assert _shipped(m_path) == ["o1/gone.csv -> nowhere.csv", "o1/other.csv -> ../../../other/v/t.csv", "o1/t.csv"]
