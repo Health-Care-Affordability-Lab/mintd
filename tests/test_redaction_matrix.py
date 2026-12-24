@@ -356,7 +356,8 @@ def _enclave_add(env: Env, form: Form) -> str:
     """`enclave add` of a product that can't be reached: what it prints, and every file it leaves in the enclave."""
     url = form.url("demo")
     env.catalog_entry(url)
-    env.configure(str(env.registry), redirects={url: env.tmp / "no-producer"})
+    # A file:// URL: `init enclave` copies the address into quoted YAML, where a Windows path's `\U` can't be read back.
+    env.configure(env.registry.as_uri(), redirects={url: env.tmp / "no-producer"})
     env.run("init", "enclave", "vault", "--path", str(env.tmp / "made"))
     enclave = env.tmp / "made" / "enclave_vault"
     env.monkeypatch.chdir(enclave)
