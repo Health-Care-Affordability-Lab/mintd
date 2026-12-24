@@ -1165,6 +1165,24 @@ def test_a_gh_failed_register_keeps_its_own_hint(
     assert "THE GH FIX" in err and "network access to the registry" not in err
 
 
+def test_a_register_the_registry_refused_keeps_the_github_advice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], patched_clients, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A git call that reaches the registry, refused for a cause mintd doesn't know, can still be GitHub access.
+    Mutation: a local failure's advice for any `GitOpError` -> red."""
+    client, _ = patched_clients
+    shutil.copy(MINIMAL, tmp_path / "metadata.json")
+    _git_repo(tmp_path)
+
+    def refused(*args: Any, **kwargs: Any) -> None:
+        raise GitOpError(["git", "push"], "remote: error: refusing to update refs/heads/register/x")
+
+    monkeypatch.setattr(client, "register", refused)
+    assert cli.main(["register", str(tmp_path)]) == 1
+    err = " ".join(capsys.readouterr().err.split())
+    assert "check `gh auth status` and network access to the registry, then rerun `mintd register`" in err
+
+
 def test_registry_sync_prints_count(
     capsys: pytest.CaptureFixture[str],
     patched_clients,

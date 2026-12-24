@@ -76,6 +76,13 @@ class GitOpError(MintdError):
         self.stderr = stderr
 
 
+class LocalGitFailed(GitOpError):
+    """A git call that reaches no remote failed, so GitHub access can't be why: the message says what is. A cause
+    on this computer (a full disk, no git to run) brings a hint of its own."""
+
+    hint = "git's message above says why"
+
+
 # ---------------------------------------------------------------------------
 # GitHub access: through gh, the one supported way
 # ---------------------------------------------------------------------------
@@ -1001,7 +1008,7 @@ class SubprocessRegistryGitOps:
         branch = self._git(["symbolic-ref", "-q", "HEAD"], cwd=work_dir).strip()  # a broken ref fails here
         # for-each-ref matches a prefix too (`feat` lists `feat/x`): compare names exactly
         if branch in self._git(["for-each-ref", "--format=%(refname)", branch], cwd=work_dir).splitlines():
-            raise GitOpError(["git", "rev-parse", "--verify", "HEAD^{commit}"], f"HEAD names {branch}, which isn't a commit")
+            raise LocalGitFailed(["git", "rev-parse", "--verify", "HEAD^{commit}"], f"HEAD names {branch}, which isn't a commit")
         return False
 
     def head_paths(self, work_dir: Path) -> list[str]:
@@ -1211,7 +1218,7 @@ class SubprocessRegistryGitOps:
                 check=True,
             )
         except FileNotFoundError as e:
-            raise GitOpError(cmd, "git not installed") from e
+            raise LocalGitFailed(cmd, "git not installed", hint="install git, or put it on your PATH, then rerun") from e
         except subprocess.TimeoutExpired as e:
             raise self._failed(cmd, f"timed out after {timeout}s", network, cwd) from e
         except subprocess.CalledProcessError as e:
@@ -1221,7 +1228,8 @@ class SubprocessRegistryGitOps:
     @staticmethod
     def _failed(cmd: list[str], stderr: str, network: tuple[str, str | None] | None, cwd: Path | None) -> GitOpError:
         remote, push = (network[1], network[0] == "push") if network is not None else (None, False)
-        return GitOpError(cmd, stderr, hint=_failure_hint(remote, stderr, cwd=cwd, folder=str(cwd or "."), push=push))
+        error = GitOpError if network is not None else LocalGitFailed  # a local call: GitHub can't be why
+        return error(cmd, stderr, hint=_failure_hint(remote, stderr, cwd=cwd, folder=str(cwd or "."), push=push))
 
     def _gh(self, args: list[str], *, cwd: Path) -> str:
         cmd = ["gh", *args]
