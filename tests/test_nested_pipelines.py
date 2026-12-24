@@ -9,7 +9,9 @@ One reader, `_dvc_state.partition_pipeline_outs`, gives mintd the same list.
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
@@ -607,6 +609,9 @@ def test_real_dvc_lands_a_nested_pipeline_s_outs_named_or_not(tmp_path: Path, re
     assert summary.targets_pulled == 3
     assert {rel: (ws / rel).read_text() for rel in files} == files
 
+    for cached in (ws / ".dvc" / "cache").rglob("*"):
+        if cached.is_file():
+            os.chmod(cached, stat.S_IWRITE)  # dvc leaves its cache read-only, and Windows won't delete a read-only file
     shutil.rmtree(ws / ".dvc" / "cache")  # so each comes from the remote, by a `dvc pull` of its own path
     for rel in files:
         (ws / rel).unlink()
