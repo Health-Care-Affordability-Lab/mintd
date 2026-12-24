@@ -1,0 +1,1 @@
++1: the catalog's git calls get the config's timeouts, so timeouts.fast caps its fetch and timeouts.transfer its clone
