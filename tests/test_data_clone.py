@@ -1217,6 +1217,23 @@ def test_clone_rev_on_a_branch_stays_on_it(producer_revs: tuple[str, dict[str, s
     assert _out("config", f"branch.{branch}.merge", cwd=dest) == f"refs/heads/{branch}"
 
 
+def test_clone_rev_finds_a_branch_whatever_your_git_names_a_new_remote(
+    producer_revs: tuple[str, dict[str, str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`clone.defaultRemoteName` in a user's git config renames a new clone's remote, and what comes after the clone
+    asks for `origin`. Mutation: drop `--origin` from the clone -> red."""
+    from mintd._registry_git_ops import SubprocessRegistryGitOps
+
+    config = tmp_path / "gitconfig"
+    config.write_text("[clone]\n    defaultRemoteName = upstream\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    url, commits = producer_revs
+    ops = SubprocessRegistryGitOps()
+    ops.clone(url, tmp_path / "clone", shallow=False, checkout=False)
+    ops.checkout_rev(tmp_path / "clone", "feature")
+    assert _out("rev-parse", "HEAD", cwd=tmp_path / "clone") == commits["feature"]
+
+
 @pytest.mark.parametrize("rev", ["main", "v1", "HEAD"])
 def test_a_revs_checkout_has_the_transfers_time_limit(producer_revs: tuple[str, dict[str, str]], tmp_path: Path,
                                                       rev: str) -> None:

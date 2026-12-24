@@ -757,11 +757,12 @@ class SubprocessRegistryGitOps:
 
         # --no-hardlinks: a clone of a local path would share its object files with that repo, so a chmod in the
         # clone would change the producer's own files. ``checkout=False`` leaves the files to ``checkout_rev``.
+        # --origin: later commands ask for `origin`, whatever `clone.defaultRemoteName` a user's git config sets.
         argv: list[str] = [
             "git",
             "-c", "http.lowSpeedLimit=1000",
             "-c", "http.lowSpeedTime=300",
-            "clone", "--progress", "--no-hardlinks", *([] if checkout else ["--no-checkout"]),
+            "clone", "--progress", "--origin=origin", "--no-hardlinks", *([] if checkout else ["--no-checkout"]),
         ]
         if shallow:
             argv.append("--depth=1")
