@@ -657,7 +657,7 @@ def enclave_pull(
                 # deliver. Judged as `data import` judges it, before the old
                 # copy moves aside and before any row changes.
                 if not (dest.is_file() or any(p.is_file() for p in dest.rglob("*"))):
-                    _require_deliverable(repo_url, output, dvc_path, name=ap.repo, rev_requested=False, retry=retry)
+                    _require_deliverable(repo_url, output.removesuffix("/."), dvc_path, name=ap.repo, rev_requested=False, retry=retry)
                 artifact_pin = _read_artifact_pin(dvc_path)
                 target_dir = _in_downloads(downloads_root, downloads_root / ap.repo / f"{artifact_pin[:7]}-{today_iso}")
                 # Outputs with the same bytes share this folder, so even --force
@@ -709,7 +709,7 @@ def enclave_pull(
             # unchanged. Not a linked folder: Windows' rmdir removes the link.
             _save_downloaded()
             _remove_leftovers(downloads_root, {ap.repo}, "_staging")
-            _remove_empty_dirs([d for d in (downloads_root / ap.repo,) if not d.is_symlink()])
+            _remove_empty_dirs([d for d in (downloads_root / ap.repo,) if _is_no_link(downloads_root, d)])
             raise
         # Saved per product, so a later failure or an interrupt can't lose it.
         _save_downloaded()
@@ -759,24 +759,28 @@ def enclave_pull(
             )
     return manifest_path, written
 
+def _is_no_link(downloads_root: Path, folder: Path) -> bool:
+    """Whether a folder in downloads/ is where its name says. downloads/ itself may be a link."""
+    return Path(inside(downloads_root, folder, read="follow") or "") == folder.relative_to(downloads_root)
+
+
 def _in_downloads(downloads_root: Path, folder: Path) -> Path:
-    """`folder`, or an error when it is a link out of downloads/, which may itself
-    be a link. Pull clears `_staging`, replaces what has an output's name and,
-    with --force, removes what no row names: through such a link each may be
-    someone else's. So it stops, rather than land and skip only the clean-up."""
-    if inside(downloads_root, folder, read="follow") is None:
-        raise MintdError(f"{folder} is a link to {os.path.realpath(folder)}, outside {downloads_root}, where a pull could "
-                         "delete files it didn't write", hint="remove the link, not what it leads to, then run the pull again")
+    """`folder`, or an error when it is a link. Pull clears `_staging`, replaces
+    what has an output's name and, with --force, removes what no row names:
+    through a link each may be someone else's, or another product's. So it
+    stops, rather than land and skip only the clean-up."""
+    if not _is_no_link(downloads_root, folder):
+        raise MintdError(f"{folder} is a link to {os.path.realpath(folder)}, where a pull could delete files it didn't write",
+                         hint="remove the link, not what it leads to, then run the pull again")
     return folder
 
 
 def _remove_leftovers(downloads_root: Path, repos: set[str], name: str) -> None:
     """Remove what pull left under `name` in each product's folder: what it staged,
     or each copy a kill left aside, on any day, a stale second copy once a --force
-    pull has every output in. Not through a link out of downloads/, where pull
-    leaves nothing."""
+    pull has every output in. Not through a link, where pull leaves nothing."""
     for r in repos:
-        if inside(downloads_root, downloads_root / r, read="follow"):
+        if _is_no_link(downloads_root, downloads_root / r):
             for stale in (downloads_root / r).glob(name):
                 _remove_payload(stale)
 
@@ -850,7 +854,8 @@ def _copy_only_what_rows_name(downloads_root: Path, folder: Path, dest: Path, ro
 
     Links are copied as links, so `pack`'s link check sees them; followed, a
     link to `/etc/passwd` would be packed as a plain file. That check asks only
-    whether a link leaves the whole transfer, so one to another product passes."""
+    whether a link leaves the whole transfer, so one to another product passes:
+    that product can land on its own."""
     named = {e.name for d in rows if _row_download_dir(downloads_root, d) == folder for e in _row_entries(downloads_root, d)}
     shutil.copytree(folder, dest, symlinks=True, ignore=lambda at, names: set(names) - named if Path(at) == folder else ())
     for p in dest.rglob("*"):  # a link that ships may lead to what stayed behind
@@ -1028,6 +1033,7 @@ def enclave_package(
     # of its outputs in it.
     for d in fresh:
         if not _row_entries(downloads_root, d):
+            _refuse_whole_repos([(d.repo, d.output)])  # no pull can bring it back
             raise InvalidTransferManifest(
                 f"downloaded[] entry references missing output: {_row_download_dir(downloads_root, d) / _output_name(d)}"
             )

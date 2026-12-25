@@ -1902,6 +1902,25 @@ def test_pull_refuses_a_folder_its_producer_cannot_deliver_and_takes_one_that_is
     assert [p.name for p in folder.rglob("*")] == ["final"]
 
 
+def test_an_empty_folder_is_pulled_when_its_path_ends_in_a_dot(
+    local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty
+):
+    """`--source-path data/final/.` is the folder `data/final`, empty at the pin.
+    Pull refused it and called it the producer's to fix.
+
+    Mutation: judge the path as typed -> red."""
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    _publish_undeliverable(local_producer, {})
+    assert cli.main(["enclave", "add", "acme", "--source-path", "data/final/."]) == 0
+
+    assert cli.main(["enclave", "pull"]) == 0
+
+    (folder,) = (enclave / "downloads" / "acme").iterdir()
+    assert [p.name for p in folder.rglob("*")] == ["final"]
+
+
 def test_the_hint_of_a_refused_pull_gets_a_repair_that_changed_no_byte(
     local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
 ):
@@ -2072,7 +2091,7 @@ def test_a_force_pull_stops_at_a_version_folder_that_links_out_of_downloads(
     assert _files(shared) == files
     assert (code, m_path.read_bytes()) == (1, manifest)
     assert _error(capsys) == (
-        f"error: {Path('downloads', 'acme', folder.name)} is a link to {shared}, outside downloads, "
+        f"error: {Path('downloads', 'acme', folder.name)} is a link to {shared}, "
         "where a pull could delete files it didn't write\n"
         "  hint: remove the link, not what it leads to, then run the pull again")
     assert list(folder.parent.iterdir()) == [folder]  # nothing left staged
@@ -2132,7 +2151,41 @@ def test_pull_cleans_up_in_downloads_wherever_that_is_and_not_through_a_link_out
         except MintdError as stopped:
             said = str(stopped)
         assert _files(data) == files, f"force={force}"
-        assert f"{folder} is a link to {data}, outside {downloads}" in said, f"force={force}"
+        assert f"{folder} is a link to {data}, where a pull" in said, f"force={force}"
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
+@pytest.mark.parametrize("linked", ["a's version folder", "a's folder"])
+def test_a_pull_touches_nothing_through_a_link_to_another_product(linked, force, tmp_path):
+    """The link leads to b's own folder, in downloads/ too, where a killed pull of
+    b left its staging folder and a copy aside. A pull of a replaced b's output,
+    deleted its other files with --force, and cleared what b's pull had left.
+
+    Mutations: ask only whether the link leaves downloads/ -> all four red; ask
+    only that in the clean-up after a failure -> `a's folder` red."""
+    from mintd.errors import MintdError
+
+    downloads, m_path = tmp_path / "downloads", tmp_path / "enclave_manifest.yaml"
+    b_version = downloads / "b" / "1234567-2026-01-01"
+    for left in (b_version / "out", b_version / "notes", downloads / "b" / "_staging", downloads / "b" / "_replaced-old"):
+        left.mkdir(parents=True)
+        (left / "b.csv").write_text("b's\n")
+    folder, target = downloads / "a", downloads / "b"
+    if linked == "a's version folder":
+        folder.mkdir()
+        folder, target = folder / f"{'f' * 7}-{_DAY}", b_version
+    folder.symlink_to(target, target_is_directory=True)
+    EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="a", registry_entry="e", pin="1", source_path="out")]).save(m_path)
+    files, said = _files(downloads / "b"), ""
+
+    try:
+        enclave_pull(_Client(), _FakeDvcOps(), manifest_path=m_path, today=_DAY, force=force)
+    except MintdError as stopped:
+        said = str(stopped)
+
+    assert _files(downloads / "b") == files
+    assert f"{folder} is a link to {target}, where a pull could delete files it didn't write" in said
 
 
 @pytest.mark.parametrize("declares", ["an output", "no outputs"])
@@ -2173,7 +2226,7 @@ def test_pull_deletes_nothing_through_a_product_folder_that_links_out_of_downloa
 
     assert _files(shared) == files
     assert code == (1 if declares == "an output" else 0)
-    said = f"error: {Path('downloads', 'acme')} is a link to {shared}, outside downloads"
+    said = f"error: {Path('downloads', 'acme')} is a link to {shared}, where a pull"
     assert (said in _error(capsys)) == (declares == "an output")
 
 

@@ -18,6 +18,7 @@ from mintd._archive_ops import (
     UnsafeArchiveMember,
 )
 from mintd.enclave import (
+    ApprovedProduct,
     DownloadedItem,
     EnclaveManifest,
     InvalidTransferManifest,
@@ -25,8 +26,10 @@ from mintd.enclave import (
     NothingToPackage,
     TransferredItem,
     enclave_package,
+    enclave_remove,
     missing_downloads,
 )
+from mintd.errors import MintdError
 from tests._fakes.archive_ops import _FakeArchiveOps
 
 
@@ -808,8 +811,8 @@ def test_package_ships_an_output_the_disk_lists_in_another_unicode_form(
 def test_a_whole_repo_row_ships_all_its_folder_holds_and_stops_when_that_is_nothing(tmp_path: Path) -> None:
     """`--source-path .` names no output, so whatever its version folder holds is
     the row's own, under any name: pull lands it as `_staging`. Once the folder
-    is empty, package stops instead of recording it as sent, and the row is
-    reported missing.
+    is empty, package stops, in pull's words, instead of recording it as sent,
+    and the row is reported missing.
 
     Mutations: look for the row's name alone -> red; ship the folder whatever it
     holds -> red; report no row without a name -> red."""
@@ -818,7 +821,7 @@ def test_a_whole_repo_row_ships_all_its_folder_holds_and_stops_when_that_is_noth
 
     shutil.rmtree(folder / "_staging")
     assert [d.output for d in missing_downloads(manifest_path=m_path)] == ["."]
-    with pytest.raises(InvalidTransferManifest, match="missing output"):
+    with pytest.raises(MintdError, match="'.' is not one output of 'acme'"):
         enclave_package(manifest_path=m_path, output_dir=tmp_path / "out", resend=True)
 
 
@@ -924,6 +927,37 @@ def test_package_stops_when_a_kept_output_is_a_link_to_what_stays_behind(
     link = "o1" if "o1" in links else "o1/a.csv"
     assert str(folder / link) in err and "no downloaded[] row names" in err and "mintd enclave pull --force" in err, err
     assert m_path.read_bytes() == before and not (m_path.parent / "transfers").exists()
+
+
+def test_the_hint_for_an_empty_whole_repo_row_works(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older mintd's `enclave pull --force` recorded `--source-path .` over an
+    empty folder. Package stops at that row, and once the hint's `enclave remove`
+    has run, it ships the rest. The hint used to be a pull, which refuses the row.
+
+    Mutation: name a missing output, as for any other row -> red."""
+    m_path, folder = _shared_folder(tmp_path, {"data/o1": _PIN}, "o1")
+    empty = folder.parent / "ddddddd-2026-05-20"
+    empty.mkdir()
+    manifest = EnclaveManifest.load(m_path)
+    (o1,) = manifest.downloaded
+    manifest.downloaded.append(o1.model_copy(
+        update={"output": ".", "artifact_pin": "d" * 32, "local_path": f"downloads/acme/{empty.name}"}))
+    manifest.approved_products += [
+        ApprovedProduct(repo="acme", registry_entry="e", pin="c" * 40, source_path=path) for path in ("data/o1", ".")]
+    manifest.save(m_path)
+    before = m_path.read_bytes()
+
+    assert cli.main(["enclave", "package", "--manifest", str(m_path)]) == 1
+
+    err = " ".join(capsys.readouterr().err.split())
+    assert "error: '.' is not one output of 'acme'" in err, err
+    assert "mintd enclave remove acme --source-path '.'" in err and "--force" not in err, err
+    assert m_path.read_bytes() == before and not (m_path.parent / "transfers").exists()
+
+    enclave_remove(None, manifest_path=m_path, name="acme", source_path=".")  # type: ignore[arg-type]
+    assert _shipped(m_path) == ["o1/t.csv"]
 
 
 def test_package_ships_a_link_that_was_broken_already(tmp_path: Path) -> None:
