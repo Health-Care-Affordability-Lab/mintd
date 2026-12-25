@@ -903,7 +903,8 @@ def cache_push(
     jobs = jobs or 8
     repo = resolve_repo_remote(project_path, remote)
     file = "config" if repo.remote_name in read_dvc_config(project_path, "repo")["remote"] else "config.local"
-    refuse_a_wider_tier(project_path, repo.remote_cfg["url"], repo.prefix, f"remote {repo.remote_name} in .dvc/{file}")
+    refuse_a_wider_tier(project_path, repo.remote_cfg["url"], cache_list_prefix(repo.prefix),
+                        f"remote {repo.remote_name} in .dvc/{file}")
     guard_no_dvc_outs_under_cache(project_path, repo.remote_name)
     tracked = dvc_tracked_paths(project_path, repo.remote_name)
 

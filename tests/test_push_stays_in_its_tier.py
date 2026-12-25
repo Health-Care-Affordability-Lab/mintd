@@ -189,6 +189,12 @@ def _dvc_level(level: str, text: str) -> str:
     return str(folder)
 
 
+def test_the_project_s_own_address_comes_before_the_user_s(tmp_path: Path) -> None:
+    """A remote of the same name in dvc's global config. Mutation: read the global file last -> red."""
+    _dvc_level("GLOBAL", _remote("storage", "s3://b/pub/demo"))
+    _pushes(_project(tmp_path, "labonly", "s3://b/lab/demo"))
+
+
 def test_a_remote_kept_in_the_user_s_own_dvc_config_is_judged(tmp_path: Path) -> None:
     """`dvc remote add --global`: dvc reads the url from there, before its system file's. Mutations: read the project's
     two files only -> red; read the global file before the system one -> red."""
@@ -198,16 +204,45 @@ def test_a_remote_kept_in_the_user_s_own_dvc_config_is_judged(tmp_path: Path) ->
     assert f"can't go to pub/, where remote open in {mine}/config sends it (s3://b/pub/demo)" in str(exc)
 
 
-def test_a_tier_that_isn_t_public_never_goes_to_the_public_folder(tmp_path: Path) -> None:
-    assert "private data (metadata.json: lab/demo/) can't go to pub/" in str(
-        _refused(_project(tmp_path, "private", "s3://b/pub/demo")))
+@pytest.mark.parametrize("own, goes, refused", [
+    ("pub/demo/", ["pub", "lab"], []),
+    ("lab/demo/", ["lab", "vendor_a"], ["pub"]),
+    ("vendor_a/demo/", ["vendor_a"], ["pub", "lab", "vendor_b"]),
+    ("", ["lab"], ["pub"]),
+], ids=["public", "lab-only", "licensed", "no-folder"])
+def test_private_is_read_as_the_tier_of_the_folder_metadata_json_names(
+    tmp_path: Path, own: str, goes: list[str], refused: list[str],
+) -> None:
+    """`mintd init` wrote `private` for every tier up to v0.18.0, beside the chosen tier's folder. Mutations: read it as
+    lab-only -> the public case red; as no tier -> the public and the licensed case red."""
+    for top in (*goes, *refused):
+        root = tmp_path / top
+        root.mkdir()
+        _project(root, "private", f"s3://b/{top}/demo", prefix=own)
+        if top in goes:
+            _pushes(root)
+        else:
+            assert f"can't go to {top}/, where remote storage in .dvc/config sends it" in str(_refused(root))
+
+
+@pytest.mark.parametrize("tier", ["public", "labonly"])
+def test_a_tier_counts_without_a_storage_block(tmp_path: Path, tier: str) -> None:
+    """Mutation: give no tier when metadata.json has no `storage` -> the public case red."""
+    root = _project(tmp_path, tier, "s3://b/pub/demo")
+    (root / "metadata.json").write_text(json.dumps({"governance": {"classification": tier}}), encoding="utf-8")
+    if tier == "public":
+        _pushes(root)
+    else:
+        assert "labonly data (metadata.json: no folder) can't go to pub/" in str(_refused(root))
 
 
 @pytest.mark.parametrize("body", [
     b'{"governance": {"contract_info": ""}}', b'{"governance": "public"}', b"[1]", b"<<<<<<< HEAD\n{", b"\xe9",
+    b"[" * 5000,
 ])
 def test_a_metadata_json_that_gives_no_tier_isn_t_public(tmp_path: Path, body: bytes) -> None:
-    """No tier, a governance that isn't an object, a file that isn't one, isn't JSON (a merge left open) or isn't UTF-8.
+    """No tier, a governance that isn't an object, a file that isn't one, isn't JSON (a merge left open), isn't UTF-8 or
+    is nested too deep to read.
     The public folder can't be taken back, so none of them reaches it."""
     root = _project(tmp_path, "public", "s3://b/pub/demo")
     (root / "metadata.json").write_bytes(body)
@@ -232,13 +267,48 @@ def test_a_licensed_product_goes_only_to_its_own_licensor_s_folder(
     Mutations: judge a licensed product as any other -> every case but pub/ red; drop RESERVED_SLUGS -> the case where
     both files say lab/ red; read no prefix as an empty one -> the last red, at the top of the bucket."""
     root = _project(tmp_path, "licensed", f"s3://b/{folder}", prefix=prefix)
-    assert f"can't go to {folder}/, where remote storage in .dvc/config sends it" in str(_refused(root))
+    where = f"{folder}/" if folder else "the top of the bucket"
+    assert f"can't go to {where}, where remote storage in .dvc/config sends it" in str(_refused(root))
+
+
+@pytest.mark.parametrize("bucket, url", [("b", "s3://b"), ("b", "s3://b/"), ("b/team", "s3://b/team"),
+                                         ("b/team/", "s3://b/team/")])
+@pytest.mark.parametrize("tier", ["labonly", None, "public"])
+def test_only_a_public_product_goes_to_the_top_of_the_bucket(
+    tmp_path: Path, tier: str | None, bucket: str, url: str,
+) -> None:
+    """There each file lands in the first folder of its own path, so a tracked `pub/a.csv` would be public. Mutations:
+    let the top of the bucket pass -> every case that isn't public red; look for the bucket's own prefix with its slash
+    only -> `team` red."""
+    root = _project(tmp_path, tier, url, bucket=bucket)
+    if tier == "public":
+        _pushes(root)
+    else:
+        assert "can't go to the top of the bucket, where remote storage in .dvc/config sends it" in str(_refused(root))
+
+
+@pytest.mark.parametrize("remotes", ["s3://[b/lab/demo", {"storage": "remote://base/demo", "base": "s3://[b/lab"}])
+def test_an_address_that_cant_be_read_is_one_error(tmp_path: Path, remotes: str | dict[str, str]) -> None:
+    """A bracket left from a template. Mutation: let Python's own ValueError through -> red."""
+    assert str(_refused(_project(tmp_path, "labonly", remotes))) == (
+        "nothing was uploaded: the url of remote storage in .dvc/config isn't a valid address: s3://[b/lab/demo")
+
+
+@pytest.mark.parametrize("tier, top", [("Licensed", "vendor_b"), ("Licensed", "lab"), ("LabOnly", "pub")])
+def test_a_tier_written_with_a_capital_is_the_same_tier(tmp_path: Path, tier: str, top: str) -> None:
+    """Mutation: compare the tier as written -> both Licensed cases red."""
+    assert f"{tier.lower()} data (metadata.json: vendor_a/demo/) can't go to {top}/" in str(
+        _refused(_project(tmp_path, tier, f"s3://b/{top}/demo", prefix="vendor_a/demo/")))
+
+
+def test_public_written_with_a_capital_still_goes_to_the_public_folder(tmp_path: Path) -> None:
+    _pushes(_project(tmp_path, "Public", "s3://b/pub/demo", prefix="pub/demo/"))
 
 
 @pytest.mark.parametrize("tier, url", [
     ("labonly", "s3://b/lab/demo"), ("labonly", "s3://b/lab/demo_2/"), ("labonly", "s3://b/lab/pub/demo"),
     ("labonly", "s3://b/vendor_a/demo"), ("labonly", "s3://another-bucket/lab/demo"), ("labonly", "s3://b/public/demo"),
-    ("labonly", "s3://b"), ("labonly", "s3://b/team/lab/demo"), ("licensed", "s3://b/team//vendor_a/demo"),
+    ("labonly", "s3://b/team/lab/demo"), ("licensed", "s3://b/team//vendor_a/demo"),
     ("public", "s3://b/pub/demo"), ("public", "s3://b/lab/demo"), ("public", "s3://b/vendor_a/demo"),
     ("licensed", "s3://b/vendor_a/demo"), ("licensed", "s3://b/vendor_a/demo_2"),
     ("licensed", "s3://b/team/vendor_a/demo"), ("private", "s3://b/lab/demo"), (None, "s3://b/lab/demo"),
@@ -343,3 +413,11 @@ def test_cache_push_in_its_own_tier_uploads_as_before(s3_versioned, tmp_path: Pa
     root = _project(tmp_path, "labonly", LAB, bucket=bucket, local=_remote("storage", PUB))
     _cache_push(root, s3)
     assert [o["Key"] for o in s3.list_objects_v2(Bucket=bucket)["Contents"]] == ["lab/demo/cache/notes.txt"]
+
+
+def test_cache_push_at_the_top_of_the_bucket_uploads_as_before(s3_versioned, tmp_path: Path) -> None:
+    """The cache lane puts every file under `cache/`, so none can land in `pub/`. Mutation: judge the url's own folder
+    -> red."""
+    s3, bucket = s3_versioned
+    _cache_push(_project(tmp_path, "labonly", f"s3://{bucket}", bucket=bucket), s3)
+    assert [o["Key"] for o in s3.list_objects_v2(Bucket=bucket)["Contents"]] == ["cache/notes.txt"]

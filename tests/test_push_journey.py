@@ -335,6 +335,22 @@ def test_a_lab_only_product_is_never_uploaded_to_the_public_folder(producer, s3_
     assert s3_server.puts == [] and state() == before
 
 
+def test_a_lab_only_products_own_pub_folder_isnt_uploaded_to_the_top_of_the_bucket(producer, s3_server, real_dvc, capsys):
+    """With the folder missing from the url, dvc uploads each file to its own path, so `pub/secret.csv` landed in the
+    public folder. Mutation: let the top of the bucket pass -> red."""
+    (producer / "metadata.json").write_text(json.dumps({
+        "governance": {"classification": "labonly"}, "storage": {"bucket": BUCKET, "prefix": "lab/a/"}}), encoding="utf-8")
+    (producer / "pub").mkdir()
+    (producer / "pub" / "secret.csv").write_text("secret\n", encoding="utf-8")
+    real_dvc(["add", "-q", "pub/secret.csv"], cwd=producer, check=True)
+    real_dvc(["remote", "modify", "storage", "url", f"s3://{BUCKET}"], cwd=producer, check=True)
+    assert cli.main(["data", "push"]) == 1
+    err = _out(capsys)
+    assert s3_server.puts == [], err
+    assert "labonly data (metadata.json: lab/a/) can't go to the top of the bucket, where remote storage in " \
+           ".dvc/config sends it (s3://journey-bucket)" in err, err
+
+
 def test_an_address_dvc_fills_in_uploads_nothing(producer, s3_server, capsys):
     """dvc puts the remote's `region` where its url says `%(region)s`. mintd reads the url as written, so it saw a folder
     of that name while dvc uploaded all three files to the public one. Mutation: drop the `%(` check -> red."""

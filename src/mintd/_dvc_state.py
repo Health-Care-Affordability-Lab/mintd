@@ -1247,8 +1247,11 @@ def upload_url(root: Path, remote: str) -> tuple[str, str, str]:
             for name, section in _read_dvc_config_file(root / file)["remote"].items() if "url" in section}
     url, named_in = (remote, "core.remote") if "%(" in remote else urls.pop(remote_key(remote), ("", ""))
     # Each remote is followed once, so a circle of them ends.
-    while (at := urlsplit(url)).scheme == "remote" and "%(" not in url:
-        url = f"{urls.pop(remote_key(at.netloc), ('', ''))[0]}/{at.path.lstrip('/')}"
+    try:
+        while (at := urlsplit(url)).scheme == "remote" and "%(" not in url:
+            url = f"{urls.pop(remote_key(at.netloc), ('', ''))[0]}/{at.path.lstrip('/')}"
+    except ValueError as exc:  # a stray bracket, as in s3://[bucket/folder
+        raise MintdError(f"nothing was uploaded: the url of {named_in} isn't a valid address: {url}") from exc
     return url, at.path + (f"#{at.fragment}" if at.fragment else ""), named_in
 
 

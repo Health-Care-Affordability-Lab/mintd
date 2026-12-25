@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 from urllib.parse import urlparse
 
 from .errors import MintdError
@@ -245,8 +245,10 @@ def compute_storage_prefix(
 
 
 def refuse_a_wider_tier(root: Path, url: str, folder: str, named_in: str) -> None:
-    """Raise when an upload would land in a folder of a wider tier than the product's own: ``pub/`` unless metadata.json
-    says public, and for licensed data any folder but its licensor's, the first one of metadata.json's prefix.
+    """Raise when an upload would land in a folder of a wider tier than the product's own: ``pub/``, or the bucket's
+    top, unless metadata.json says public, and for licensed data any folder but its licensor's, the first one of
+    metadata.json's prefix. ``private``, which `mintd init` wrote for every tier up to v0.18.0, is read as the tier of
+    that first folder.
     ``folder`` is where in the bucket ``url`` leads, as the one that uploads reads it, and ``named_in`` is where the url
     is set. Nothing is ever deleted from S3, so what lands there stays. Any other folder passes (`check` reports a url
     that isn't metadata.json's), and so does a project with no metadata.json. A ``url`` that holds ``%(`` is refused for
@@ -255,14 +257,19 @@ def refuse_a_wider_tier(root: Path, url: str, folder: str, named_in: str) -> Non
         raise MintdError(f"nothing was uploaded: dvc fills in the %(...)s part of {url}, so mintd can't tell where "
                          f"{named_in} sends it: write the address out in full")
     bucket, prefix, _, _, tier = _read_metadata_storage(root / "metadata.json")
-    # The top folder it lands in, after the prefix the bucket itself can hold (`bucket/team`).
-    top = folder.strip("/").removeprefix((bucket or "").strip("/").partition("/")[2] + "/").lstrip("/").split("/")[0]
-    licensor = (prefix or "").strip("/").split("/")[0] or None  # with none recorded, no folder is its own
-    wider = (top in RESERVED_SLUGS or top != licensor) if tier == "licensed" else (top == "pub" and tier != "public")
+    # The top folder it lands in, after the prefix the bucket itself can hold (`bucket/team`). It is empty at the top of
+    # the bucket, where each file lands in the first folder of its own path: a tracked `pub/a.csv` would be public.
+    inner = (bucket or "").strip("/").partition("/")[2]
+    top = f"{folder.strip('/')}/".removeprefix(f"{inner}/").lstrip("/").split("/")[0]
+    own = (prefix or "").strip("/").split("/")[0] or None  # with none recorded, no folder is a licensed product's own
+    if tier == "private":
+        tier = {"pub": "public", "lab": "labonly", None: None}.get(own, "licensed")
+    wider = (top in RESERVED_SLUGS or top != own) if tier == "licensed" else (top in ("", "pub") and tier != "public")
     if wider and url.lower().startswith("s3://") and (root / "metadata.json").is_file():
-        raise MintdError(f"nothing was uploaded: {tier or 'untiered'} data (metadata.json: {prefix or 'no folder'}) "
-                         f"can't go to {top}/, where {named_in} sends it ({url})",
-                         hint=f"correct the url of {named_in}; a product's tier is changed by the maintainer")
+        raise MintdError(
+            f"nothing was uploaded: {tier or 'untiered'} data (metadata.json: {prefix or 'no folder'}) can't go to "
+            f"{f'{top}/' if top else 'the top of the bucket'}, where {named_in} sends it ({url})",
+            hint=f"correct the url of {named_in}; a product's tier is changed by the maintainer")
 
 
 # ---------- helpers --------------------------------------------------
@@ -270,15 +277,15 @@ def refuse_a_wider_tier(root: Path, url: str, folder: str, named_in: str) -> Non
 
 def _read_metadata_storage(
     metadata_path: Path,
-) -> tuple[str | None, str | None, str | None, bool, Any]:
-    """Return (bucket, prefix, remote_name, storage_block_present, classification). What metadata.json doesn't give is
-    None, and so is all of it when the file is missing or isn't a JSON object."""
+) -> tuple[str | None, str | None, str | None, bool, str | None]:
+    """Return (bucket, prefix, remote_name, storage_block_present, classification in lower case). What metadata.json
+    doesn't give is None, and so is all of it when the file is missing or isn't a JSON object."""
     try:
         data = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):  # ValueError: broken JSON, or not UTF-8
+    except (OSError, ValueError, RecursionError):  # ValueError: broken JSON, or not UTF-8
         data = None
     storage, governance = (data.get(name) if isinstance(data, dict) else None for name in ("storage", "governance"))
-    tier = governance.get("classification") if isinstance(governance, dict) else None
+    tier = str(governance.get("classification") or "").lower() or None if isinstance(governance, dict) else None
     if not isinstance(storage, dict):
         return None, None, None, False, tier
     bucket = storage.get("bucket")
