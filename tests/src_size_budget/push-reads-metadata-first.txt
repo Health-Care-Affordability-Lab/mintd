@@ -1,0 +1,1 @@
++10: a metadata.json that isn't UTF-8 is one clear error in check, register and release, and stops data push before its first upload

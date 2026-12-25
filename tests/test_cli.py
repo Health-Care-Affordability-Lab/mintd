@@ -1261,6 +1261,25 @@ def test_cli_registry_register_v2_validation_error_renders_clean(
     assert "Traceback" not in err
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "latin-1"])
+@pytest.mark.parametrize("argv", [["register"], ["release", "--path"]], ids=["register", "release"])
+def test_cli_register_and_release_on_a_metadata_json_that_is_not_utf8(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    patched_clients,
+    argv: list[str],
+    encoding: str,
+) -> None:
+    """Saved as UTF-16 or Latin-1, as a Windows editor can, the file ended both in a UnicodeDecodeError traceback.
+    Mutation: read it with `read_text` in `_load_metadata_with_schema_hint` -> red."""
+    text = MINIMAL.read_text(encoding="utf-8").replace("Cleaned", "Café")
+    (tmp_path / "metadata.json").write_bytes(text.encode(encoding))
+    rc = cli.main([*argv, str(tmp_path)])
+    assert rc == 1
+    assert " ".join(capsys.readouterr().err.split()) == (
+        "error: metadata.json must be UTF-8 text hint: save it again as UTF-8, without a BOM")
+
+
 def test_cli_register_catalog_already_exists_says_the_catalog_job_keeps_it_current(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

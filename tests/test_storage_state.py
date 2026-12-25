@@ -59,6 +59,16 @@ def test_inspect_storage_treats_a_metadata_json_that_is_not_an_object_as_absent(
     assert inspect_storage(tmp_path).state == StorageState.FRESH
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "latin-1"])
+def test_inspect_storage_treats_a_metadata_json_that_is_not_utf8_as_absent(tmp_path: Path, encoding: str) -> None:
+    """As it treats broken JSON. `import --all` reads only the remote's name from the producer's tree, and the
+    producer's metadata.json in another encoding stopped it. Mutation: catch only JSONDecodeError -> red."""
+    (tmp_path / "metadata.json").write_bytes('{"description": "Café"}'.encode(encoding))
+    _write_dvc_config(tmp_path, remote="storage", url="s3://bucket/lab/p/")
+    inspection = inspect_storage(tmp_path)
+    assert (inspection.state, inspection.dvc_remote_name) == (StorageState.PARTIAL_DVC_ONLY, "storage")
+
+
 def test_inspect_storage_initialized_matching(tmp_path: Path) -> None:
     """Both sides present, name + URL match => INITIALIZED."""
     _write_metadata(tmp_path, {

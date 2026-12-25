@@ -65,7 +65,7 @@ from ._s3 import create_client as _create_s3_client  # the S3 boundary: tests st
 from .catalog import CatalogClient, CatalogNotFound
 from .errors import MintdError, unreachable_repo_hint
 from .imports import DataDependency, scan_imports
-from .model import Metadata
+from .model import Metadata, read_metadata_text
 from .producer import FetchError, Fetcher, GitArchiveFetcher, ProducerError, ProducerView
 from ._producer_git_ops import is_plain_rev
 
@@ -205,7 +205,7 @@ def check_project(
 
     Producer section:
       - metadata.json missing → 1 error finding
-      - metadata.json malformed JSON → 1 error finding
+      - metadata.json not UTF-8, or malformed JSON → 1 error finding
       - metadata.json fails Pydantic → 1 error finding per ValidationError entry
       - storage drift → 1 error finding (checked even when Pydantic fails)
       - valid → data_products.primary, repository.github_url and, when `.dvc/`
@@ -292,10 +292,11 @@ def _producer_findings(project_path: Path, git_ops: RegistryGitOps | None = None
             )
         ]
 
-    raw = metadata_path.read_text(encoding="utf-8")
-
     try:
+        raw = read_metadata_text(metadata_path)
         value = json.loads(raw)
+    except MintdError as e:
+        return [CheckFinding(severity="error", section="producer", kind="metadata_invalid", message=str(e), hint=e.hint)]
     except json.JSONDecodeError as e:
         return [
             CheckFinding(

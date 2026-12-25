@@ -255,7 +255,7 @@ def _read_metadata_storage(
         return None, None, None, False
     try:
         data = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (ValueError, OSError, RecursionError):  # broken JSON, not UTF-8, or nested too deeply to parse
         return None, None, None, False
     if not isinstance(data, dict):
         return None, None, None, False
