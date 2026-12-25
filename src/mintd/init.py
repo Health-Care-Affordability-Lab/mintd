@@ -18,7 +18,7 @@ from typing import Literal
 
 from ._config import _default_config_path
 from ._console import Reporter
-from .errors import MintdError
+from .errors import CREDENTIAL_FIX, MintdError, url_refusal
 from ._init_ops import InitNonInteractive, InitOpError, InitOps, SubprocessInitOps
 from ._paths import inside
 from ._storage_state import compute_storage_prefix, slug_problem
@@ -150,6 +150,14 @@ def _prompt_classification(
             break
 
     return tier, slug
+
+
+def _refuse_credentialed(metadata: Metadata, path: Path) -> None:
+    """A resumed init reads a metadata.json the user may have edited, and writes it back."""
+    repo = metadata.repository
+    for field, url in (("repository.github_url", repo.github_url), ("repository.mirror.url", repo.mirror.url)):
+        if why := url_refusal(url):
+            raise InitOpError(f"{path}: {field} {why}", hint=CREDENTIAL_FIX)
 
 
 def init_project(
@@ -331,6 +339,7 @@ def init_project(
                 raise InitOpError(
                     f"{metadata_path} is not valid mintd metadata: {exc}"
                 ) from exc
+            _refuse_credentialed(metadata, metadata_path)
             # The tier just chosen, on a resume too: one answered differently from the run cut short
             # would otherwise keep the first answer while the prefix below follows the new one.
             metadata.governance.classification = classification or metadata.governance.classification
@@ -397,7 +406,7 @@ def init_project(
             suggestion = (
                 f" This repo's git origin is {_https_remote(origin)} — "
                 "probably what belongs in the field."
-                if origin
+                if origin and not url_refusal(origin)
                 else ""
             )
             reporter.warn(

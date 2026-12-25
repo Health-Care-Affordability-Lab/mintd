@@ -157,3 +157,47 @@ def failed_here_hint(stderr: str, folder: str, *, tmp: bool = False, producer: b
             return f"this account was refused '{denied}'\ncheck its permissions"
         return f"this account can't write in {folder}\ncheck the permissions there"
     return None
+
+
+_PLAIN_URL = re.compile(
+    r"(?i)file:///.*|(?:(?:(?:git\+)?ssh|ssh\+git)://(?:[^\s/:@?#,%]+@)?|[a-z][a-z0-9+.-]*://)"
+    # A host is required: git reads `https:///user:pw@host/r` as that login. And no "@" in what follows a port:
+    # `https://user:12/pw@host` is a password with a raw "/", read as host `user`.
+    r"(?:\[[0-9a-f:.]+\]|[^\s/:@?#,]+)(?:/[^?#]*|:\d*(?:/[^?#@]*)?)?")
+# With no scheme: `user:password@host:path` (the user may be empty), or a "?" or "#" in the host or after a ":".
+# The lookahead leaves a Windows path (`C:\repo\a@b`) alone: no name in one holds a ":" or a "?".
+_SCP_CREDENTIAL = re.compile(r"(?![A-Za-z]:[\\/][^:?]*$)(?:[^/:@]*:[^/]*@|[^/:?#]*(?::.*(?:@[^/]*:|[?#])|[?#]))")
+
+# Must be a plain URL or is refused: anything with "://", a scheme with one slash or a backslash (curl reads a login
+# from `https:/user:pw@host`), and git's `helper::address`.
+_CLAIMS_A_SCHEME = re.compile(r"(?i).*://|(?:git\+)?(?:https?|ftps?|ssh(?:\+git)?|git|s3|file):[\\/]|[a-z0-9][a-z0-9+.-]*::")
+# Python's urlsplit drops a tab or a newline inside a URL, so what it hides is read all the same. A plain space
+# passes: dvc takes `s3://bucket/my lab`, and folders have them.
+_CONTROL = re.compile(r"[^\S ]|[\x00-\x1f\x7f-\x9f]")
+
+URL_REFUSED = "holds a credential, a query or a fragment, or isn't a well-formed URL"
+CREDENTIAL_FIX = ("edit the URL in that file, then revoke the credential\n"
+                  "GitHub is reached through gh, other git hosts through git's helper\n"
+                  "S3 through the AWS credentials file")
+
+
+def url_refusal(url: str) -> str | None:
+    """Why mintd won't read ``url``, or None. The reason quotes no part of it.
+
+    Refused: a login on a URL that isn't ssh (a token can sit there, so a
+    login with no secret, as in `https://user@host/r.git`, is refused too), a
+    password on any address, a "?" or "#", a URL with no host, a port that
+    isn't digits, a control character or any whitespace but a space inside,
+    http(s), ftp(s), ssh, git, s3 or file (or a `git+` form) not followed by
+    "//", git's `helper::address`, and an "@" after a port (write one that
+    belongs to the path as `%40`). Not judged, because each reads as an
+    ordinary address: a token in the path, a token as an ssh login or as a
+    login with a raw "/" and no colon, and an address with no scheme whose
+    first ":" comes before any "@" (`someone:12,pass/word@host`, which git
+    reads as host `someone`). `file://` and local paths otherwise pass.
+    Anything over 2,000 characters is refused."""
+    url = url.strip()
+    # The length first: the second pattern is quadratic on a long run of "@".
+    refused = len(url) > 2000 or _CONTROL.search(url) or (
+        not _PLAIN_URL.fullmatch(url) if _CLAIMS_A_SCHEME.match(url) else _SCP_CREDENTIAL.match(url))
+    return URL_REFUSED if refused else None

@@ -33,7 +33,7 @@ from pydantic import ValidationError
 
 from . import __version__, config_ops
 from ._console import Reporter
-from ._config import Config, ConfigError, Timeouts
+from ._config import Config, ConfigError, ConfigUrlRefused, Timeouts
 from ._dvc_ops import (
     DvcOpError,
     DvcOps,
@@ -51,12 +51,13 @@ from ._dvc_invoke import PULL_DVC_ARGS, dvc_root, refused_pull_arg
 from ._fast_sync_ops import FastSyncOps
 from . import _s3
 from ._s3 import S3AccessDenied
-from .errors import MintdError, strip_userinfo, unreachable_repo_hint
+from .errors import MintdError, strip_userinfo, unreachable_repo_hint, url_refusal
 from ._push_verify import Gate, Prepared, PutBack, judge as judge_push, put_back_unverified
 from ._registry_git_ops import RegistryGitOps, SubprocessRegistryGitOps
 from .catalog import (
     CatalogAlreadyExists,
     CatalogClient,
+    CatalogEntryRefused,
     CatalogFilter,
     GitCatalogClient,
 )
@@ -1119,6 +1120,12 @@ def _handle_init(args: argparse.Namespace) -> int:
     )
 
     reporter = getattr(args, "_reporter", None) or Reporter()
+    try:  # before the prompts, so a config init refuses costs no answers
+        config = Config.load()
+    except ConfigUrlRefused:
+        raise  # init writes these URLs into a project; any other invalid config falls back to defaults
+    except Exception:
+        config = Config()  # type: ignore[call-arg]
     # Slice 30 P1 (reviewer-flagged): enclave projects don't use DVC storage
     # wiring and must not require a TTY. Skip the classification prompt.
     classification: str | None = None
@@ -1126,10 +1133,6 @@ def _handle_init(args: argparse.Namespace) -> int:
     if args.project_type != "enclave":
         classification, slug = _prompt_classification(reporter=reporter)
 
-    try:
-        config = Config.load()
-    except Exception:
-        config = Config()  # type: ignore[call-arg]
     bucket = config.storage_bucket_prefix
     endpoint = config.storage_endpoint
     # Slice 30: write the AWS profile into .dvc/config so consumers
@@ -1874,6 +1877,8 @@ def _handle_data_ls(args: argparse.Namespace) -> int:
     endpoint = storage.get("endpoint") or ""
     versioning = bool(storage.get("versioning"))
 
+    if why := url_refusal(str(endpoint)):
+        raise CatalogEntryRefused(f"catalog entry {args.name!r}: storage.endpoint {why}")
     if not bucket or not endpoint:
         reporter.error(
             f"catalog entry {args.name!r} has no usable storage block",
@@ -2375,7 +2380,14 @@ def _handle_data_list(args: argparse.Namespace) -> int:
     else:
         pretty_text = _render_catalog_table(entries, detailed=args.detailed, width=args.width)
     reporter.result(catalog_payload, pretty=lambda _p: pretty_text)
-    return 0
+    return _report_refused(client.refused, reporter)
+
+
+def _report_refused(refused: list[str], reporter: Reporter) -> int:
+    """One error per catalog entry left out of a listing because its URL holds a credential; 1 when there is any."""
+    for why in refused:
+        reporter.error(why, hint=CatalogEntryRefused.hint)
+    return 1 if refused else 0
 
 
 _TYPE_PREFIXES = ("data_", "prj_")
@@ -2884,7 +2896,7 @@ def _handle_registry_sync(args: argparse.Namespace) -> int:
     with reporter.status("Refreshing registry cache..."):
         count = client.sync()
     print(f"synced ({count} entries)")
-    return 0
+    return _report_refused(client.refused, reporter)
 
 
 def _handle_registry_rebuild(args: argparse.Namespace) -> int:
@@ -2965,7 +2977,7 @@ def _handle_release(args: argparse.Namespace) -> int:
 
 def _handle_config_show(args: argparse.Namespace) -> int:
     config = Config.load(args.path) if args.path is not None else Config.load()
-    # A registry_url can carry a token; the shown config never does.
+    # A backstop: a config that loads holds no credential, and what is shown never does.
     text = config_ops.render_config(config, json_out=args.json_out, for_display=True)
     # YAML emits a trailing newline already; JSON does not. Use print's
     # default newline only when the rendered text doesn't carry one.
@@ -2987,7 +2999,7 @@ def _handle_config_setup(args: argparse.Namespace) -> int:
         config = config_ops.interactive_setup(args.path, write=write)
     if args.dry_run:
         print("# dry-run: would write the following:")
-    print(config_ops.render_config(config, for_display=True), end="")  # the file keeps a URL's credentials; the echo doesn't
+    print(config_ops.render_config(config, for_display=True), end="")  # shown, as a backstop
     return 0
 
 

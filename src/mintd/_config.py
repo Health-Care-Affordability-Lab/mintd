@@ -13,13 +13,21 @@ import os
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from .errors import MintdError
+from .errors import CREDENTIAL_FIX, URL_REFUSED, MintdError, url_refusal
 
 
 class ConfigError(MintdError):
     """Malformed YAML or Pydantic-validation failure while loading config."""
+
+
+class _UrlRefused(ValueError):
+    """What the URL validator raises: pydantic keeps the exception, so `_invalid` tells it by type."""
+
+
+class ConfigUrlRefused(ConfigError):
+    """A URL in the config holds a credential. Its own type: `init` stops on it and on no other config error."""
 
 
 logger = logging.getLogger(__name__)
@@ -68,6 +76,14 @@ class Config(BaseModel):
     # with stata-mp also benefit.
     stata_executable: str | None = Field(default=None, description="The Stata command to run. Optional; unset means stata.")
 
+    @field_validator("registry_url", "storage_endpoint")
+    @classmethod
+    def _holds_no_credential(cls, url: str | None) -> str | None:
+        """A validator is safe here only because `_plain_errors` prints the field and this message, never the value."""
+        if url and url_refusal(url):
+            raise _UrlRefused(URL_REFUSED)
+        return url
+
     @model_validator(mode="after")
     def _cache_dir_is_absolute(self) -> "Config":
         # Relative, it would be read from whatever folder mintd runs in, so a typo like `mintd-cache` makes a cache
@@ -92,10 +108,10 @@ class Config(BaseModel):
         try:
             return cls.model_validate(data)
         except ValidationError as e:
-            raise ConfigError(
-                f"invalid config in {path} (note the timeouts: block added in v2): {_plain_errors(e)}",
-                hint="fix it with `mintd config setup` (return clears a value that isn't valid), "
-                     "or clear one field with `mintd config setup --set <field>=`",
+            raise _invalid(
+                f"invalid config in {path} (note the timeouts: block added in v2)", e,
+                "fix it with `mintd config setup`: return clears an invalid value\n"
+                "or clear one field with `mintd config setup --set <field>=`",
             ) from e
 
     def resolved_cache_dir(self) -> Path:
@@ -152,6 +168,14 @@ class Config(BaseModel):
         if isinstance(data, dict) and (unknown := cls.unknown_keys(data)):
             _warn_once(", ".join(unknown))
         return data
+
+
+def _invalid(what: str, e: ValidationError, hint: str | None = None) -> ConfigError:
+    """The error for a config that doesn't validate. When a URL in it is refused it is a `ConfigUrlRefused`, and
+    the fix is given once, after ``hint``, however many fields are refused."""
+    if any(isinstance(err.get("ctx", {}).get("error"), _UrlRefused) for err in e.errors()):
+        return ConfigUrlRefused(f"{what}: {_plain_errors(e)}", hint="\n".join(filter(None, (hint, CREDENTIAL_FIX))))
+    return ConfigError(f"{what}: {_plain_errors(e)}", hint=hint)
 
 
 def _plain_errors(e: ValidationError) -> str:

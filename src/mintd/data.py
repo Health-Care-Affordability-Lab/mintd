@@ -489,8 +489,9 @@ def _require_deliverable(
     """dvc exited 0 and landed no file for ``path``. Raise unless the
     producer's tree at the pin dvc recorded can deliver it empty (an empty
     directory out, say), judged by `_dvc_state.delivery` with the inputs
-    `mintd check` uses, so the two cannot disagree. Offline: reads the
-    producer's git, never its bucket."""
+    `mintd check` uses, so the two cannot disagree. A producer whose
+    `.dvc/config` holds a URL mintd refuses can't be judged, so that raises
+    too. Offline: reads the producer's git, never its bucket."""
     pin = DataDependency.from_dvc_file(pointer).contract_pin
     if not pin:
         # `--dvc-arg=--no-exec` records no `rev_lock`: nothing was meant to
@@ -513,11 +514,13 @@ def _require_deliverable(
                 f"{access}, then {retry}",
             ) from exc
         storage = inspect_storage(tree)
-        # `storage.dvc_refused` can't be set here: dvc import refuses such a producer's config first.
         verdict = delivery(
             tree, path, storage.dvc_remote_name or "", version_aware=storage.dvc_version_aware
         )
-    if verdict.deliverable:
+    # Only a URL mintd refuses is passed on here: dvc import refuses the other configs first. The verdict then had no
+    # remote to go by, so S3 version IDs that are missing don't show in it.
+    refused = storage.dvc_refused and f"the producer's {storage.dvc_refused}"
+    if verdict.deliverable and not refused:
         return
     if rev_requested:
         # The producer may have fixed it since: their `check` judges HEAD.
@@ -533,7 +536,7 @@ def _require_deliverable(
         )
     raise UndeliverableImport(
         f"{path!r} of {name!r} @ {pin[:7]} cannot be delivered by 'mintd import': "
-        f"{verdict.detail}; nothing was imported for it",
+        f"{refused or verdict.detail}; nothing was imported for it",
         hint,
     )
 
@@ -720,7 +723,7 @@ def _cloned_metadata_entry(
 
 def _require_repo_url(entry: dict[str, Any], *, name: str) -> str:
     url = _section(entry, "repository").get("github_url")
-    if not url:
+    if not url or not isinstance(url, str):  # a list or a mapping is no URL either
         raise ValueError(f"catalog entry {name!r} has no repository.github_url")
     return url
 

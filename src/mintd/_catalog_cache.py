@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ._catalog_serializer import deserialize
 from ._registry_git_ops import RegistryGitOps
-from .catalog import CatalogEntry, CatalogFilter
+from .catalog import CatalogEntry, CatalogEntryRefused, CatalogFilter
 
 # Project types correspond to the four catalog subdirectories. The model's
 # `project.type` literal is the source of truth; this list must stay in sync.
@@ -50,6 +50,7 @@ class CatalogCache:
         git_ops: RegistryGitOps,
     ) -> None:
         self._work_dir = work_dir
+        self.refused: list[str] = []
         self._registry_url = registry_url
         self._git_ops = git_ops
 
@@ -62,7 +63,8 @@ class CatalogCache:
     # ------------------------------------------------------------------
 
     def ensure_fresh(self) -> None:
-        """Clone if absent, otherwise checkout main + fetch + reset.
+        """Clone if absent, otherwise checkout main + fetch + reset. A clone an older mintd made can hold a token
+        in its `.git/config`: the config refuses such a URL now, and the clone keeps the one it was made with.
 
         Switching to main BEFORE ``reset --hard`` is load-bearing: if a
         prior ``register``/``update`` left us on a ``register/<name>``
@@ -117,19 +119,24 @@ class CatalogCache:
         return deserialize(path.read_text(encoding="utf-8"), source=path)
 
     def list_entries(self, filter: CatalogFilter | None = None) -> list[CatalogEntry]:
-        """Walk all catalog yaml files, optionally filter by project type."""
+        """Walk all catalog yaml files, optionally filter by project type. An entry whose URL holds a credential
+        is left out and named in ``self.refused``."""
         catalog_dir = self._work_dir / "catalog"
         if not catalog_dir.is_dir():
             return []
 
         results: list[CatalogEntry] = []
+        self.refused.clear()
         type_dirs = [filter.project_type] if filter and filter.project_type else _TYPE_DIRS
         for type_name in type_dirs:
             subdir = catalog_dir / type_name
             if not subdir.is_dir():
                 continue
             for path in sorted(subdir.glob("*.yaml")):
-                results.append(deserialize(path.read_text(encoding="utf-8"), source=path))
+                try:
+                    results.append(deserialize(path.read_text(encoding="utf-8"), source=path))
+                except CatalogEntryRefused as e:  # that entry only; an unreadable one still stops the listing
+                    self.refused.append(str(e))
         return results
 
     # ------------------------------------------------------------------

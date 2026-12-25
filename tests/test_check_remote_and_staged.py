@@ -590,6 +590,16 @@ def test_a_version_aware_dvc_refuses_is_one_finding(pushed, how: str, remote: bo
     assert _errors(check_project(proj, remote=remote)) == [("dvc_state_unreadable", message, hint)]
 
 
+def test_a_missing_default_is_said_beside_a_version_aware_dvc_refuses(tmp_path: Path) -> None:
+    """Two things to fix, two errors. Mutation: say no storage drift for any refused config, not only for a refused
+    URL -> the missing default isn't said, red."""
+    proj = _repo(tmp_path)
+    for how in ("yes", "no-default-remote"):
+        _config_dvc_refuses(proj, how)
+    kinds = [kind for kind, _, _ in _errors(check_project(proj))]
+    assert kinds[:2] == ["storage_partial_meta_only", "dvc_state_unreadable"]
+
+
 def test_a_committed_value_dvc_refuses_is_refused_under_a_local_override(pushed) -> None:
     """`yes` in .dvc/config under `true` in .dvc/config.local: dvc accepts it here, but
     a clone carries only .dvc/config. Check still refuses, says so, and offers the fix

@@ -113,7 +113,7 @@ def test_show_piped_into_setup_keeps_cache_dir_as_typed(tmp_path: Path) -> None:
 def test_setup_refuses_a_relative_cache_dir_before_writing(tmp_path: Path) -> None:
     """Refused when it is typed, not later on every command. Mutation: check it only when loading -> written, red."""
     path = tmp_path / "cfg.yaml"
-    with pytest.raises(ConfigError, match="^invalid config: cache_dir must be an absolute path or start with ~$"):
+    with pytest.raises(ConfigError, match="^invalid config in .*cfg.yaml: cache_dir must be an absolute path or start with ~$"):
         apply_set_updates(path, [("cache_dir", "mintd-cache")])
     assert not path.exists()
 
@@ -826,7 +826,7 @@ def test_a_timeout_must_be_a_finite_number_above_zero(
     prompt, seen = _recording_prompt(capsys, "", "", bad, "60")
     assert interactive_setup(p, prompt_fn=prompt, aws_credentials_path=creds).timeouts.fast == 60.0
     assert _labels(seen)[2:4] == ["timeouts.fast", "timeouts.fast"] and "try again" in seen[3][0]
-    with pytest.raises(ConfigError, match=r"invalid config: timeouts\.transfer: Input should be"):
+    with pytest.raises(ConfigError, match=r"invalid config in .*cfg\.yaml: timeouts\.transfer: Input should be"):
         apply_set_updates(p, [("timeouts.transfer", bad)])
     p.write_text(f"timeouts:\n  fast: {bad}\n")
     with pytest.raises(ConfigError, match=r"timeouts\.fast: Input should be"):
@@ -900,7 +900,7 @@ def test_set_of_timeouts_alone_gets_the_plain_error_and_names_its_parts(tmp_path
     p = tmp_path / "cfg.yaml"
     with pytest.raises(ConfigError) as ei:
         apply_set_updates(p, [("timeouts", "600")])
-    assert "invalid config: timeouts: Input should be a valid dictionary" in str(ei.value)
+    assert f"invalid config in {p}: timeouts: Input should be a valid dictionary" in str(ei.value)
     assert "errors.pydantic.dev" not in str(ei.value)
     assert "--set timeouts.fast=" in ei.value.hint
 
@@ -924,7 +924,7 @@ def test_from_a_file_with_a_bad_value_gets_the_plain_error(tmp_path: Path) -> No
     source.write_text("timeouts:\n  fast: oranges\n")
     with pytest.raises(ConfigError) as ei:
         apply_from_file(tmp_path / "cfg.yaml", str(source))
-    assert "invalid config: timeouts.fast: Input should be a valid number" in str(ei.value)
+    assert f"invalid config in {source}: timeouts.fast: Input should be a valid number" in str(ei.value)
     assert "errors.pydantic.dev" not in str(ei.value)
 
 
@@ -1010,40 +1010,59 @@ def test_a_shown_config_value_has_no_credentials_and_keeps_the_rest(value: objec
 
 @pytest.mark.parametrize("json_out", [False, True])
 def test_a_config_rendered_for_display_shows_no_url_credentials(json_out: bool) -> None:
-    """`config show` and setup's echo print this; the file is written without for_display, so it keeps them.
-    Mutation: skip `shown` for a top-level string -> red."""
-    cfg = Config(registry_url=_REGISTRY, storage_endpoint=_ENDPOINT, author="Jane Doe")
+    """A backstop: no config that loads holds such a URL, so this one is built unchecked. `config show` and setup's
+    echo print this rendering. Mutation: skip `shown` for a top-level string -> red."""
+    cfg = Config.model_construct(registry_url=_REGISTRY, storage_endpoint=_ENDPOINT, author="Jane Doe")
     out = render_config(cfg, json_out=json_out, for_display=True)
     assert "SEKRET" not in out
     assert "https://e.com/r.git" in out and "https://s3.example.com" in out and "Jane Doe" in out
-    assert _REGISTRY in render_config(cfg, json_out=json_out)  # what setup writes
 
 
-def test_setup_prompts_show_no_url_credentials(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path,
+_REFUSED = "holds a credential, a query or a fragment, or isn't a well-formed URL"
+
+
+@pytest.mark.parametrize("saved", [_REGISTRY, "https://e.com/r.git?access_token=SEKRET", "https://e.com/r.git#SEKRET"])
+def test_setup_prompts_never_show_a_url_mintd_refuses(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path, saved: str,
 ) -> None:
-    """Mutation: print the current value with str() at the prompt -> red."""
+    """A file from an older mintd can hold such a URL. Its prompt shows none of it, not the host either, since
+    what is shown for other values leaves a query or a fragment in. Mutation: drop the refused-value branch
+    in `_prompt_field` -> the query and fragment cases red."""
     p = tmp_path / "cfg.yaml"
-    p.write_text(f"registry_url: '{_REGISTRY}'\nstorage_endpoint: {_ENDPOINT}\n")
+    p.write_text(f"registry_url: '{saved}'\nstorage_endpoint: {_ENDPOINT}\n")
     prompt, seen = _recording_prompt(capsys)
     interactive_setup(p, prompt_fn=prompt, aws_credentials_path=creds)
-    assert "  registry_url [https://e.com/r.git]: " in [msg for _, msg in seen]
-    assert "  storage_endpoint [https://s3.example.com]: " in [msg for _, msg in seen]
-    assert not any("SEKRET" in printed or "SEKRET" in msg for printed, msg in seen)
+    assert "  registry_url [(not shown: it may hold a credential)]: " in [msg for _, msg in seen]
+    assert "  storage_endpoint [(not shown: it may hold a credential)]: " in [msg for _, msg in seen]
+    assert not any("SEKRET" in printed + msg or "e.com" in printed + msg for printed, msg in seen)
 
 
-def test_return_at_a_redacted_prompt_saves_the_real_url(
+def test_return_at_a_refused_url_clears_it_and_says_why(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path,
 ) -> None:
-    """The prompt shows the URL without its credentials; return keeps the URL with them.
-    Mutation: keep the shown value on return -> red."""
+    """Return keeps a value that is valid and clears one that isn't, as the banner says: the URL leaves the file.
+    Mutation: keep the current value on return whatever the check says -> red."""
     p = tmp_path / "cfg.yaml"
-    p.write_text(f"registry_url: '{_REGISTRY}'\nstorage_endpoint: {_ENDPOINT}\n")
-    prompt, _ = _recording_prompt(capsys)
+    p.write_text(f"registry_url: '{_REGISTRY}'\nauthor: Jane Doe\n")
+    prompt, seen = _recording_prompt(capsys)
     cfg = interactive_setup(p, prompt_fn=prompt, aws_credentials_path=creds)
-    assert (cfg.registry_url, cfg.storage_endpoint) == (_REGISTRY, _ENDPOINT)
-    written = yaml.safe_load(p.read_text(encoding="utf-8"))
-    assert (written["registry_url"], written["storage_endpoint"]) == (_REGISTRY, _ENDPOINT)
+    assert cfg.registry_url is None and cfg.author == "Jane Doe"
+    assert "SEKRET" not in p.read_text(encoding="utf-8")
+    said = "".join(printed for printed, _ in seen) + capsys.readouterr().out
+    assert f"registry_url: {_REFUSED}" in said and "; cleared" in said and "SEKRET" not in said
+
+
+def test_the_clean_url_typed_at_a_refused_one_is_saved(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path,
+) -> None:
+    """The way out of a refused URL at the prompt: type it without the credential.
+    Mutation: read text equal to the shown value as "no change" (the old rule) -> the saved URL is checked,
+    fails and is cleared, red."""
+    p = tmp_path / "cfg.yaml"
+    p.write_text(f"registry_url: '{_REGISTRY}'\n")
+    prompt, _ = _recording_prompt(capsys, "https://e.com/r.git")
+    interactive_setup(p, prompt_fn=prompt, aws_credentials_path=creds)
+    assert yaml.safe_load(p.read_text(encoding="utf-8"))["registry_url"] == "https://e.com/r.git"
 
 
 @pytest.mark.parametrize(("timeouts", "printed"), [
@@ -1067,48 +1086,37 @@ def test_a_timeouts_that_is_a_url_shows_no_credentials_in_the_notice(
     assert "SEKRET" not in seen[2][0]
 
 
-@pytest.mark.parametrize(("saved", "kept"), [(_REGISTRY, True), ("https://e.com/r.git", False)])
-def test_the_masked_url_typed_back_keeps_the_saved_one(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], creds: Path, saved: str, kept: bool,
+@pytest.mark.parametrize("how", ["--from", "--set"])
+def test_setup_refuses_a_url_with_a_credential_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], how: str,
 ) -> None:
-    """The prompt shows `https://e.com/r.git`; typing that back most likely means "no change", so a saved URL with
-    credentials is kept, and one line says how to drop them. A saved URL without any is just itself, no line.
-    Mutations: save the typed text -> the token is gone, red; drop the `!= str(current)` guard -> a line for a
-    URL with nothing to keep, red."""
-    p = tmp_path / "cfg.yaml"
-    p.write_text(f"registry_url: '{saved}'\n")
-    prompt, seen = _recording_prompt(capsys, "https://e.com/r.git")
-    interactive_setup(p, prompt_fn=prompt, aws_credentials_path=creds)
-    assert yaml.safe_load(p.read_text(encoding="utf-8"))["registry_url"] == saved
-    line = ("  kept the credentials saved in registry_url; to drop them: "
-            "mintd config setup --set registry_url=https://e.com/r.git")
-    assert any(line in printed for printed, _ in seen) is kept
-
-
-def test_from_writes_the_real_url_and_echoes_it_masked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Mutation: write the display render (`for_display=True`) in apply_from_file -> red."""
+    """One line naming the file and the field, the saved config untouched, and no part of the URL printed.
+    Mutations: drop the field from Config's validator -> red; drop the file from `_validate_data`'s message -> red."""
     from mintd import cli
 
+    p = tmp_path / "cfg.yaml"
+    p.write_text("author: Jane Doe\n")
     src = tmp_path / "source.yaml"
-    src.write_text(yaml.safe_dump({"registry_url": _REGISTRY, "storage_endpoint": _ENDPOINT}))
-    p = tmp_path / "cfg.yaml"
-    assert cli.main(["config", "setup", "--path", str(p), "--from", str(src)]) == 0
-    assert "SEKRET" not in capsys.readouterr().out
-    written = yaml.safe_load(p.read_text(encoding="utf-8"))
-    assert (written["registry_url"], written["storage_endpoint"]) == (_REGISTRY, _ENDPOINT)
+    src.write_text(yaml.safe_dump({"registry_url": _REGISTRY}))
+    args = ["--from", str(src)] if how == "--from" else ["--set", f"registry_url={_REGISTRY}"]
+    assert cli.main(["config", "setup", "--path", str(p), *args]) == 1
+    said = " ".join("".join(capsys.readouterr()).split())
+    assert f"invalid config in {src if how == '--from' else p}: registry_url: {_REFUSED}" in said
+    assert "SEKRET" not in said and "e.com" not in said
+    assert p.read_text(encoding="utf-8") == "author: Jane Doe\n"
 
 
-@pytest.mark.parametrize("dry_run", [False, True])
-def test_setup_echoes_the_config_without_url_credentials_and_writes_them(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], dry_run: bool,
+def test_set_repairs_a_config_holding_a_refused_url_and_any_other_set_names_the_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Mutation: echo the config without for_display -> red."""
+    """A file from an older mintd: setting another field says which file holds the URL, and setting the URL
+    itself, clean, fixes it."""
     from mintd import cli
 
     p = tmp_path / "cfg.yaml"
-    args = ["config", "setup", "--path", str(p), "--set", f"registry_url={_REGISTRY}",
-            "--set", f"storage_endpoint={_ENDPOINT}", *(["--dry-run"] if dry_run else [])]
-    assert cli.main(args) == 0
-    out = capsys.readouterr().out
-    assert "SEKRET" not in out and "registry_url: https://e.com/r.git" in out
-    assert dry_run or yaml.safe_load(p.read_text(encoding="utf-8"))["registry_url"] == _REGISTRY
+    p.write_text(f"registry_url: '{_REGISTRY}'\n")
+    assert cli.main(["config", "setup", "--path", str(p), "--set", "author=Jane Doe"]) == 1
+    said = " ".join("".join(capsys.readouterr()).split())
+    assert f"{p}" in said and f"registry_url: {_REFUSED}" in said and "SEKRET" not in said
+    assert cli.main(["config", "setup", "--path", str(p), "--set", "registry_url=https://e.com/r.git"]) == 0
+    assert yaml.safe_load(p.read_text(encoding="utf-8"))["registry_url"] == "https://e.com/r.git"

@@ -41,7 +41,7 @@ from typing import Any, Callable, Literal
 import pathspec
 import platformdirs
 
-from .errors import MintdError
+from .errors import CREDENTIAL_FIX, MintdError, url_refusal
 
 
 logger = logging.getLogger(__name__)
@@ -1084,6 +1084,11 @@ def remote_key(name: str) -> str:
     return name.lower()
 
 
+class RemoteRefused(MintdError):
+    """A remote in a DVC config whose URL holds a credential. Its own type, so that a reader that
+    treats a config dvc can't read as having no remote can tell this one apart."""
+
+
 def read_dvc_config_text(text: str, source: str) -> dict[str, Any]:
     """A DVC config file's text, read the way dvc reads it (``dvc.config.Config.load_file``):
     configobj, which strips one pair of matching quotes and an unquoted inline ``#``
@@ -1092,7 +1097,9 @@ def read_dvc_config_text(text: str, source: str) -> dict[str, Any]:
     ``remote "<name>"`` section gathered under ``conf["remote"][<name>]``. Unlike dvc,
     ``%(name)s`` is read literally. A file configobj can't parse, or one with an unquoted
     ``[remote <name>]`` header (dvc's schema refuses it: "extra keys not allowed"), is a
-    ``MintdError``, since dvc can't read it either; ``source`` names it in the message."""
+    ``MintdError``, since dvc can't read it either; ``source`` names it in the message. A
+    remote whose ``url``, ``endpointurl`` or ``endpoint`` holds a credential
+    (``errors.url_refusal``) is a ``RemoteRefused``."""
     # dvc's own reader, installed with dvc (which requires configobj >= 5.0.9). It ships no type
     # information, and the type-ignore count may only shrink, so it is imported untyped.
     configobj = importlib.import_module("configobj")
@@ -1117,6 +1124,9 @@ def read_dvc_config_text(text: str, source: str) -> dict[str, Any]:
             )
         named = re.fullmatch(r'\s*remote\s*"(.*)"\s*', name)
         if named:
+            for key in ("url", "endpointurl", "endpoint"):
+                if why := url_refusal(str(keys.get(key, ""))):
+                    raise RemoteRefused(f"{source}: {key} of remote {named.group(1)!r} {why}", hint=CREDENTIAL_FIX)
             conf["remote"][remote_key(named.group(1))] = keys
         elif name.strip() == "remote":
             continue  # a [remote] with no name: dvc's schema refuses it; main read past it, and so does this
