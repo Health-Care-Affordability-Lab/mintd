@@ -256,7 +256,9 @@ def test_pull_handles_stale_destination_from_interrupted_run(tmp_path, force):
 def test_pull_clears_stale_staging_dir_from_interrupted_run(tmp_path):
     """Regression: if a prior interrupted run left files in downloads/<repo>/_staging/,
     the next pull would fail because dvc_ops.import_ would refuse to overwrite.
-    enclave_pull must clear _staging at the top of each output's loop iteration."""
+    enclave_pull must clear _staging at the top of each output's loop iteration.
+
+    Mutation: drop that clear, or the one after the move -> red."""
     m_path = tmp_path / "enclave_manifest.yaml"
     EnclaveManifest(
         enclave_name="test",
@@ -264,10 +266,10 @@ def test_pull_clears_stale_staging_dir_from_interrupted_run(tmp_path):
             ApprovedProduct(repo="a", registry_entry="e", pin="1", source_path="out"),
         ],
     ).save(m_path)
-    # Pre-stage a stale _staging dir with a file at the dest location.
+    # Pre-stage a stale _staging dir with a folder at the dest location.
     staging = tmp_path / "downloads" / "a" / "_staging"
-    staging.mkdir(parents=True)
-    (staging / "out").write_text("stale staging data")
+    (staging / "out").mkdir(parents=True)
+    (staging / "out" / "part.csv").write_text("stale staging data")
 
     dvc = _FakeDvcOps()
     _, written = enclave_pull(
@@ -1505,13 +1507,17 @@ def _files(root: Path) -> dict[str, bytes]:
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()} if root.exists() else {}
 
 
-def _shipped(m_path: Path, tmp_path: Path) -> set[str]:
+def _product_files(archive: Path) -> set[str]:
     import tarfile
 
-    archive, _ = enclave_package(manifest_path=m_path, output_dir=tmp_path / "out", today=_DAY)
     with tarfile.open(archive) as tar:
         names = {m.name.removeprefix("./") for m in tar.getmembers() if m.isfile()}
     return {n for n in names if "/" in n}  # what sits in the product folders, not the archive's own files
+
+
+def _shipped(m_path: Path, tmp_path: Path) -> set[str]:
+    archive, _ = enclave_package(manifest_path=m_path, output_dir=tmp_path / "out", today=_DAY)
+    return _product_files(archive)
 
 
 def _aside(folder: Path, name: str) -> Path:
@@ -1765,3 +1771,649 @@ def test_an_output_the_disk_lists_in_another_unicode_form_is_not_missing(
     assert missing_downloads(manifest_path=m_path) == []
     shipped = _shipped(m_path, tmp_path)
     assert {unicodedata.normalize("NFC", n) for n in shipped} == {f"acme/{folder.name}/{unicodedata.normalize('NFC', 'café')}/t.csv"}
+
+
+def test_package_leaves_out_the_removed_one_of_two_outputs_that_share_a_folder(
+    local_producer, real_dvc, tmp_path, monkeypatch
+):
+    """o1 and o2 have the same bytes, so pull lands both in one version folder.
+    `mintd enclave remove --source-path data/o2` drops o2's row and leaves its
+    copy there, beside a file put there by hand. `mintd enclave package` ships
+    o1 alone, and deletes nothing.
+
+    Mutation: copy the version folder whole -> red.
+    """
+    from mintd import cli
+
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, _SAME)
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=_DAY)
+    folders = {Path(d.local_path).name for d in EnclaveManifest.load(m_path).downloaded}
+    assert len(folders) == 1, folders  # one folder for both, or this test proves nothing
+    folder = m_path.parent / "downloads" / "acme" / folders.pop()
+    (folder / "by-hand.txt").write_text("notes\n")
+    config_dir = tmp_path / "config"  # remove reads no catalog entry, but needs a registry named
+    config_dir.mkdir()
+    (config_dir / "config.yaml").write_text(f"registry_url: {local_producer.url}\ncache_dir: {tmp_path / 'cache'}\n")
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(config_dir))
+    monkeypatch.chdir(m_path.parent)
+
+    assert cli.main(["enclave", "remove", "acme", "--source-path", "data/o2"]) == 0
+    assert cli.main(["enclave", "package"]) == 0
+
+    (archive,) = (m_path.parent / "transfers").iterdir()
+    assert _product_files(archive) == {f"acme/{folder.name}/o1/t.csv"}
+    assert sorted(p.name for p in folder.iterdir()) == ["by-hand.txt", "o1", "o2"]
+
+
+def test_package_leaves_out_the_old_copy_of_an_output_a_bump_changed(local_producer, real_dvc, tmp_path, monkeypatch):
+    """o1 and o2 have the same bytes at the first pin, so one version folder;
+    o2 changes at the second. After the bump, a plain pull the same day lands o1
+    in that folder again and o2 in a new one, and drops the rows at the old pin.
+    o2's old copy is still in the first folder, and package leaves it there: the
+    new copy alone crosses.
+
+    Mutation: copy the version folder whole -> red.
+    """
+    m_path, catalog, dvc = _real_enclave(local_producer, real_dvc, tmp_path, monkeypatch, _SAME)
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=_DAY)
+    pin2 = local_producer.publish({"data/o2": {"t.csv": b"changed\n"}}, message="o2 changes")
+    EnclaveManifest.load(m_path).apply_pin_bump(repo="acme", new_pin=pin2).save(m_path)
+
+    enclave_pull(catalog, dvc, manifest_path=m_path, today=_DAY)
+
+    rows = {d.output: Path(d.local_path).name for d in EnclaveManifest.load(m_path).downloaded}
+    downloads = m_path.parent / "downloads" / "acme"
+    assert _files(downloads / rows["data/o1"]) == {"o1/t.csv": b"same\n", "o2/t.csv": b"same\n"}  # the old copy is there
+    assert _shipped(m_path, tmp_path) == {f"acme/{rows['data/o1']}/o1/t.csv", f"acme/{rows['data/o2']}/o2/t.csv"}
+
+
+def _cli_enclave(producers, real_dvc, tmp_path, monkeypatch, registry) -> Path:
+    """An empty enclave, now the cwd, whose `mintd enclave ...` runs real dvc and
+    finds each of `producers`, by its name here, in a real registry."""
+    from tests._harness.git import _git
+
+    for key, value in real_dvc.env.items():  # the dvc that mintd spawns reads no real config
+        monkeypatch.setenv(key, value)
+    for name, producer in producers.items():
+        meta = producer.metadata()
+        meta["project"]["name"], meta["repository"]["github_url"] = name, producer.url
+        producer._write_metadata(meta)
+        producer._commit_and_push("its own name and URL")
+        producer.register_in(registry, tmp_path / "registry-work")
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.yaml").write_text(f"registry_url: {registry}\ncache_dir: {tmp_path / 'cache'}\n")
+    monkeypatch.setenv("MINTD_CONFIG_DIR", str(config_dir))
+    enclave = tmp_path / "enclave"
+    enclave.mkdir()
+    _git(["init", "-b", "main", str(enclave)])
+    monkeypatch.chdir(enclave)
+    return enclave
+
+
+def _publish_undeliverable(producer, files) -> str:
+    """Publish `data/final` with no S3 version ID in its pointer, on a remote that
+    needs one: `dvc import` of it exits 0 and lands no file. The commit."""
+    from tests.test_pre_units_journey import _set_version_aware
+
+    producer.publish({"data/final": files}, message="no version IDs")
+    return _set_version_aware(producer, True)
+
+
+def test_pull_refuses_a_folder_its_producer_cannot_deliver_and_takes_one_that_is_empty(
+    local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """acme's pointer at the pin has no S3 version ID, so `dvc import` exits 0 and
+    lands an empty folder. `mintd enclave pull` exits 1, in the words of `mintd
+    data import`, and leaves no row and no folder. It used to print a tick and
+    record the empty folder. The hint's two commands then pull what acme
+    publishes next: here a folder that really is empty, which is no error.
+
+    Mutations: drop the check -> red; refuse any empty folder, without asking
+    what the pin can deliver -> red; leave `_staging`, or acme's empty folder,
+    in downloads/ -> red; data import's own "re-run this import" -> red.
+    """
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    pin = _publish_undeliverable(local_producer, {"t.csv": b"one\n"})
+    assert cli.main(["enclave", "add", "acme"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["enclave", "pull"]) == 1
+
+    said = capsys.readouterr()
+    assert "✓" not in said.out + said.err
+    assert (f"error: 'data/final/' of 'acme' @ {pin[:7]} cannot be delivered by 'mintd import': "
+            "0/1 files carry an S3 version ID") in said.err
+    assert "then 'mintd enclave bump acme --force' and 'mintd enclave pull acme'" in said.err
+    assert EnclaveManifest.load(enclave / "enclave_manifest.yaml").downloaded == []
+    assert not (enclave / "downloads" / "acme").exists()
+
+    (local_producer.work / "data" / "final" / "t.csv").unlink()
+    empty = _publish_undeliverable(local_producer, {})
+    assert cli.main(["enclave", "bump", "acme", "--force"]) == 0
+    assert cli.main(["enclave", "pull", "acme"]) == 0
+
+    (row,) = EnclaveManifest.load(enclave / "enclave_manifest.yaml").downloaded
+    assert row.contract_pin == empty
+    (folder,) = (enclave / "downloads" / "acme").iterdir()
+    assert folder.name == Path(row.local_path).name
+    assert [p.name for p in folder.rglob("*")] == ["final"]
+
+
+def test_an_empty_folder_is_pulled_when_its_path_ends_in_a_dot(
+    local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty
+):
+    """`--source-path data/final/.` is the folder `data/final`, empty at the pin.
+    Pull refused it and called it the producer's to fix.
+
+    Mutation: judge the path as typed -> red."""
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    _publish_undeliverable(local_producer, {})
+    assert cli.main(["enclave", "add", "acme", "--source-path", "data/final/."]) == 0
+
+    assert cli.main(["enclave", "pull"]) == 0
+
+    (folder,) = (enclave / "downloads" / "acme").iterdir()
+    assert [p.name for p in folder.rglob("*")] == ["final"]
+
+
+def test_the_hint_of_a_refused_pull_gets_a_repair_that_changed_no_byte(
+    local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """acme can't deliver its folder at the pin, then repairs that without changing
+    a byte. The two commands in the refusal's hint, run as printed, pull it. A
+    bump without --force calls acme up to date and stays at the broken pin.
+
+    Mutation: leave --force out of the hint -> red.
+    """
+    import re
+    import shutil
+
+    from mintd import cli
+    from tests.test_pre_units_journey import _set_version_aware
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    _publish_undeliverable(local_producer, {"t.csv": b"one\n"})
+    assert cli.main(["enclave", "add", "acme"]) == 0
+    assert cli.main(["enclave", "pull"]) == 1
+    commands = re.findall(r"'mintd (enclave [^']+)'", _error(capsys))
+    assert len(commands) == 2, commands
+    repaired = _set_version_aware(local_producer, False)
+    # dvc keeps what it last read of a producer at a local path; one at a URL it clones anew.
+    shutil.rmtree(real_dvc.env["DVC_SITE_CACHE_DIR"])
+
+    for command in commands:
+        assert cli.main(command.split()) == 0, command
+
+    (row,) = EnclaveManifest.load(enclave / "enclave_manifest.yaml").downloaded
+    assert row.contract_pin == repaired
+    assert _files(enclave / "downloads" / "acme") == {f"{Path(row.local_path).name}/final/t.csv": b"one\n"}
+
+
+def test_a_force_pull_its_producer_cannot_deliver_keeps_the_old_copy_and_its_row(
+    local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty
+):
+    """acme's folder is in. Then acme publishes new bytes it can't deliver, and
+    `mintd enclave bump acme` moves the pin there. `mintd enclave pull` exits 1
+    with and without --force, and the old copy and its row stay. Both used to
+    exit 0, with a row for an empty folder in place of the old one.
+
+    Mutation: drop the check -> red.
+    """
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    local_producer.publish({"data/final": {"t.csv": b"one\n"}})
+    assert cli.main(["enclave", "add", "acme"]) == 0
+    assert cli.main(["enclave", "pull"]) == 0
+    rows = EnclaveManifest.load(enclave / "enclave_manifest.yaml").downloaded
+    folder = enclave / "downloads" / "acme" / Path(rows[0].local_path).name
+    assert _files(folder) == {"final/t.csv": b"one\n"}
+    _publish_undeliverable(local_producer, {"t.csv": b"two\n"})
+    assert cli.main(["enclave", "bump", "acme"]) == 0
+
+    for argv in (["enclave", "pull", "--force"], ["enclave", "pull"]):
+        assert cli.main(argv) == 1, argv
+
+        assert EnclaveManifest.load(enclave / "enclave_manifest.yaml").downloaded == rows
+        assert list(folder.parent.iterdir()) == [folder]  # no `_staging`, no copy aside, no second version folder
+        assert _files(folder) == {"final/t.csv": b"one\n"}
+
+
+@pytest.mark.parametrize("stopped_by", ["the check", "ctrl-c in the check", "dvc"])
+def test_a_pull_that_stops_at_its_second_product_records_the_first_and_leaves_nothing_of_the_second(
+    stopped_by, local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty
+):
+    """`mintd enclave pull` of acme, then beta. acme lands. beta can't be
+    delivered; or Ctrl-C comes while mintd asks why nothing landed; or beta's
+    storage is gone, so dvc itself fails. acme's copy and row are there, and
+    beta has no row and no folder in downloads/.
+
+    Mutations: drop the check -> red in the first two; leave `_staging`, or
+    beta's empty folder, in downloads/ -> red in all three.
+    """
+    from mintd import cli
+    from mintd.producer import GitArchiveFetcher
+    from tests._harness.producer import build_local_producer
+
+    def ctrl_c(self, repo, pin, dest):
+        raise KeyboardInterrupt
+
+    beta = build_local_producer(tmp_path / "beta")
+    enclave = _cli_enclave(
+        {"acme": local_producer, "beta": beta}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    local_producer.publish({"data/final": {"t.csv": b"one\n"}})
+    if stopped_by == "dvc":
+        beta.publish({"data/final": {"t.csv": b"two\n"}})
+        beta.remote.rename(tmp_path / "gone")
+    else:
+        _publish_undeliverable(beta, {"t.csv": b"two\n"})
+    if stopped_by == "ctrl-c in the check":
+        monkeypatch.setattr(GitArchiveFetcher, "checkout_at", ctrl_c)
+    for name in ("acme", "beta"):
+        assert cli.main(["enclave", "add", name]) == 0
+
+    assert cli.main(["enclave", "pull"]) == (130 if stopped_by == "ctrl-c in the check" else 1)
+
+    (row,) = EnclaveManifest.load(enclave / "enclave_manifest.yaml").downloaded
+    assert row.repo == "acme"
+    assert _files(enclave / "downloads") == {f"acme/{Path(row.local_path).name}/final/t.csv": b"one\n"}
+    assert [p.name for p in (enclave / "downloads").iterdir()] == ["acme"]
+
+
+def test_a_pull_that_fails_keeps_a_product_folder_that_is_a_link(tmp_path, monkeypatch):
+    """`downloads/b` is a link to a bigger disk, with nothing in it yet. b's first
+    pull stops there and stages nothing in it, and the link stays.
+    `rmdir` refuses a link, except on Windows, where it removes the link
+    whatever the link leads to; the patch does as Windows does.
+
+    Mutation: take a link for the product's own empty folder -> red.
+    """
+    from mintd.errors import MintdError
+
+    rmdir = Path.rmdir
+    monkeypatch.setattr(Path, "rmdir", lambda p: p.unlink() if p.is_symlink() else rmdir(p))
+    bigger = tmp_path / "bigger-disk"
+    bigger.mkdir()
+    (tmp_path / "downloads").mkdir()
+    (tmp_path / "downloads" / "b").symlink_to(bigger, target_is_directory=True)
+    m_path = tmp_path / "enclave_manifest.yaml"
+    EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="b", registry_entry="e", pin="1", source_path="out")]).save(m_path)
+
+    with pytest.raises(MintdError, match="is a link to"):
+        enclave_pull(_Client(), _FakeDvcOps(), manifest_path=m_path)
+
+    assert (tmp_path / "downloads" / "b").is_symlink()
+    assert list(bigger.iterdir()) == []
+
+
+def _error(capsys) -> str:
+    """The error and hint lines `cli.main` printed."""
+    return "\n".join(ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(("error:", "  hint:")))
+
+
+def test_a_force_pull_stops_at_a_version_folder_that_links_out_of_downloads(
+    local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """acme's version folder was moved, to where someone else keeps files too, and
+    linked back. `mintd enclave pull --force` the same day would land in it
+    again. It exits 1, names the link and where it leads, and leaves the files
+    there, the link and the manifest as they were. It used to print a tick and
+    delete everything there but acme's output. With the link removed, as the
+    hint says, the same pull lands in a folder of its own.
+
+    Mutation: drop the check of the version folder -> red.
+    """
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    m_path, shared = enclave / "enclave_manifest.yaml", tmp_path / "shared"
+    local_producer.publish({"data/final": {"t.csv": b"one\n"}})
+    assert cli.main(["enclave", "add", "acme"]) == 0
+    assert cli.main(["enclave", "pull"]) == 0
+    (row,) = EnclaveManifest.load(m_path).downloaded
+    folder = enclave / "downloads" / "acme" / Path(row.local_path).name
+    folder.rename(shared)
+    folder.symlink_to(shared, target_is_directory=True)
+    (shared / "thesis").mkdir()
+    for theirs in ("notes.txt", "thesis/draft.txt"):
+        (shared / theirs).write_text("not mintd's\n")
+    files, manifest = _files(shared), m_path.read_bytes()
+    capsys.readouterr()
+
+    code = cli.main(["enclave", "pull", "--force"])
+
+    assert _files(shared) == files
+    assert (code, m_path.read_bytes()) == (1, manifest)
+    assert _error(capsys) == (
+        f"error: {Path('downloads', 'acme', folder.name)} is a link to {shared}, "
+        "where a pull could delete files it didn't write\n"
+        "  hint: remove the link, not what it leads to, then run the pull again")
+    assert list(folder.parent.iterdir()) == [folder]  # nothing left staged
+
+    folder.unlink()
+    assert cli.main(["enclave", "pull", "--force"]) == 0
+    assert not folder.is_symlink()
+    assert _files(folder) == {"final/t.csv": b"one\n"}
+    assert _files(shared) == files
+
+
+@pytest.mark.parametrize("downloads_is", ["a folder", "a link"])
+def test_pull_cleans_up_in_downloads_wherever_that_is_and_not_through_a_link_out_of_it(downloads_is, tmp_path):
+    """`downloads/` may itself be a link, to a bigger disk: a --force pull lands
+    there and cleans up as it does in a folder. A version folder in it that is a
+    link to the enclave's own `data/` stops the pull, --force or not: `data/`
+    holds a file with the output's name, which even a plain pull used to
+    replace. A fake dvc, as the real one imports nothing below a link.
+
+    Mutations: drop the check of the version folder -> both red; ask whether it
+    leaves the enclave, not downloads/ -> both red; ask that of the product's
+    folder when a copy aside is removed -> `a link` red.
+    """
+    import shutil
+
+    from mintd.errors import MintdError
+
+    enclave, disk = tmp_path / "enclave", tmp_path / "bigger-disk"
+    downloads, data = enclave / "downloads", enclave / "data"
+    for made in (data, disk):
+        made.mkdir(parents=True)
+    if downloads_is == "a link":
+        downloads.symlink_to(disk, target_is_directory=True)
+    folder = downloads / "a" / f"{'f' * 7}-{_DAY}"
+    for left in (folder / "by-hand", downloads / "a" / "_replaced-old"):
+        left.mkdir(parents=True)
+    m_path = enclave / "enclave_manifest.yaml"
+    no_rows = EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="a", registry_entry="e", pin="1", source_path="out")])
+    no_rows.save(m_path)
+
+    enclave_pull(_Client(), _FakeDvcOps(), manifest_path=m_path, today=_DAY, force=True)
+
+    assert [p.name for p in (downloads / "a").iterdir()] == [folder.name]
+    assert [p.name for p in folder.iterdir()] == ["out"]
+
+    shutil.rmtree(folder)
+    folder.symlink_to(data, target_is_directory=True)
+    for theirs in ("notes.txt", "out"):
+        (data / theirs).write_text("not pull's\n")
+    files = _files(data)
+    for force in (False, True):
+        no_rows.save(m_path)  # so a plain pull fetches it too
+        said = ""
+        try:
+            enclave_pull(_Client(), _FakeDvcOps(), manifest_path=m_path, today=_DAY, force=force)
+        except MintdError as stopped:
+            said = str(stopped)
+        assert _files(data) == files, f"force={force}"
+        assert f"{folder} is a link to {data}, where a pull" in said, f"force={force}"
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
+@pytest.mark.parametrize("linked", ["a's version folder", "a's folder"])
+def test_a_pull_touches_nothing_through_a_link_to_another_product(linked, force, tmp_path):
+    """The link leads to b's own folder, in downloads/ too, where a killed pull of
+    b left its staging folder and a copy aside. A pull of a replaced b's output,
+    deleted its other files with --force, and cleared what b's pull had left.
+
+    Mutations: ask only whether the link leaves downloads/ -> all four red; ask
+    only that in the clean-up after a failure -> `a's folder` red."""
+    from mintd.errors import MintdError
+
+    downloads, m_path = tmp_path / "downloads", tmp_path / "enclave_manifest.yaml"
+    b_version = downloads / "b" / "1234567-2026-01-01"
+    for left in (b_version / "out", b_version / "notes", downloads / "b" / "_staging", downloads / "b" / "_replaced-old"):
+        left.mkdir(parents=True)
+        (left / "b.csv").write_text("b's\n")
+    folder, target = downloads / "a", downloads / "b"
+    if linked == "a's version folder":
+        folder.mkdir()
+        folder, target = folder / f"{'f' * 7}-{_DAY}", b_version
+    folder.symlink_to(target, target_is_directory=True)
+    EnclaveManifest(enclave_name="test", approved_products=[
+        ApprovedProduct(repo="a", registry_entry="e", pin="1", source_path="out")]).save(m_path)
+    files, said = _files(downloads / "b"), ""
+
+    try:
+        enclave_pull(_Client(), _FakeDvcOps(), manifest_path=m_path, today=_DAY, force=force)
+    except MintdError as stopped:
+        said = str(stopped)
+
+    assert _files(downloads / "b") == files
+    assert f"{folder} is a link to {target}, where a pull could delete files it didn't write" in said
+
+
+@pytest.mark.parametrize("declares", ["an output", "no outputs"])
+def test_pull_deletes_nothing_through_a_product_folder_that_links_out_of_downloads(
+    declares, local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """`downloads/acme` is a link to a shared folder, where someone else keeps a
+    `_staging` and a `_replaced-old`: the names pull gives what it stages and the
+    copies it sets aside. `mintd enclave pull --force` deletes neither. It exits
+    1 and names the link; it used to clear that `_staging`, and only then did dvc
+    refuse to import below a link. With `--all` of a product that declares no
+    outputs there is nothing to import, and the pull passes, as it did; it used
+    to delete `_replaced-old`.
+
+    Mutations: drop the check of the product's folder -> `an output` red; clear
+    what a pull left without asking where the product's folder is -> both red.
+    """
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    local_producer.publish({"data/final": {"t.csv": b"one\n"}})
+    if declares == "no outputs":
+        meta = local_producer.metadata()
+        meta["data_products"]["outputs"] = []
+        local_producer._write_metadata(meta)
+        local_producer._commit_and_push("declare no outputs")
+    assert cli.main(["enclave", "add", "acme", "--all"]) == 0
+    shared = tmp_path / "shared"
+    for theirs in ("_staging", "_replaced-old"):
+        (shared / theirs).mkdir(parents=True)
+        (shared / theirs / "theirs.csv").write_text("not mintd's\n")
+    (enclave / "downloads").mkdir()
+    (enclave / "downloads" / "acme").symlink_to(shared, target_is_directory=True)
+    files = _files(shared)
+    capsys.readouterr()
+
+    code = cli.main(["enclave", "pull", "--force"])
+
+    assert _files(shared) == files
+    assert code == (1 if declares == "an output" else 0)
+    said = f"error: {Path('downloads', 'acme')} is a link to {shared}, where a pull"
+    assert (said in _error(capsys)) == (declares == "an output")
+
+
+def test_add_refuses_a_whole_repo_and_says_to_use_all(
+    local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """`mintd enclave add acme --source-path .` exits 1, says to use --all and
+    writes nothing; it used to subscribe, and no pull of that ever landed. With
+    --all, each output acme declares lands.
+
+    Mutation: drop the check in add -> red.
+    """
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    local_producer.add_output("data/o2")
+    local_producer.publish({"data/final": {"t.csv": b"one\n"}, "data/o2": {"t.csv": b"two\n"}})
+
+    assert cli.main(["enclave", "add", "acme", "--source-path", "."]) == 1
+
+    assert "'.' is not one output of 'acme'; for every declared one: mintd enclave add acme --all" in _error(capsys)
+    assert not (enclave / "enclave_manifest.yaml").exists()
+
+    assert cli.main(["enclave", "add", "acme", "--all"]) == 0
+    assert cli.main(["enclave", "pull"]) == 0
+    landed = _files(enclave / "downloads" / "acme")
+    assert {name.split("/", 1)[1]: data for name, data in landed.items()} == {"final/t.csv": b"one\n", "o2/t.csv": b"two\n"}
+
+
+@pytest.mark.parametrize("path", [".", "data/.."])
+def test_pull_refuses_a_whole_repo_row_before_it_changes_anything(
+    path, local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """An older mintd took `--source-path .`, and a --force pull recorded it as
+    downloaded. `mintd enclave pull`, with and without --force, exits 1 in the
+    words of `enclave add`, and acme's good copy and the manifest stay as they
+    are. The hint's command drops the row, and the next pull passes. Before, a
+    plain pull skipped the row and exited 0. --force left an empty folder for
+    `.`; for `data/..` it ended in a traceback, with a clone of acme's repo
+    where the good copy had been.
+
+    Mutations: drop the check in pull -> red; check a row only after the skip of
+    what is recorded -> red.
+    """
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    m_path = enclave / "enclave_manifest.yaml"
+    local_producer.publish({"data/final": {"t.csv": b"one\n"}})
+    assert cli.main(["enclave", "add", "acme"]) == 0
+    assert cli.main(["enclave", "pull"]) == 0
+    m = EnclaveManifest.load(m_path)
+    m.model_copy(update={
+        "approved_products": [*m.approved_products, m.approved_products[0].model_copy(update={"source_path": path})],
+        "downloaded": [*m.downloaded, m.downloaded[0].model_copy(update={"output": path})],
+    }).save(m_path)
+    manifest, files = m_path.read_bytes(), _files(enclave / "downloads")
+    capsys.readouterr()
+
+    for argv in (["enclave", "pull"], ["enclave", "pull", "--force"], ["enclave", "add", "acme", "--source-path", path]):
+        assert cli.main(argv) == 1, argv
+        said = _error(capsys)
+        assert f"{path!r} is not one output of 'acme'; for every declared one: mintd enclave add acme --all" in said, argv
+        assert f"if the manifest has it, drop it first: mintd enclave remove acme --source-path {path!r}" in said, argv
+        assert m_path.read_bytes() == manifest
+        assert _files(enclave / "downloads") == files
+
+    assert cli.main(["enclave", "remove", "acme", "--source-path", path]) == 0
+    assert cli.main(["enclave", "pull"]) == 0
+    assert _files(enclave / "downloads") == files
+
+
+def test_a_refused_pull_in_a_fresh_enclave_leaves_nothing_there(
+    local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """The manifest subscribes to `.`, as an older mintd let it, and nothing was
+    ever pulled here. `mintd enclave pull` exits 1 and leaves the enclave as it
+    was: no `.dvc/`, no `downloads/`.
+
+    Mutation: check the rows after `dvc init` -> red.
+    """
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    m_path = enclave / "enclave_manifest.yaml"
+    assert cli.main(["enclave", "add", "acme"]) == 0
+    m = EnclaveManifest.load(m_path)
+    m.model_copy(update={
+        "approved_products": [m.approved_products[0].model_copy(update={"source_path": "."})]}).save(m_path)
+    before = sorted(p.name for p in enclave.iterdir())
+    capsys.readouterr()
+
+    assert cli.main(["enclave", "pull"]) == 1
+
+    assert "'.' is not one output of 'acme'" in _error(capsys)
+    assert sorted(p.name for p in enclave.iterdir()) == before
+
+
+@pytest.mark.parametrize("flags, path", [([], "data/.."), (["--all"], ".")], ids=["primary", "--all"])
+def test_pull_refuses_a_whole_repo_the_producer_declares_before_it_changes_anything(
+    flags, path, local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """acme's copy is in. Then its metadata.json says its primary is `data/..`, or
+    lists an output `.`, and the pin moves there. `mintd enclave pull`, with and
+    without --force, exits 1 and names that metadata.json, and the copy, its row
+    and downloads/ stay as they are. Before, --force ended in a traceback for
+    `data/..`, with a clone of acme's repo where the good copy had been; for `.`
+    it recorded an empty folder. Once acme corrects it, the hint's two commands
+    pull it, where a bump without --force would stay at the bad pin.
+
+    Mutations: drop the check of what the producer declares -> both red; check
+    each output as its turn comes -> `--all` red, with acme's good output landed.
+    """
+    from mintd import cli
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    m_path, downloads = enclave / "enclave_manifest.yaml", enclave / "downloads"
+    local_producer.publish({"data/final": {"t.csv": b"one\n"}})
+    good, bad = local_producer.metadata(), local_producer.metadata()
+    assert cli.main(["enclave", "add", "acme", *flags]) == 0
+    assert cli.main(["enclave", "pull"]) == 0
+    if flags:
+        bad["data_products"]["outputs"].append({"path": path, "description": "d", "primary": False})
+    else:
+        bad["data_products"]["primary"] = path
+    local_producer._write_metadata(bad)
+    pin = local_producer._commit_and_push("declare a whole repository")
+    assert cli.main(["enclave", "bump", "acme", "--force"]) == 0
+    manifest, files, tree = m_path.read_bytes(), _files(downloads), sorted(downloads.rglob("*"))
+    assert list(files.values()) == [b"one\n"]
+    capsys.readouterr()
+
+    for argv in (["enclave", "pull", "--force"], ["enclave", "pull"]):
+        assert cli.main(argv) == 1, argv
+        assert _error(capsys) == (
+            f"error: {path!r} is not one output, but the metadata.json of 'acme' @ {pin[:7]} declares it as one\n"
+            "  hint: ask the producer to correct it ('mintd check' there names the repair), then "
+            "'mintd enclave bump acme --force' and 'mintd enclave pull acme'"), argv
+        assert m_path.read_bytes() == manifest, argv
+        assert (_files(downloads), sorted(downloads.rglob("*"))) == (files, tree), argv
+
+    local_producer._write_metadata(good)
+    corrected = local_producer._commit_and_push("correct it")
+    assert cli.main(["enclave", "bump", "acme", "--force"]) == 0
+    assert cli.main(["enclave", "pull", "acme"]) == 0
+    assert [(d.output, d.contract_pin) for d in EnclaveManifest.load(m_path).downloaded] == [("data/final/", corrected)]
+    assert _files(downloads) == files
+
+
+@pytest.mark.parametrize("lands", ["only empty folders", "nothing"])
+def test_pull_refuses_an_output_that_lands_no_file_whatever_else_is_there(
+    lands, local_producer, real_dvc, tmp_path, monkeypatch, remote_registry_empty, capsys
+):
+    """acme's pointer has no S3 version ID, so `dvc import` exits 0 and lands no
+    file. It may leave folders: `final/sub/`, empty, for a file listed as
+    `sub/t.csv`. Or no `final/` at all, which the patch makes of it. `mintd
+    enclave pull` exits 1 in the same words for both, and leaves nothing.
+
+    Mutations: count a folder in it as landed -> `only empty folders` red; ask
+    only about a folder that is there -> `nothing` red, in a traceback.
+    """
+    import shutil
+
+    from mintd import cli
+    from mintd._dvc_ops import SubprocessDvcOps
+
+    enclave = _cli_enclave({"acme": local_producer}, real_dvc, tmp_path, monkeypatch, remote_registry_empty)
+    (local_producer.work / "data" / "final" / "sub").mkdir(parents=True)
+    pin = _publish_undeliverable(local_producer, {"sub/t.csv": b"one\n"})
+    (local_producer.remote / "data" / "final" / "sub").mkdir()  # as S3 lists what is below `sub/`
+    left = []
+    import_ = SubprocessDvcOps.import_
+
+    def watched(self, **kwargs):
+        pointer = import_(self, **kwargs)
+        left.append(sorted(p.relative_to(kwargs["dest"]).as_posix() for p in kwargs["dest"].rglob("*")))
+        if lands == "nothing":
+            shutil.rmtree(kwargs["dest"])
+        return pointer
+
+    monkeypatch.setattr(SubprocessDvcOps, "import_", watched)
+    assert cli.main(["enclave", "add", "acme"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["enclave", "pull"]) == 1
+
+    assert left == [["sub"]]  # dvc left the empty folder, or this test proves nothing
+    assert f"error: 'data/final/' of 'acme' @ {pin[:7]} cannot be delivered by 'mintd import'" in _error(capsys)
+    assert EnclaveManifest.load(enclave / "enclave_manifest.yaml").downloaded == []
+    assert not (enclave / "downloads" / "acme").exists()

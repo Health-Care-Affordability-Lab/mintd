@@ -484,7 +484,7 @@ def import_product(
 
 
 def _require_deliverable(
-    repo_url: str, path: str, pointer: Path, *, name: str, force: bool, rev_requested: bool
+    repo_url: str, path: str, pointer: Path, *, name: str, force: bool = False, rev_requested: bool, retry: str | None = None,
 ) -> None:
     """dvc exited 0 and landed no file for ``path``. Raise unless the
     producer's tree at the pin dvc recorded can deliver it empty (an empty
@@ -497,7 +497,7 @@ def _require_deliverable(
         # land, and an empty pin would fetch the producer's HEAD, not the rev
         # the user asked for.
         return
-    retry = "re-run this import with --force" if force else "re-run this import"
+    retry = retry or ("re-run this import with --force" if force else "re-run this import")
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp)
         try:

@@ -1,0 +1,1 @@
++27: enclave package ships from a version folder only the outputs a downloaded[] row names there; enclave pull stops at an output that landed no file and that the pin can't deliver, and at a folder that is a link; add and pull refuse a whole repository, whether the user or the producer's metadata.json names it

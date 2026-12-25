@@ -29,7 +29,9 @@ from .data import (
     ImportNotFound,
     PrimaryRemovedAtHead,
     _find_consumer_findings_for_target,
+    _remove_empty_dirs,
     _remove_payload,
+    _require_deliverable,
     head_to_bump_to,
 )
 from .check import CheckFinding, _resolve_approved_product_url, consumer_walk_failure
@@ -308,6 +310,23 @@ def _diff_transferred(existing: list[TransferredItem], current: list[Transferred
         changed.extend(range(len(current), len(existing)))
     return changed
 
+def _is_whole_repo(path: str) -> bool:
+    """True for a path no pull can land. A pull lands an output under the last
+    name in its path. `.`, `./` and an empty path have none, and the `..` that
+    ends `data/..` is not one: dvc would write outside `_staging`, over the
+    repo's good copies. `../data/o1` ends in a name, and lands."""
+    return Path(path).name in ("", "..")
+
+
+def _refuse_whole_repos(subscriptions: list[tuple[str, str | None]]) -> None:
+    """Raise for a (repo, source_path), typed or in the manifest, that is a whole
+    repo. What the producer declares is `_declared_outputs`'s to check."""
+    for repo, path in subscriptions:
+        if path is not None and _is_whole_repo(path):
+            raise MintdError(f"{path!r} is not one output of {repo!r}; for every declared one: mintd enclave add {repo} --all",
+                             hint=f"if the manifest has it, drop it first: mintd enclave remove {repo} --source-path {path!r}")
+
+
 def enclave_add(
     client: CatalogClient,
     *,
@@ -318,6 +337,7 @@ def enclave_add(
     all_: bool = False,
     producer_view_factory: Callable[[str], tuple[ProducerView, str]] | None = None,
 ) -> Path:
+    _refuse_whole_repos([(name, source_path)])
     entry = client.fetch(name)
     repo_url = entry.repo_url
     if not repo_url:
@@ -356,8 +376,8 @@ def enclave_add(
     elif pin is None:
         factory = producer_view_factory or ProducerView.at_head
         head_view, resolved_pin = factory(repo_url)
-        if source_path is None and not all_:
-            head_view.primary_or_raise()
+        if source_path is None:
+            _declared_outputs(head_view, name, resolved_pin, all_)
     else:
         resolved_pin = pin
     new_ap = ApprovedProduct(
@@ -556,6 +576,9 @@ def enclave_pull(
     targets = [ap for ap in manifest.approved_products if repo is None or ap.repo == repo]
     if repo is not None and not targets:
         raise ImportNotFound(f"{repo!r} not in approved_products[] in {manifest_path}")
+    # A row an older mintd took. Before anything is fetched, and before the skip
+    # of what is recorded, which would pass over one that --force pulled.
+    _refuse_whole_repos([(ap.repo, ap.source_path) for ap in targets])
     downloads_root = downloads_root or (manifest_path.parent / "downloads")
     # `dvc import` needs a DVC repo, and `init` makes none for an enclave, which
     # has no storage of its own. A bare `.dvc/` is enough: `import` fetches from
@@ -597,7 +620,11 @@ def enclave_pull(
             repo_url = entry.repo_url
             if not repo_url:
                 raise ValueError(f"catalog entry {ap.repo!r} has no repository.github_url")
-            outputs = _resolve_outputs(ap, repo_url, factory)
+            # What to run once the producer has repaired what this pin can't land.
+            # `--force`: a repair may change no byte, and a plain bump sees none.
+            retry = f"'mintd enclave bump {ap.repo} --force' and 'mintd enclave pull {ap.repo}'"
+            outputs = [ap.source_path] if ap.source_path is not None else _declared_outputs(
+                factory(repo_url, ap.pin), ap.repo, ap.pin, ap.all, retry)
             for output in outputs:
                 # Two rows of one repo can resolve to the same output
                 # (`--source-path x` beside `--all`). written_this_run stops one
@@ -607,10 +634,11 @@ def enclave_pull(
                     continue
                 if not force and _already_downloaded(new_downloaded, ap.repo, output, ap.pin):
                     continue
-                staging_dir = downloads_root / ap.repo / "_staging"
-                # A _staging left by an interrupted run: import_ won't overwrite it.
-                if staging_dir.exists():
-                    shutil.rmtree(staging_dir, ignore_errors=True)
+                # Checked before the clear: dvc refuses a linked product folder
+                # too, but only after it.
+                staging_dir = _in_downloads(downloads_root, downloads_root / ap.repo) / "_staging"
+                # A _staging left by a killed run: import_ won't overwrite it.
+                _remove_payload(staging_dir)
                 # `dvc import` won't create the folder its pointer goes in.
                 staging_dir.mkdir(parents=True, exist_ok=True)
                 dest = staging_dir / Path(output.rstrip("/")).name
@@ -625,8 +653,13 @@ def enclave_pull(
                     )
                 except DvcOpError as exc:
                     raise EnclavePullError(ap.repo, exc) from exc
+                # dvc exits 0 and lands no file for a folder the pin can't
+                # deliver. Judged as `data import` judges it, before the old
+                # copy moves aside and before any row changes.
+                if not (dest.is_file() or any(p.is_file() for p in dest.rglob("*"))):
+                    _require_deliverable(repo_url, output.removesuffix("/."), dvc_path, name=ap.repo, rev_requested=False, retry=retry)
                 artifact_pin = _read_artifact_pin(dvc_path)
-                target_dir = downloads_root / ap.repo / f"{artifact_pin[:7]}-{today_iso}"
+                target_dir = _in_downloads(downloads_root, downloads_root / ap.repo / f"{artifact_pin[:7]}-{today_iso}")
                 # Outputs with the same bytes share this folder, so even --force
                 # replaces only this output's own copy below, never the folder:
                 # what no row names goes after the loop, once every output landed.
@@ -643,8 +676,7 @@ def enclave_pull(
                     final_dest.rename(aside)
                 shutil.move(str(dest), str(final_dest))
                 _remove_payload(aside)
-                if staging_dir.exists():
-                    shutil.rmtree(staging_dir, ignore_errors=True)
+                _remove_payload(staging_dir)
                 # --force replaces the (repo, output, pin) row only now, after the
                 # import succeeded, so a failed re-import keeps its row. Rows at
                 # other pins go in the prune after the loop.
@@ -672,8 +704,12 @@ def enclave_pull(
         except BaseException:
             # A producer failed or the run was interrupted (BaseException, so
             # Ctrl-C too): record what is on disk, this product's finished
-            # outputs included, so the next run skips it, then re-raise unchanged.
+            # outputs included, so the next run skips it, drop what it staged,
+            # and the product's folder if that was all in it, then re-raise
+            # unchanged. Not a linked folder: Windows' rmdir removes the link.
             _save_downloaded()
+            _remove_leftovers(downloads_root, {ap.repo}, "_staging")
+            _remove_empty_dirs([d for d in (downloads_root / ap.repo,) if _is_no_link(downloads_root, d)])
             raise
         # Saved per product, so a later failure or an interrupt can't lose it.
         _save_downloaded()
@@ -701,7 +737,7 @@ def enclave_pull(
     # Every output landed and every row is saved; a failure never gets here.
     if force:
         _keep_only_what_rows_name(downloads_root, landed_in, new_downloaded)
-        _remove_copies_aside(downloads_root, in_scope)
+        _remove_leftovers(downloads_root, in_scope, "_replaced-*")
     # Name each in-scope row whose output is missing (a fresh clone has no
     # downloads/), but never fetch it unasked: the manifest records no prunes,
     # so the folder may have been removed after transfer on purpose. `--force`
@@ -723,12 +759,30 @@ def enclave_pull(
             )
     return manifest_path, written
 
-def _remove_copies_aside(downloads_root: Path, repos: set[str]) -> None:
-    """Once a --force pull has every output in, each copy a kill left aside,
-    on any day, is a stale second copy of the product."""
+def _is_no_link(downloads_root: Path, folder: Path) -> bool:
+    """Whether a folder in downloads/ is where its name says. downloads/ itself may be a link."""
+    return Path(inside(downloads_root, folder, read="follow") or "") == folder.relative_to(downloads_root)
+
+
+def _in_downloads(downloads_root: Path, folder: Path) -> Path:
+    """`folder`, or an error when it is a link. Pull clears `_staging`, replaces
+    what has an output's name and, with --force, removes what no row names:
+    through a link each may be someone else's, or another product's. So it
+    stops, rather than land and skip only the clean-up."""
+    if not _is_no_link(downloads_root, folder):
+        raise MintdError(f"{folder} is a link to {os.path.realpath(folder)}, where a pull could delete files it didn't write",
+                         hint="remove the link, not what it leads to, then run the pull again")
+    return folder
+
+
+def _remove_leftovers(downloads_root: Path, repos: set[str], name: str) -> None:
+    """Remove what pull left under `name` in each product's folder: what it staged,
+    or each copy a kill left aside, on any day, a stale second copy once a --force
+    pull has every output in. Not through a link, where pull leaves nothing."""
     for r in repos:
-        for stale in (downloads_root / r).glob("_replaced-*"):
-            _remove_payload(stale)
+        if _is_no_link(downloads_root, downloads_root / r):
+            for stale in (downloads_root / r).glob(name):
+                _remove_payload(stale)
 
 
 def _missing_warning(downloads_root: Path, d: DownloadedItem) -> str:
@@ -780,14 +834,34 @@ def _output_name(d: DownloadedItem) -> str:
     return unicodedata.normalize("NFC", Path(d.output.rstrip("/")).name)
 
 
-def _row_output_present(downloads_root: Path, d: DownloadedItem) -> bool:
-    """Whether a row's own output is in its version folder, leading somewhere
-    (not a broken link): under its own name as the disk resolves it, which on
-    macOS and Windows ignores case, or under a name `_output_name` matches,
-    as where the disk keeps Unicode forms apart."""
-    vf, name = _row_download_dir(downloads_root, d), _output_name(d)
-    return vf.is_dir() and ((vf / Path(d.output.rstrip("/")).name).exists() or any(
-        unicodedata.normalize("NFC", e.name) == name and e.exists() for e in vf.iterdir()))
+def _row_entries(downloads_root: Path, d: DownloadedItem) -> list[Path]:
+    """What holds a row's own output in its version folder: the entries whose
+    name `_output_name` matches, or else, on a disk that finds the row's name
+    anyway, as macOS and Windows ignore case, the one that differs only in case.
+    The name decides, not what an entry leads to: a removed output can be a link
+    to the kept one. A whole-repo row (`.`) has no name, so every entry is its
+    own. None when the output is missing, or a broken link."""
+    vf, own = _row_download_dir(downloads_root, d), Path(d.output.rstrip("/")).name
+    there = {e: unicodedata.normalize("NFC", e.name) for e in vf.iterdir()} if vf.is_dir() else {}
+    return [e for e, name in there.items() if name == _output_name(d) and e.exists()] or [
+        e for e, name in there.items() if not own or (name.casefold() == _output_name(d).casefold() and (vf / own).exists())]
+
+
+def _copy_only_what_rows_name(downloads_root: Path, folder: Path, dest: Path, rows: list[DownloadedItem]) -> None:
+    """Copy a version folder into a transfer with only the outputs `rows` name in
+    it. The rest stays behind: the copy of an output whose row is gone, or a
+    file or link put there by hand, wherever the link leads.
+
+    Links are copied as links, so `pack`'s link check sees them; followed, a
+    link to `/etc/passwd` would be packed as a plain file. That check asks only
+    whether a link leaves the whole transfer, so one to another product passes:
+    that product can land on its own."""
+    named = {e.name for d in rows if _row_download_dir(downloads_root, d) == folder for e in _row_entries(downloads_root, d)}
+    shutil.copytree(folder, dest, symlinks=True, ignore=lambda at, names: set(names) - named if Path(at) == folder else ())
+    for p in dest.rglob("*"):  # a link that ships may lead to what stayed behind
+        if p.is_symlink() and (to := inside(dest, p, read="follow")) and not p.exists() and (folder / to).exists():
+            raise InvalidTransferManifest(f"{folder / p.relative_to(dest)} is a link to {folder / to}, "
+                                          "which no downloaded[] row names, so it would ship broken")
 
 
 def missing_downloads(
@@ -800,7 +874,7 @@ def missing_downloads(
 
     Behind both enclave_pull's warnings and the CLI's `--json` result, which
     carries this list since warnings are silent in JSON mode. Each row's own
-    output is looked for through `_row_output_present`, as `enclave_package`
+    output is looked for through `_row_entries`, as `enclave_package`
     looks for it.
     """
     manifest = EnclaveManifest.load(manifest_path)
@@ -808,20 +882,20 @@ def missing_downloads(
     return [
         d
         for d in manifest.downloaded
-        if (repo is None or d.repo == repo) and not _row_output_present(root, d)
+        if (repo is None or d.repo == repo) and not _row_entries(root, d)
     ]
 
-def _resolve_outputs(
-    ap: ApprovedProduct,
-    repo_url: str,
-    factory: Callable[[str, str], ProducerView],
-) -> list[str]:
-    if ap.source_path is not None:
-        return [ap.source_path]
-    view = factory(repo_url, ap.pin)
-    if ap.all:
-        return view.output_paths()
-    return [view.primary_or_raise()]
+def _declared_outputs(view: ProducerView, repo: str, pin: str, all_: bool, retry: str = "run this again") -> list[str]:
+    """What an `--all` or a bare subscription stands for at `pin`: each output
+    the producer's metadata.json declares, or its primary. Raises if one is a
+    whole repo, before any is fetched. The user has nothing to correct, so the
+    words say who has, and what to `retry` after that."""
+    outputs = view.output_paths() if all_ else [view.primary_or_raise()]
+    for path in outputs:
+        if _is_whole_repo(path):
+            raise MintdError(f"{path!r} is not one output, but the metadata.json of {repo!r} @ {pin[:7]} declares it as one",
+                             hint=f"ask the producer to correct it ('mintd check' there names the repair), then {retry}")
+    return outputs
 
 def _already_downloaded(
     downloaded: list[DownloadedItem], repo: str, output: str, pin: str
@@ -901,8 +975,9 @@ def enclave_package(
     unique across same-day runs. Takes `name`'s rows if given
     (`NothingToPackage` if none), skipping products whose `(repo, artifact_pin)`
     is in `transferred[]` unless `resend` (`NothingNewToPackage` if nothing is
-    left). Each packaged product gets a `transferred[]` row, saved only after
-    `pack` succeeds. The archive carries its own README (`_render_bundle_readme`).
+    left). A version folder ships only the outputs rows name in it. Each packaged
+    product gets a `transferred[]` row, saved only after `pack` succeeds. The
+    archive carries its own README (`_render_bundle_readme`).
 
     Returns `(archive, skipped)`, `skipped` being the rows already across the gap.
     """
@@ -957,7 +1032,8 @@ def enclave_package(
     # Every row, not only the one by_bytes kept: a folder ships only with each
     # of its outputs in it.
     for d in fresh:
-        if not _row_output_present(downloads_root, d):
+        if not _row_entries(downloads_root, d):
+            _refuse_whole_repos([(d.repo, d.output)])  # no pull can bring it back
             raise InvalidTransferManifest(
                 f"downloaded[] entry references missing output: {_row_download_dir(downloads_root, d) / _output_name(d)}"
             )
@@ -975,9 +1051,11 @@ def enclave_package(
             src = _row_download_dir(downloads_root, d)
             version_folder = src.name
             dest = tmp / d.repo / version_folder
-            # Links copied as links, so `pack`'s link check sees them; followed,
-            # a link to `/etc/passwd` would be packed as a plain file.
-            shutil.copytree(src, dest, symlinks=True)
+            # Every row counts, one already sent too. Rows that share a folder
+            # have the same bytes, so all are sent or none is, unless two pins
+            # start with the same seven characters. There a sent row's output
+            # ships beside the new one: what a row names is never left out.
+            _copy_only_what_rows_name(downloads_root, src, dest, manifest.downloaded)
             contents.append(
                 TransferContent(
                     repo=d.repo,

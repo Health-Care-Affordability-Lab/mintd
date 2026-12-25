@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
@@ -28,9 +29,10 @@ from mintd.enclave import (
 )
 
 
-def _outside_repo(tmp_path: Path, *, repo: str = "ds-alpha") -> Path:
+def _outside_repo(tmp_path: Path, *, repo: str = "ds-alpha", beside: str | None = None) -> Path:
     """Build an outside-enclave repo with one downloaded product, package it
-    for real, and return the archive path."""
+    for real, and return the archive path. `beside` is a file in the product's
+    version folder that no row names."""
     out = tmp_path / "outside"
     m_path = out / "enclave_manifest.yaml"
     pin = "aaabbb1" * 5
@@ -38,6 +40,8 @@ def _outside_repo(tmp_path: Path, *, repo: str = "ds-alpha") -> Path:
     dl = out / "downloads" / repo / vf
     dl.mkdir(parents=True)
     (dl / "data.csv").write_text("col1,col2\n1,2\n")
+    if beside:
+        (dl / beside).write_text("col1,col2\n1,2\n")
     EnclaveManifest(
         enclave_name="enclave-hcal",
         downloaded=[
@@ -120,6 +124,41 @@ def test_land_places_data_and_records_audit_row(tmp_path: Path) -> None:
     # the `today=` seam (which only drives the transfer_id and the OUTSIDE row).
     tm = yaml.safe_load((extracted / "_transfer_manifest.yaml").read_text())
     assert t.transfer_date == datetime.fromisoformat(tm["transfer_date"]).date()
+
+
+@pytest.mark.parametrize("lander", ["land.py", "mintd enclave verify"])
+def test_the_archive_says_what_it_holds_and_lands_that(tmp_path: Path, lander: str) -> None:
+    """The version folder also holds removed.csv, an output whose row is gone.
+    The transfer manifest, in both its forms, and the README name the folders in
+    the archive, and the folder holds data.csv alone. Either lander puts just
+    that in place and records the row that package recorded.
+
+    Mutations: copy the folder whole -> both red; list a folder the archive
+    doesn't hold, or leave one out -> both red."""
+    archive = _outside_repo(tmp_path, beside="removed.csv")
+    inside = _inside_repo(tmp_path)
+    extracted = _extract(archive, inside / "incoming")
+    (sent,) = EnclaveManifest.load(tmp_path / "outside" / "enclave_manifest.yaml").transferred
+    folder = Path("ds-alpha") / "aaabbb1-2026-05-15"
+
+    said = yaml.safe_load((extracted / "_transfer_manifest.yaml").read_text())
+    assert json.loads((extracted / "_transfer_manifest.json").read_text()) == said
+    assert said["contents"] == [{"repo": "ds-alpha", "version_folder": folder.name,
+                                 "contract_pin": sent.contract_pin, "artifact_pin": sent.artifact_pin}]
+    readme = (extracted / "README.md").read_text()
+    assert "Contains 1 data product." in readme and f"data/{folder.as_posix()}/" in readme and "removed" not in readme
+    assert [p.relative_to(extracted) for p in extracted.glob("*/*/**/*")] == [folder / "data.csv"]
+
+    if lander == "land.py":
+        proc = _run_land(extracted, inside)
+        assert proc.returncode == 0, proc.stderr
+    else:
+        enclave_verify(extracted_dir=extracted, manifest_path=inside / "enclave_manifest.yaml")
+
+    assert [p.name for p in (inside / "data" / folder).iterdir()] == ["data.csv"]
+    (landed,) = EnclaveManifest.load(inside / "enclave_manifest.yaml").transferred
+    assert (landed.repo, landed.contract_pin, landed.artifact_pin, landed.transfer_id) == (
+        sent.repo, sent.contract_pin, sent.artifact_pin, sent.transfer_id)
 
 
 def test_land_then_mintd_verify_is_noop(tmp_path: Path) -> None:
