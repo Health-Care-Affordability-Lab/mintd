@@ -454,10 +454,12 @@ class DvcOps(Protocol):
         """Run `dvc status` and return a status map."""
         ...
 
-    def stage_names(self, *, cwd: Path) -> list[str]:
+    def stage_names(self, *, cwd: Path, recursive: bool = False) -> list[str]:
         """The stage names `dvc stage list --name-only` gives for the
         ``dvc.yaml`` in ``cwd``: foreach and matrix stages expanded, with
-        dvc's own templating and YAML."""
+        dvc's own templating and YAML. ``recursive`` adds ``-R .``: every
+        pipeline at or below ``cwd``, a nested stage as
+        ``sub/dvc.yaml:<name>``, and the ``.dvc`` files there too."""
         ...
 
     def remove(self, name: str, *, cwd: Path) -> None:
@@ -853,9 +855,9 @@ class SubprocessDvcOps:
                 status_map[path] = status
         return status_map
 
-    def stage_names(self, *, cwd: Path) -> list[str]:
-        r = self._spawn([*dvc_cmd(), "stage", "list", "--name-only"], wall_timeout=self._timeouts.fast, cwd=cwd,
-                        quiet=True)
+    def stage_names(self, *, cwd: Path, recursive: bool = False) -> list[str]:
+        cmd = [*dvc_cmd(), "stage", "list", "--name-only", *(["--fail", "-R", "."] if recursive else [])]
+        r = self._spawn(cmd, wall_timeout=self._timeouts.fast, cwd=cwd, quiet=True)
         if r.returncode != 0:
             why = (_said(r.stderr_lines) or _said(r.stdout_lines))
             raise DvcStageListError(f"dvc stage list failed (exit {r.returncode}): {why}")

@@ -2244,7 +2244,7 @@ def test_a_pull_keeps_every_lock_out_when_dvc_cannot_list_stages(tmp_path: Path)
     _lock_with_fan(tmp_path)
     assert _dvc_stage_names(tmp_path, dvc) == {"fan@p"}
     dvc.stage_names_by_cwd[tmp_path] = []
-    assert _dvc_stage_names(tmp_path, dvc) is None  # dvc lists none: an empty dvc.yaml teaches nothing
+    assert _dvc_stage_names(tmp_path, dvc) == set()  # dvc lists none: the root lock is kept whole all the same
     dvc.stage_names_by_cwd[tmp_path] = ["fan@p"]
     failing = _FakeDvcOps()
     failing.stage_names_raises = DvcStageListError("dvc stage list failed (exit 255): './dvc.yaml' is invalid")

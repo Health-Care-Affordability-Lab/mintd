@@ -22,9 +22,18 @@
   so `dvc checkout` refuses the lock's old name.
   - Then: the import and everything else land, the refused output is named,
     and the exit is non-zero.
+- Nested pipeline case: the product has a second pipeline in `sub/`
+  (`sub/dvc.yaml`, `sub/dvc.lock`), one of whose stages writes at the root
+  through `wdir: ..`.
+  - Then: its outputs land as the root pipeline's do, by `clone --all`, a
+    bare `data pull`, `import --all`, `clone --path` and a pull of one of
+    them; a plain clone counts them as not downloaded; exit 0.
+  - Pass: the shared landed-files check, and S3 is asked only for keys dvc
+    wrote.
 - Catches: one mislabelled 5xx failing a file outright, one stale lock entry
   failing the whole clone with exit 255, and a refused checkout stopping the
-  imports from landing (all found on a real clone).
+  imports from landing (all found on a real clone), and a nested pipeline's
+  outputs left on S3 at exit 0.
 """
 
 from __future__ import annotations
@@ -218,3 +227,168 @@ def test_a_refused_checkout_still_lets_the_imports_land(product, mintd, s3_serve
     assert (dest / "data" / "imported" / "u.csv").read_bytes() == b"upstream\n"
     assert _landed(dest) == {**{k: md5(b) for k, b in product.published().items()},
                              "data/imported/u.csv": md5(b"upstream\n")}
+
+
+NESTED = """stages:
+  build:
+    cmd: echo built > out.txt
+    outs:
+      - out.txt
+  folder:
+    cmd: mkdir tree && echo x > tree/x.csv
+    outs:
+      - tree
+  up:
+    wdir: ..
+    cmd: echo up > from_sub.txt
+    outs:
+      - from_sub.txt
+"""
+
+NESTED_FAN = """  fan:
+    foreach: [p, q]
+    do:
+      cmd: echo ${item} > fan_${item}.csv
+      outs:
+        - fan_${item}.csv
+"""
+
+#: What the nested pipeline's stages write, by project path: a file, a file in a folder, and one its `wdir: ..` puts at the root.
+NESTED_FILES = ("sub/out.txt", "sub/tree/x.csv", "from_sub.txt")
+
+
+def _publish_nested(product, extra: str = "") -> dict[str, str]:
+    """Publish `keep` at the root and a second pipeline in `sub/`, run and
+    pushed by dvc from the root, and commit both locks. Returns `{path: md5}`
+    of every file the product now tracks."""
+    producer = product.producer
+    producer.publish_pipeline(KEEP)
+    (producer.work / "sub").mkdir()
+    (producer.work / "sub" / "dvc.yaml").write_text(NESTED + extra, encoding="utf-8")
+    for args in (["repro", "-q", "sub/dvc.yaml"], ["push", "-q"]):
+        subprocess.run([sys.executable, "-m", "dvc", *args], cwd=producer.work, check=True)
+    producer._commit_and_push("a pipeline in a subfolder")
+    built = {rel: md5((producer.work / rel).read_bytes()) for rel in ("data/keep.csv", *NESTED_FILES)}
+    return {**{k: md5(b) for k, b in product.published().items()}, **built}
+
+
+@pytest.mark.parametrize("fetch", [_clone, _git_clone_then_pull], ids=["clone", "pull"])
+def test_a_nested_pipeline_s_outputs_land(product, mintd, s3_server, tmp_path, fetch) -> None:
+    """A product with a second pipeline in `sub/`: `clone --all` and a bare
+    `data pull` land its outputs as plain `dvc pull` does, each read once from
+    the key dvc wrote it to.
+    Mutations: read only the root dvc.lock -> the three files stay on S3 at
+    exit 0, red; resolve a nested stage's wdir from its own folder ->
+    `from_sub.txt` is missing, red; build a nested out's key from its lock's
+    folder and its project path -> `sub/sub/out.txt` is asked for, red."""
+    tracked = _publish_nested(product)
+    wrote = s3_state(s3_server, product.prefix).puts
+    assert set(NESTED_FILES) <= set(wrote), "dvc pushed each nested file to its project path"
+    s3_server.gets.clear()
+
+    dest, run = fetch(mintd, product, tmp_path)
+
+    assert run.returncode == 0, run.stderr
+    assert assert_landed_match_pointers(dest) == tracked
+    gets = s3_state(s3_server, product.prefix).gets
+    assert {k: gets[k] for k in NESTED_FILES} == dict.fromkeys(NESTED_FILES, 1), gets
+    assert set(gets) <= set(wrote) | set(product.published()), "no key is asked for that dvc never wrote"
+
+
+def test_import_all_brings_a_nested_pipeline_s_outputs(product, mintd, s3_server, fresh_project) -> None:
+    """Mutation: list the producer's tree from its root dvc.lock alone -> the
+    nested outputs are never imported, exit 0, red."""
+    tracked = _publish_nested(product)
+    project = fresh_project()
+
+    run = mintd("data", "import", product.name, "--all", cwd=project, json=False)
+
+    assert run.returncode == 0, run.stderr
+    root = f"data/imports/data_{product.name}"
+    assert assert_landed_match_pointers(project) == {f"{root}/{k}": v for k, v in tracked.items()}
+
+
+def _shrink_nested_fan(product) -> dict[str, str]:
+    """Publish the nested pipeline with `fan` over `[p, q]`, then shrink it to
+    `[p]` without running it again, so `sub/dvc.lock` keeps `fan@q`."""
+    tracked = _publish_nested(product, NESTED_FAN)
+    work = product.producer.work
+    tracked["sub/fan_p.csv"] = md5((work / "sub" / "fan_p.csv").read_bytes())
+    yaml_path = work / "sub" / "dvc.yaml"
+    yaml_path.write_text(yaml_path.read_text().replace("foreach: [p, q]", "foreach: [p]"))
+    assert "fan@q:" in (work / "sub" / "dvc.lock").read_text()
+    _git(["commit", "-q", "-am", "the nested fan shrinks"], cwd=work)
+    _git(["push", "-q"], cwd=work)
+    return tracked
+
+
+NESTED_STALE = ("skipped dvc.lock entries for 1 stage(s) dvc.yaml no longer declares, as dvc pull does: "
+                "sub/dvc.yaml:fan@q")
+
+
+@pytest.mark.parametrize("fetch", [_clone, _git_clone_then_pull], ids=["clone", "pull"])
+def test_a_stale_entry_in_a_nested_lock_is_skipped_and_named(product, mintd, s3_server, tmp_path, fetch) -> None:
+    """Mutation: read a nested lock without dvc's stage names -> dvc refuses
+    `sub/fan_q.csv`, non-zero exit, red."""
+    tracked = _shrink_nested_fan(product)
+
+    dest, run = fetch(mintd, product, tmp_path, json=False)
+
+    assert run.returncode == 0, run.stderr
+    assert " ".join(run.stderr.split()).count(NESTED_STALE) == 1, run.stderr
+    skipped: list[str] = []
+    assert assert_landed_match_pointers(dest, skipped) == tracked
+    assert skipped == ["sub/dvc.lock:fan@q"]
+
+
+def test_import_all_skips_a_stale_entry_in_a_nested_lock(product, mintd, s3_server, fresh_project) -> None:
+    tracked = _shrink_nested_fan(product)
+    project = fresh_project()
+
+    run = mintd("data", "import", product.name, "--all", cwd=project, json=False)
+
+    assert run.returncode == 0, run.stderr
+    assert " ".join(run.stderr.split()).count(NESTED_STALE) == 1, run.stderr
+    root = f"data/imports/data_{product.name}"
+    assert assert_landed_match_pointers(project) == {f"{root}/{k}": v for k, v in tracked.items()}
+
+
+def test_a_plain_clone_counts_a_nested_pipeline_s_outputs_as_not_downloaded(product, mintd, s3_server, tmp_path) -> None:
+    """Besides the primary the product tracks `data/extra`, `data/raw`,
+    `data/keep.csv` and the nested pipeline's three outputs; the line names the
+    first three of the six. Mutation: list from the root dvc.lock alone ->
+    `3 outputs`, red."""
+    _publish_nested(product)
+
+    run = mintd("data", "clone", product.name, "--dest", str(tmp_path / "clone"), cwd=tmp_path, json=False)
+
+    assert run.returncode == 0, run.stderr
+    assert "not downloaded: 6 outputs (" in run.stderr, run.stderr
+
+
+def test_clone_path_takes_a_nested_pipeline_s_output(product, mintd, s3_server, tmp_path) -> None:
+    """Mutation: validate --path against the root dvc.lock alone -> refused as
+    a path DVC tracks nothing at, red."""
+    _publish_nested(product)
+    product.producer.add_output("sub/out.txt")
+    dest = tmp_path / "clone"
+
+    run = mintd("data", "clone", product.name, "--path", "sub/out.txt", "--dest", str(dest), cwd=tmp_path)
+
+    assert run.returncode == 0, run.stderr
+    assert (dest / "sub" / "out.txt").read_bytes() == (product.producer.work / "sub" / "out.txt").read_bytes()
+
+
+@pytest.mark.parametrize("target", ["sub/out.txt", "from_sub.txt", "sub/tree", "data/keep.csv"])
+def test_a_pull_of_one_dvc_lock_output_lands_it(product, mintd, s3_server, tmp_path, target) -> None:
+    """A targeted pull of an output only a dvc.lock records, root or nested,
+    lands it and exits 0: the check that it landed finds it on disk."""
+    _publish_nested(product)
+    dest = tmp_path / "teammate"
+    _git(["clone", product.producer.url, str(dest)])
+
+    run = mintd("data", "pull", target, cwd=dest)
+
+    assert run.returncode == 0, run.stderr
+    landed = dest / target
+    assert landed.is_file() or any(landed.iterdir()), f"{target} landed"

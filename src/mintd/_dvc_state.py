@@ -490,7 +490,7 @@ def _skip_stale_stage(lock_path: Path, stage: str) -> None:
 
 def parse_dvc_lock_outs(
     project_path: Path, remote_name: str, *, declared: Collection[str] | None = None,
-    skipped: list[str] | None = None,
+    skipped: list[str] | None = None, base: str = ".",
 ) -> list[DvcOut]:
     """Parse ``project_path/dvc.lock`` into ``DvcOut`` entries for pipeline-
     stage outputs (no per-output ``.dvc`` pointer files). Slice 37 — gives
@@ -524,9 +524,14 @@ def parse_dvc_lock_outs(
     Returns ``[]`` when ``dvc.lock`` is missing. One that isn't whole raises
     ``PointerCutShort`` (``check_lock``), unless no ``dvc.yaml`` is beside it:
     DVC never reads such a lock, so it stays ``[]``.
+
+    ``base`` is the pipeline's folder below ``project_path``, for a nested
+    one: its ``dvc.yaml`` and ``dvc.lock`` are read there, and each out is
+    resolved from the project root, so a stage whose ``wdir`` leaves the
+    pipeline's folder but stays in the project keeps its out.
     """
-    yaml_path = project_path / "dvc.yaml"
-    lock_path = project_path / "dvc.lock"
+    yaml_path = project_path / base / "dvc.yaml"
+    lock_path = project_path / base / "dvc.lock"
 
     # Shared with the drift comparator (`check._pointer_md5`), which
     # reaches the same document through `Fetcher.fetch_path_at` instead of
@@ -583,7 +588,7 @@ def parse_dvc_lock_outs(
             # are unavailable, and resolving that link made the out vanish
             # (or point at the cache) instead of keeping its workspace path.
             raw_path = out.get("path")
-            rel = resolve_out(wdir, str(raw_path)) if raw_path is not None else ".."
+            rel = resolve_out(posixpath.join(base, wdir), str(raw_path)) if raw_path is not None else ".."
             # Outside the project: escaped through `..`, or absolute (a dvc
             # 2.x external out) in either platform's spelling.
             if rel == ".." or rel.startswith("../") or posixpath.isabs(rel) or PureWindowsPath(str(raw_path)).drive:
@@ -661,15 +666,23 @@ def partition_pipeline_outs(
     project_path: Path, remote_name: str, *, declared: Collection[str] | None = None,
     skipped: list[str] | None = None,
 ) -> tuple[list[DvcOut], list[DvcOut]]:
-    """Parse ``dvc.lock`` once and partition its stage outs.
+    """Parse every ``dvc.lock`` DVC reads once, the root's and each nested
+    pipeline's (``_nested_pipeline_outs``), and partition their stage outs.
 
     Returns ``(fast_syncable, all_outs)``: the first is the subset fast-sync
     can serve (see ``_is_fast_syncable_pipeline_out``); the second is every
-    stage out in the lockfile. Callers diff the two to find the outs that must
-    route to ``dvc pull``. One parse, so ``data_pull`` doesn't read the lock
-    twice. ``declared`` and ``skipped``: see :func:`parse_dvc_lock_outs`.
+    stage out in the lockfiles. Callers diff the two to find the outs that must
+    route to ``dvc pull``. One parse, so ``data_pull`` doesn't read a lock
+    twice. ``skipped``: see :func:`parse_dvc_lock_outs`. ``declared`` is dvc's
+    list for the whole project (``dvc stage list -R .``): a root stage bare, a
+    nested one as ``sub/dvc.yaml:<stage>`` with dvc's own separator. Each lock
+    is sorted by its own pipeline's names. The root lock is kept whole when
+    the list holds no root name; for a nested one see
+    ``_nested_pipeline_outs``.
     """
-    all_outs = parse_dvc_lock_outs(project_path, remote_name, declared=declared, skipped=skipped)
+    root_names = {n for n in declared or () if f"{os.sep}dvc.yaml:" not in n}
+    all_outs = [*parse_dvc_lock_outs(project_path, remote_name, declared=root_names or None, skipped=skipped),
+                *_nested_pipeline_outs(project_path, remote_name, declared, [] if skipped is None else skipped)]
     fast_syncable = [o for o in all_outs if _is_fast_syncable_pipeline_out(o)]
     return fast_syncable, all_outs
 
@@ -1254,9 +1267,10 @@ def s3_key_for_out(prefix: str, out: DvcOut, project_path: Path) -> str:
     """S3 object key for ``out``.
 
     Slice 27: branches on ``out.is_path_based``:
-      - Path-based (version_aware): ``<prefix>/<dvc_file.parent_rel>/<out.path>``.
-        ``dvc_file.parent_rel`` is ``Path(".")`` when the .dvc file sits at
-        the project root, in which case the rel-dir segment is omitted.
+      - Path-based (version_aware): ``<prefix>/`` and the out's path from
+        the project root (``workspace_path_for``), which is where dvc pushes
+        it: a ``.dvc`` out's path is joined to its pointer's folder, and a
+        ``dvc.lock`` out's, a nested pipeline's included, is already whole.
       - Md5-keyed: ``<prefix>/files/md5/XX/YYYY`` (delegates to ``s3_key_for``).
 
     Raises ``ValueError`` when ``is_path_based=True`` and ``dvc_file is None``
@@ -1266,8 +1280,7 @@ def s3_key_for_out(prefix: str, out: DvcOut, project_path: Path) -> str:
     if out.is_path_based:
         if out.dvc_file is None:
             raise ValueError(f"path-based DvcOut {out.path!r} missing dvc_file")
-        rel_dir = out.dvc_file.parent.relative_to(project_path)
-        rel = out.path if rel_dir == Path(".") else f"{rel_dir.as_posix()}/{out.path}"
+        rel = workspace_path_for(project_path, out).relative_to(project_path).as_posix()
         return f"{prefix}/{rel}" if prefix else rel
     return s3_key_for(prefix, out.md5)
 
@@ -1412,17 +1425,31 @@ def _names_a_stage(dvc_yaml: Path, name: str) -> bool:
     return isinstance(stages, dict) and name.split("@", 1)[0] in stages
 
 
-def _nested_pipeline_outs(root: Path, remote_name: str) -> list[DvcOut]:
+def _nested_pipeline_outs(
+    root: Path, remote_name: str, declared: Collection[str] | None, skipped: list[str],
+) -> list[DvcOut]:
     """The stage outs of each pipeline below the root (a ``dvc.yaml`` DVC
-    reads, not in a subrepo), their paths project-relative."""
+    reads, not in a subrepo), their paths project-relative. ``declared`` is
+    dvc's list for the whole project; a pipeline's lock is sorted by the
+    names spelled ``<its dvc.yaml>:<stage>``. A pipeline with no name there
+    is one of two things. Its ``dvc.yaml`` declares stages: dvc doesn't read
+    it (a ``.dvcignore`` rule excludes it), so neither does mintd, and dvc's
+    own answer stands in for its ignore rules. Or it declares none (empty,
+    vars-only, unreadable): it teaches nothing, and its lock is not sorted.
+    Without ``declared`` every pipeline is read. A skipped entry goes to
+    ``skipped`` as ``sub/dvc.yaml:<stage>``."""
     found = []
     for yaml_rel in pipeline_files(root):
         parts = Path(yaml_rel).parent.parts
         if not parts or any((root.joinpath(*parts[:k]) / ".dvc").is_dir() for k in range(1, len(parts) + 1)):
             continue
-        base = Path(*parts).as_posix()
-        found += [dataclasses.replace(o, path=f"{base}/{o.path}", target=f"{base}/{o.target}")
-                  for o in parse_dvc_lock_outs(root.joinpath(*parts), remote_name)]
+        prefix = f"{Path(yaml_rel)}:"  # as dvc spells it, `\\` on Windows
+        names = {n.removeprefix(prefix) for n in declared or () if n.startswith(prefix)}
+        if declared is not None and not names and wdir_map(_load((root / yaml_rel).read_text("utf-8", "replace"))):
+            continue
+        stale: list[str] = []
+        found += parse_dvc_lock_outs(root, remote_name, declared=names or None, skipped=stale, base="/".join(parts))
+        skipped += [f"{yaml_rel}:{stage}" for stage in stale]
     return found
 
 
@@ -1487,7 +1514,7 @@ def push_targets(
             stages[rel] = None
             continue
         if all_outs is None:
-            all_outs = [*_all_dvc_outs(root, remote_name), *_nested_pipeline_outs(root, remote_name)]
+            all_outs = _all_dvc_outs(root, remote_name)
         matched = outs_matching(root, rel, remote_name, outs=all_outs)
         if not matched and here == root and _names_a_stage(root / "dvc.yaml", t):
             stages[f"dvc.yaml:{t}"] = None
@@ -1518,11 +1545,8 @@ def _stage_outs(root: Path, target: str, remote_name: str) -> list[DvcOut]:
     if Path(pipeline).name != "dvc.yaml" or (name and not _names_a_stage(root / pipeline, name)):
         return []
     base = Path(pipeline).parent.as_posix()
-    outs = [o for o in parse_dvc_lock_outs(root / base, remote_name) if o.stage is not None
+    return [o for o in parse_dvc_lock_outs(root, remote_name, base=base) if o.stage is not None
             and (not name or o.stage == name or ("@" not in name and o.stage.startswith(f"{name}@")))]
-    if base == ".":
-        return outs
-    return [dataclasses.replace(o, path=f"{base}/{o.path}", target=f"{base}/{o.target}") for o in outs]
 
 
 def outs_a_pull_reaches(
@@ -1549,7 +1573,7 @@ def outs_a_pull_reaches(
             reached[t] = own
             continue
         if outs is None:
-            outs = [*_all_dvc_outs(root, remote_name), *_nested_pipeline_outs(root, remote_name)]
+            outs = _all_dvc_outs(root, remote_name)
             for o in outs:
                 if (whole := spelled_whole(root, o)) is not None:
                     by_whole.setdefault(whole, []).append(o)
@@ -1663,11 +1687,10 @@ def delivery(
     time. A ``.dir`` out whose ID is recorded at the top level counts as
     pinned; whether that ID is still current is the push probe's question.
 
-    Two limits, stated: a path only git tracks is reported untracked on
+    One limit, stated: a path only git tracks is reported untracked on
     purpose -- ``dvc import`` would serve it from git, but a product's
     outputs are DVC-tracked by contract, and git is not where the lab's data
-    lives. And only the project root's ``dvc.lock`` is read; a pipeline that
-    lives in a subdirectory is not enumerated.
+    lives.
     """
     if outs is None:
         outs = _all_dvc_outs(project_path, remote_name)

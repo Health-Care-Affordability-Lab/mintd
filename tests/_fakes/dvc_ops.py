@@ -152,6 +152,8 @@ class _FakeDvcOps:
         #: `stage_names`: per folder when set, else the dvc.yaml's stage keys
         #: as written (no foreach/matrix expansion: real dvc's names are
         #: tested with real dvc); with no dvc.yaml it raises, as dvc does.
+        #: `recursive` lists every pipeline's, a nested one's spelled
+        #: `sub/dvc.yaml:<name>`, and the `.dvc` files, as `-R .` does.
         self.stage_names_by_cwd: dict[Path, list[str]] = {}
         self.stage_names_raises: Exception | None = None
         self.remove_calls: list[DvcRemoveCall] = []
@@ -364,9 +366,20 @@ class _FakeDvcOps:
         self.status_calls.append(DvcStatusCall(cwd=cwd, targets=targets))
         return self.status_result.copy()
 
-    def stage_names(self, *, cwd: Path) -> list[str]:
+    def stage_names(self, *, cwd: Path, recursive: bool = False) -> list[str]:
         if self.stage_names_raises:
             raise self.stage_names_raises
+        if recursive:
+            from mintd._dvc_state import discover_all_outs, pipeline_files
+
+            found = [str(Path(p)) for p in discover_all_outs(cwd)]  # dvc lists the `.dvc` files too
+            for rel in pipeline_files(cwd):
+                if rel != "dvc.yaml" and any((d / ".dvc").is_dir() for d in (cwd / rel).parents if d != cwd
+                                             and cwd in d.parents):
+                    continue  # a subrepo's pipeline is not this repo's
+                prefix = "" if rel == "dvc.yaml" else f"{Path(rel)}:"
+                found += [f"{prefix}{n}" for n in self.stage_names(cwd=(cwd / rel).parent)]
+            return found
         for folder, names in self.stage_names_by_cwd.items():
             if Path(folder).resolve() == Path(cwd).resolve():
                 return list(names)
@@ -428,18 +441,23 @@ class _FakeDvcOps:
         the size the pointer records, as dvc's real bytes are."""
         from mintd._dvc_state import (
             EMPTY_DIR_MD5,
+            PointerCutShort,
             cache_path_for,
             dvc_cache_dir,
             outs_for_target,
+            normalize_target,
             outs_materialized,
-            parse_dvc_lock_outs,
+            partition_pipeline_outs,
             read_cached_dir_manifest,
             workspace_path_for,
         )
 
         outs = outs_for_target(root, target, "origin")
         if not outs:
-            outs = [o for o in parse_dvc_lock_outs(root, "origin") if o.target == target]
+            try:
+                outs = [o for o in partition_pipeline_outs(root, "origin")[1] if o.target == normalize_target(target)]
+            except PointerCutShort:  # dvc reads a stage's own lock, not every pipeline's
+                outs = []
         if not outs:
             if as_pull:
                 return

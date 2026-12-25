@@ -877,9 +877,8 @@ def _say_what_clone_left(reporter: "Reporter | None", dest: Path, dvc_ops: DvcOp
                          paths: list[str] | None, all_outputs: bool, pulled: list[str] | None) -> None:
     """After a plain clone (no --all, no --path): every out it didn't pull, as `data pull` lists them
     (stale lock entries and `cache: false` outs left out), by the path its pointer records, and how to
-    pull them. Offline: the clone holds every pointer. Not listed, as `data pull` doesn't bring them
-    either: the outs of a `dvc.yaml` below the clone's root. A pointer that can't be read is said, not
-    raised: the clone stands."""
+    pull them, a nested pipeline's outs included. Offline: the clone holds every pointer. A pointer that
+    can't be read is said, not raised: the clone stands."""
     if reporter is None or paths or all_outputs:
         return
     # Quietly: the clone's pull has read these files and said what in them it skips.

@@ -424,14 +424,15 @@ def _producer_findings(project_path: Path, git_ops: RegistryGitOps | None = None
                     )
                 except Exception as exc:
                     # The screen above applies the parsers' cut-short rule, not
-                    # every value check: what the parsers still reject (a lock
-                    # out's `size: twelve`, say) is dvc.lock's.
+                    # every value check. An entry the parsers still reject names
+                    # its own lock; anything else is put down to the root's.
+                    bad = Path(exc.pointer) if isinstance(exc, PointerCutShort) else project_path / "dvc.lock"
                     findings.append(
                         CheckFinding(
                             severity="error",
                             section="producer",
-                            message=f"could not read dvc.lock: {exc}; declared outputs cannot be verified until it is fixed",
-                            source=project_path / "dvc.lock",
+                            message=f"could not read {bad.relative_to(project_path).as_posix()}: {exc}; declared outputs cannot be verified until it is fixed",
+                            source=bad,
                             kind="dvc_state_unreadable",
                             hint="fix the entry by hand, then re-run 'mintd check'.",
                         )
@@ -612,7 +613,7 @@ def _untracked_pipeline_inputs(
     import unicodedata
     from pathlib import PureWindowsPath
 
-    from ._dvc_state import _dvcignore, _files_on_disk, _nested_pipeline_outs, _tracked
+    from ._dvc_state import _dvcignore, _files_on_disk, _tracked
     from ._push_verify import pushed_pipelines
     from ._registry_git_ops import SubprocessRegistryGitOps
 
@@ -689,13 +690,12 @@ def _untracked_pipeline_inputs(
     if not inputs:
         return findings
     try:
-        nested = _nested_pipeline_outs(project_path, remote_name)
-    except PointerCutShort as exc:  # the screen reads only the root dvc.lock
+        covered += _tracked(project_path, _all_dvc_outs(project_path, remote_name, pointers))
+    except PointerCutShort as exc:  # the screen reads only the root dvc.lock; this reads the nested ones too
         lock = Path(os.path.relpath(exc.pointer, project_path)).as_posix()
         warn("pipeline_input_unchecked", lock, f"could not read {lock} ({exc.detail}), so pipeline inputs aren't "
              "checked", "restore it from git, or rerun its stages (dvc repro), then re-run 'mintd check'.")
         return findings
-    covered += _tracked(project_path, [*_all_dvc_outs(project_path, remote_name, pointers), *nested])
 
     def is_covered(rel: str) -> bool:
         return any(path_covers(c, rel) for c in covered)

@@ -213,7 +213,7 @@ def test_an_input_a_nested_lock_records_is_not_named(tmp_path: Path) -> None:
     """A templated out resolves only in the lock: sub/dvc.lock's `a.csv`
     covers the root stage's dep.
 
-    Mutation: drop `_nested_pipeline_outs` from what covers -> red."""
+    Mutation: cover with the root dvc.lock's outs alone -> red."""
     proj = _project(tmp_path, "stages:\n  use:\n    cmd: run\n    deps:\n    - sub/a.csv\n")
     _put(proj, "sub/dvc.yaml", "stages:\n  s:\n    foreach: [a]\n    do:\n      cmd: run\n"
                                "      outs:\n      - ${item}.csv\n")
@@ -267,7 +267,7 @@ def test_an_unreadable_nested_pipeline_is_named(tmp_path: Path, raw: bytes, why:
 
 
 def test_a_damaged_nested_lock_is_named_not_raised(tmp_path: Path) -> None:
-    """Mutation: let `PointerCutShort` out of `_nested_pipeline_outs` -> check raises, red."""
+    """Mutation: read the outs that cover outside the `PointerCutShort` catch -> check raises, red."""
     proj = _project(tmp_path)
     _put(proj, "data/raw/county.csv")
     _put(proj, "sub/dvc.yaml", "stages:\n  s:\n    cmd: run\n    outs:\n    - out\n")
