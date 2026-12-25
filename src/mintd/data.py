@@ -19,7 +19,7 @@ import shutil
 import tempfile
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -33,8 +33,8 @@ from ._dvc_state import (
     _all_dvc_outs, abbreviate, default_remote_name, delivery, normalize_target, outs_matching, path_covers,
     require_default_remote, workspace_path_for,
 )
-from ._fast_sync_ops import FastSyncOps
-from ._registry_git_ops import GitHubAccessMissing, GitOpError, RegistryGitOps, _credentials_out
+from ._fast_sync_ops import FastSyncOps, _writable
+from ._registry_git_ops import GitHubAccessMissing, GitOpError, RegistryGitOps, RevNotFound, _credentials_out
 from ._storage_state import inspect_storage
 from ._templates import project_full_name
 from .catalog import CatalogClient, CatalogNotFound
@@ -42,7 +42,6 @@ from .check import CheckFinding, _head_unreadable_finding, check_project, consum
 from .data_ops import _dvc_stage_names, data_pull
 from .errors import CloneFailedHere, MintdError, failed_here_hint, unreachable_repo_hint
 from .imports import DataDependency, NotAnImportError
-from ._producer_git_ops import _classify_stderr
 from .producer import (
     FetchError,
     GitArchiveFetcher,
@@ -811,23 +810,61 @@ def _resolve_clone_dest(
     return Path.cwd() / project_full_name(project_type, base)
 
 
+def _remove_clone(dest: Path, *, created_here: bool) -> None:
+    """Undo a clone this call made, so the corrected retry isn't refused as a non-empty destination: the folder
+    when this call created it, else only its contents (an empty folder of the user's, such as `--dest .`). What
+    can't be deleted stays, for the caller to say so."""
+    for obj in (dest / ".git" / "objects").rglob("*"):
+        # git leaves its objects read-only, and Windows won't delete a read-only file; a link's target isn't ours
+        if obj.is_file() and not obj.is_symlink():
+            _writable(obj)
+    for path in [dest] if created_here else dest.iterdir():
+        with suppress(OSError):
+            _remove_payload(path)
+
+
+def _check_out_rev(git_ops: RegistryGitOps, dest: Path, rev: str, *, repo_url: str, created_here: bool) -> None:
+    """The fresh clone ``dest`` checked out at ``rev``. Not ``clone --branch``, which takes only a branch or tag
+    name: a released version is a commit. The clone is made without a checkout, so a default branch this
+    computer can't check out doesn't stop a good rev. On any failure the clone goes, since it holds no files, or
+    only part of the rev's: a rev the producer lacks is a missing pin; a checkout that failed
+    here, or failed otherwise, says so; only a failed fetch, the one step that reaches the producer, is an
+    unreachable producer."""
+    try:
+        git_ops.checkout_rev(dest, rev)
+    except GitOpError as exc:
+        _remove_clone(dest, created_here=created_here)
+        gone = not dest.exists() or not any(dest.iterdir())
+        left = "clone removed" if gone else (
+            f"clone could not be removed; {'delete' if created_here else 'empty'} {dest} before retrying")
+        if isinstance(exc, RevNotFound):
+            raise ProducerError.pin_missing(repo_url, rev, f"{exc.stderr.strip()}; {left}") from exc
+        said = _failed_here_or_checkout(exc, what=f"checking out {rev} in {dest}", left=left,
+                                        folder=str(dest), checkout="checkout" in exc.command[:2])
+        raise (said or ProducerError.unreachable(repo_url, rev, f"{exc.stderr.strip()}; {left}")) from exc
+
+
+def _failed_here_or_checkout(exc: GitOpError, *, what: str, left: str, folder: str, checkout: bool) -> MintdError | None:
+    """``what`` failed on this computer (a full disk, a name git won't write here), with what to do; else, when
+    git's ``checkout`` failed, only that, with git's message, since a smudge filter (git-lfs's download) fails
+    there too and is not this computer's; else None. ``left`` says what became of the clone."""
+    if (here := failed_here_hint(exc.stderr, folder, tmp=False)) is not None:
+        return CloneFailedHere(f"{what} failed on this computer; {left}: {exc}", hint=here)
+    if checkout:
+        return MintdError(f"{what} failed; {left}: {exc}",
+                          hint="git downloaded the repo, and its checkout failed\ngit's message above says why")
+    return None
+
+
 def _clone_failure(exc: GitOpError, *, repo_url: str, rev: str | None, dest: Path) -> MintdError:
-    """A failed `git clone`, sorted the way every other producer read is: a
-    branch, tag or SHA the reachable repo lacks is a missing pin; anything
-    else is an unreachable producer. First, a clone that failed on this
-    computer (a full disk, a name git won't check out here) says so, and one
-    whose checkout failed for another reason says only that: a smudge filter
-    (git-lfs's download) fails there too, and that is not this computer's."""
+    """A failed `git clone` of the producer (its default branch checked out, or, with a rev, nothing until
+    `checkout_rev`): an unreachable producer, unless it failed on this computer or in its checkout
+    (`_failed_here_or_checkout`)."""
     if isinstance(exc, GitHubAccessMissing):  # refused before git ran: nothing was cloned
         return ProducerError.unreachable(repo_url, rev or "HEAD", str(exc))
-    detail = f"clone to {dest} failed; partial clone left in place: {exc}"
-    if (here := failed_here_hint(exc.stderr, str(dest.parent), tmp=False)) is not None:
-        return CloneFailedHere(f"clone to {dest} failed on this computer; partial clone left in place: {exc}", hint=here)
-    if "Clone succeeded, but checkout failed" in exc.stderr:
-        return MintdError(detail, hint="git downloaded the repo, and its checkout failed\ngit's message above says why")
-    if _classify_stderr(exc.stderr) is FetchError.Reason.PIN_MISSING:
-        return ProducerError.pin_missing(repo_url, rev or "HEAD", detail)
-    return ProducerError.unreachable(repo_url, rev or "HEAD", detail)
+    said = _failed_here_or_checkout(exc, what=f"clone to {dest}", left="partial clone left in place",
+                                    folder=str(dest.parent), checkout="Clone succeeded, but checkout failed" in exc.stderr)
+    return said or ProducerError.unreachable(repo_url, rev or "HEAD", f"clone to {dest} failed; partial clone left in place: {exc}")
 
 
 #: Files that hold a folder in git, or are DVC's own there: none of them is a kept primary's data.
@@ -1013,15 +1050,13 @@ def clone_and_pull_product(
     try:
         if reporter is not None:
             with reporter.status(f"Cloning {name} repository..."):
-                registry_git_ops.clone(
-                    repo_url, resolved_dest, shallow=False, branch=rev,
-                )
+                registry_git_ops.clone(repo_url, resolved_dest, shallow=False, checkout=not rev)
         else:
-            registry_git_ops.clone(
-                repo_url, resolved_dest, shallow=False, branch=rev,
-            )
+            registry_git_ops.clone(repo_url, resolved_dest, shallow=False, checkout=not rev)
     except GitOpError as exc:
         raise _clone_failure(exc, repo_url=repo_url, rev=rev, dest=resolved_dest) from exc
+    if rev:  # an empty --rev is the default, as `clone --branch=""` never was: a plain clone
+        _check_out_rev(registry_git_ops, resolved_dest, rev, repo_url=repo_url, created_here=dest_created_here)
 
     unverified: list[str] = []
     if not all_outputs:
@@ -1055,11 +1090,7 @@ def clone_and_pull_product(
                 resolved_dest, targets=selection, name=name,
             )
         except UnknownProductPath:
-            if dest_created_here:
-                shutil.rmtree(resolved_dest, ignore_errors=True)
-            else:
-                for child in resolved_dest.iterdir():
-                    _remove_payload(child)
+            _remove_clone(resolved_dest, created_here=dest_created_here)
             raise
 
     pull_summary = data_pull(

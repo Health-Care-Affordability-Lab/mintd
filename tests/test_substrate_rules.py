@@ -582,7 +582,7 @@ TID251_NAMES_USED: dict[str, dict[str, int]] = {
     "src/mintd/_registry_git_ops.py": {"subprocess": 1},
     "src/mintd/_s3.py": {"boto3": 3, "botocore": 4},
     "src/mintd/_subprocess.py": {"subprocess": 1},
-    "src/mintd/data.py": {"shutil.rmtree": 2},
+    "src/mintd/data.py": {"shutil.rmtree": 1},
     # shutil.rmtree 5 -> 4: pull no longer clears an output's old copy before the move; the copy
     # goes aside first and leaves through data._remove_payload.
     "src/mintd/enclave.py": {"shutil.copytree": 1, "shutil.move": 2, "shutil.rmtree": 4},

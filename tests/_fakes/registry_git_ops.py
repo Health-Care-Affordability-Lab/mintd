@@ -59,6 +59,7 @@ class _FakeRegistryGitOps:
     _next_pr: int = 100
     reset_hard_calls: list[ResetHardCall] = field(default_factory=list)
     clone_calls: list[CloneCall] = field(default_factory=list)
+    checkout_rev_calls: list[tuple[Path, str]] = field(default_factory=list)
     auto_merge_pr: bool = True
     commit_all_raises: Exception | None = None
     current_commit_value: str = "abcdef0"
@@ -74,11 +75,12 @@ class _FakeRegistryGitOps:
         dest: Path,
         *,
         shallow: bool = True,
+        checkout: bool = True,
         branch: str | None = None,
         env: dict[str, str] | None = None,
     ) -> None:
         self.clone_calls.append(CloneCall(url, Path(dest), shallow, branch))
-        argv: list[str] = ["clone"]
+        argv: list[str] = ["clone", *([] if checkout else ["--no-checkout"])]
         if branch:
             argv.extend(["--branch", branch])
         argv.extend([url, str(dest)])
@@ -86,6 +88,10 @@ class _FakeRegistryGitOps:
 
     def fetch(self, repo_dir: Path) -> None:
         self._git(["fetch", "origin"], cwd=repo_dir)
+
+    def checkout_rev(self, repo_dir: Path, rev: str) -> None:
+        self.checkout_rev_calls.append((Path(repo_dir), rev))
+        self._git(["checkout", "--quiet", rev], cwd=repo_dir)
 
     def set_origin(self, repo_dir: Path, url: str) -> None:
         self._git(["remote", "set-url", "origin", url], cwd=repo_dir)

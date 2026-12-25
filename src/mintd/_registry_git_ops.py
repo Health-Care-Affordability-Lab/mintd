@@ -76,6 +76,11 @@ class GitOpError(MintdError):
         self.stderr = stderr
 
 
+
+class RevNotFound(GitOpError):
+    """A ``--rev`` that is no branch, tag or commit of the producer (``checkout_rev``): a missing pin, not an
+    unreachable producer."""
+
 # ---------------------------------------------------------------------------
 # GitHub access: through gh, the one supported way
 # ---------------------------------------------------------------------------
@@ -643,10 +648,13 @@ class RegistryGitOps(Protocol):
         dest: Path,
         *,
         shallow: bool = True,
+        checkout: bool = True,
         branch: str | None = None,
         env: dict[str, str] | None = None,
     ) -> None: ...
     def fetch(self, repo_dir: Path) -> None: ...
+    def checkout_rev(self, repo_dir: Path, rev: str) -> None: ...
+
     def set_origin(self, repo_dir: Path, url: str) -> None: ...
     def reset_hard(self, repo_dir: Path, ref: str) -> None: ...
     def checkout(self, repo_dir: Path, ref: str, *, force: bool = False) -> None: ...
@@ -735,6 +743,7 @@ class SubprocessRegistryGitOps:
         dest: Path,
         *,
         shallow: bool = True,
+        checkout: bool = True,
         branch: str | None = None,
         env: dict[str, str] | None = None,
     ) -> None:
@@ -746,11 +755,14 @@ class SubprocessRegistryGitOps:
         # http.lowSpeedTime gives git its own dead-transfer abort.
         from ._subprocess import run_streaming
 
+        # --no-hardlinks: a clone of a local path would share its object files with that repo, so a chmod in the
+        # clone would change the producer's own files. ``checkout=False`` leaves the files to ``checkout_rev``.
+        # --origin: later commands ask for `origin`, whatever `clone.defaultRemoteName` a user's git config sets.
         argv: list[str] = [
             "git",
             "-c", "http.lowSpeedLimit=1000",
             "-c", "http.lowSpeedTime=300",
-            "clone", "--progress",
+            "clone", "--progress", "--origin=origin", "--no-hardlinks", *([] if checkout else ["--no-checkout"]),
         ]
         if shallow:
             argv.append("--depth=1")
@@ -782,6 +794,49 @@ class SubprocessRegistryGitOps:
 
     def fetch(self, repo_dir: Path) -> None:
         self._git(["fetch", "origin"], cwd=repo_dir)
+
+    def checkout_rev(self, repo_dir: Path, rev: str) -> None:
+        """Check the fresh clone ``repo_dir``, made with ``checkout=False``, out at ``rev``, read as
+        ``git clone --branch`` reads it and then as a commit: a branch of origin (a local branch tracking it, as ``--branch`` makes), a tag (detached at it), a
+        commit the clone holds, full or short (detached), or a full commit only a fetch reaches. ``HEAD`` (or
+        ``@``) is the default branch. Raises ``RevNotFound`` when ``rev`` isn't a plain rev or git says origin lacks it, and
+        ``GitOpError`` when the fetch fails for another reason."""
+        from ._producer_git_ops import NOT_A_PLAIN_REV, FetchError, _classify_stderr, is_plain_rev
+
+        if not is_plain_rev(rev):
+            raise RevNotFound(["git", "checkout"], f"{rev!r} is not a branch, tag or commit: {NOT_A_PLAIN_REV}")
+        if rev in ("HEAD", "@"):
+            self._git(["checkout", "--quiet"], cwd=repo_dir, slow=True)
+            return
+
+        def commit_of(ref: str) -> str | None:
+            try:
+                return self._git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=repo_dir).strip()
+            except GitOpError:
+                return None
+
+        # --force below: a plain checkout first compares with the default branch's files, whose names this computer
+        # may not be able to write. The clone holds no files yet, so there is nothing to overwrite.
+        try:  # the exact branch, so `main~1` or `main^` is read as a commit below
+            self._git(["show-ref", "--verify", "--quiet", f"refs/remotes/origin/{rev}"], cwd=repo_dir)
+        except GitOpError:
+            pass
+        else:
+            self._git(["checkout", "--quiet", "--force", "-B", rev, "--track", f"origin/{rev}"], cwd=repo_dir, slow=True)
+            return
+        sha = commit_of(rev)  # a tag before a commit, in git's own order
+        if sha is None:
+            try:
+                self._git(["fetch", "--quiet", "origin", rev], cwd=repo_dir, slow=True)
+            except GitOpError as exc:
+                # `main@{1}` and the like reach origin as a refspec git can't read: no rev of origin's either.
+                if _classify_stderr(exc.stderr) is not FetchError.Reason.PIN_MISSING \
+                        and "invalid refspec" not in exc.stderr:
+                    raise
+                raise RevNotFound(exc.command, f"{rev!r} is not a branch, tag or commit of origin. A short commit must "
+                                  "be unique and on a branch or tag; otherwise give the full commit") from exc
+            sha = "FETCH_HEAD"
+        self._git(["checkout", "--quiet", "--force", "--detach", sha], cwd=repo_dir, slow=True)
 
     def set_origin(self, repo_dir: Path, url: str) -> None:
         self._git(["remote", "set-url", "origin", url], cwd=repo_dir)

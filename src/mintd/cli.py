@@ -568,7 +568,7 @@ def _add_clone_parser(subs: Any, prefix: str) -> argparse.ArgumentParser:
         "--dest", type=Path,
         help="Destination path (default: ./<type>_<name>)",
     )
-    p_clone.add_argument("--rev", help="Branch or tag to clone at (default: HEAD)")
+    p_clone.add_argument("--rev", help="Branch, tag or commit to clone at (default: HEAD)")
     clone_scope = p_clone.add_mutually_exclusive_group()
     clone_scope.add_argument(
         "--all", dest="all_outputs", action="store_true",

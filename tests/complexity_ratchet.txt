@@ -19,7 +19,6 @@ check.py::_untracked_pipeline_inputs 37
 check.py::check_staged 21
 cli.py::_handle_data_push 29
 config_ops.py::interactive_setup 18
-data.py::clone_and_pull_product 16
 data.py::import_product 26
 data_ops.py::commit_pushed_pointers 29
 data_ops.py::data_pull 20
