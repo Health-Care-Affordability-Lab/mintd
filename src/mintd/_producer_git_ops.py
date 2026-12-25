@@ -371,17 +371,12 @@ def _run(
         ) from e
 
 
-def _git_ls_remote_head(repo: str, *, timeout: float) -> str:
-    """Resolve the remote's HEAD to a 40-char SHA.
-
-    Uses `git ls-remote --symref <repo> HEAD`. Output is one or two lines:
-    optionally `ref: refs/heads/<name>\\tHEAD` then `<sha>\\tHEAD`. Parse
-    defensively — pick the line whose first whitespace-separated token is a
-    40-char hex SHA. Empty / malformed stdout (empty repo, no HEAD ref)
-    raises `FetchError.pin_missing`.
-    """
+def _ls_remote(repo: str, *refs: str, timeout: float) -> list[str]:
+    """The lines of `git ls-remote --symref <repo> HEAD <refs>`: optionally
+    `ref: refs/heads/<name>\\tHEAD`, then `<sha>\\t<ref>` for HEAD and for each
+    of ``refs`` the remote has."""
     result = _run(
-        ["git", "ls-remote", "--symref", repo, "HEAD"],
+        ["git", "ls-remote", "--symref", repo, "HEAD", *refs],
         timeout=timeout,
         repo=repo,
         pin="HEAD",
@@ -393,8 +388,36 @@ def _git_ls_remote_head(repo: str, *, timeout: float) -> str:
         if classified is not None:
             raise FetchError(classified, repo, "HEAD", detail=stderr_text.strip())
         raise FetchError.unreachable(repo, "HEAD", detail=stderr_text.strip())
+    return result.stdout.splitlines()
 
-    for line in result.stdout.splitlines():
+
+def is_side_branch(repo: str, rev: str, *, timeout: float = 60.0) -> bool:
+    """Whether ``rev``, as a `.dvc` file records what `dvc import --rev` was
+    given, names a branch of ``repo`` other than its default one. Read from
+    the producer's refs: `v2`, `2024` or `deadbeef` can each be a tag, a
+    branch or a short SHA, and only the refs say which. A name that is also
+    a tag is the tag, as git reads it, unless it is spelled `refs/heads/...`.
+    A rev that isn't a plain one is no branch. Raises `FetchError`."""
+    if not is_plain_rev(rev):
+        return False
+    name = rev.removeprefix("refs/heads/")
+    branch, tag = f"refs/heads/{name}", f"refs/tags/{name}"
+    lines = _ls_remote(repo, branch, tag, timeout=timeout)
+    # Whole names: an ls-remote pattern also matches the end of a longer ref.
+    refs = {line.partition("\t")[2] for line in lines}
+    return branch in refs and f"ref: {branch}\tHEAD" not in lines and (name != rev or tag not in refs)
+
+
+def _git_ls_remote_head(repo: str, *, timeout: float) -> str:
+    """Resolve the remote's HEAD to a 40-char SHA.
+
+    Uses `git ls-remote --symref <repo> HEAD`. Output is one or two lines:
+    optionally `ref: refs/heads/<name>\\tHEAD` then `<sha>\\tHEAD`. Parse
+    defensively — pick the line whose first whitespace-separated token is a
+    40-char hex SHA. Empty / malformed stdout (empty repo, no HEAD ref)
+    raises `FetchError.pin_missing`.
+    """
+    for line in _ls_remote(repo, timeout=timeout):
         parts = line.split()
         if not parts:
             continue

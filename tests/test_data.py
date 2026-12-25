@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import shutil
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -173,6 +174,31 @@ def test_a_failed_bump_leaves_the_payload_in_place(tmp_path: Path) -> None:
     assert payload.is_dir(), "the payload was deleted by a bump that then failed"
     assert (payload / "irreplaceable.csv").read_text() == "keep me\n"
     assert not list(payload.parent.glob("*.mintd-bump-backup"))
+
+
+def test_a_bump_that_fails_after_dvc_rewrote_the_pointer_puts_the_pointer_back(tmp_path: Path) -> None:
+    """dvc can rewrite the `.dvc` to the new pin and then exit non-zero. The backup puts the old files back, so the
+    pointer beside them has to be the old one too, byte for byte.
+
+    Mutation: drop `dvc_source.write_bytes(previous)` in `bump_import` -> the pointer records HEAD over the old files."""
+    from mintd._dvc_ops import DvcOpError
+
+    dvc_path = _stage_project(tmp_path)
+    before = dvc_path.read_bytes()
+
+    class _RewritesThenFails(_FakeDvcOps):
+        def import_(self, **kwargs: Any) -> Path:
+            super().import_(**kwargs)
+            raise DvcOpError("dvc import failed (exit 1): the transfer was cut")
+
+    with pytest.raises(DvcOpError):
+        bump_import(
+            InMemoryCatalogClient(), _RewritesThenFails(), project_path=tmp_path, name="core_rows",
+            producer_view_factory=lambda repo: (_view_with_primary("outputs/core_rows/"), HEAD_SHA),
+            check_findings=[_drift_finding(dvc_path)],
+        )
+
+    assert dvc_path.read_bytes() == before
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
@@ -582,6 +608,133 @@ def test_bump_with_drift_rewrites_dvc_file(tmp_path: Path) -> None:
     assert call.dest == dvc_path.with_suffix("")
     # No orphan: the only `.dvc` under the namespace is the rewritten one.
     assert list(dvc_path.parent.glob("*.dvc")) == [dvc_path]
+
+
+@pytest.mark.parametrize("path", [None, "outputs/core_rows/"], ids=["no-path", "path"])
+def test_bump_leaves_alone_an_import_gitignore_hides(tmp_path: Path, path) -> None:
+    """dvc reads no pointer under a folder `.gitignore` excludes, so pull skips that import, and the bump must not
+    act on what pull never reads. The ignore sits above the folder the lookup walks, which must still honour it.
+
+    The error names the hidden pointer, and prints a git command that names the rule, for a tracked file too.
+
+    Mutations: put `rglob` back in `_imports_index` -> the bump runs dvc; drop the hidden-pointer arm -> "not
+    imported"; drop `--no-index` from the command -> git says nothing about a tracked file."""
+    import shlex
+
+    from tests._harness.git import _git
+
+    dvc_path = _stage_project(tmp_path)
+    _git(["init", "-q", "-b", "main"], cwd=tmp_path)
+    _git(["add", "-A"], cwd=tmp_path)
+    (tmp_path / ".gitignore").write_text("/data/imports/core_rows/\n", encoding="utf-8")
+    before = dvc_path.read_bytes()
+    fake = _FakeDvcOps()
+
+    with pytest.raises(ImportNotFound) as refused:
+        bump_import(
+            InMemoryCatalogClient(), fake, project_path=tmp_path, name="core_rows", path=path,
+            producer_view_factory=lambda repo: (_view_with_primary("outputs/core_rows/"), HEAD_SHA),
+            check_findings=[_drift_finding(dvc_path)],
+        )
+
+    assert fake.calls == []
+    assert dvc_path.read_bytes() == before
+    message, hint = str(refused.value), refused.value.hint or ""
+    assert message.startswith("'core_rows' has no import that dvc reads: .gitignore hides ")
+    assert dvc_path.relative_to(tmp_path).as_posix() in message
+    command = shlex.split(hint.rpartition(": ")[2])
+    assert command[:2] == ["git", "check-ignore"]
+    assert ".gitignore:1:/data/imports/core_rows/" in _git(command[1:], cwd=tmp_path)
+
+
+def _pin_at_rev(dvc_path: Path, *, url: str, rev: str, path: str | None = "outputs/core_rows/") -> bytes:
+    """Rewrite the staged pointer as `dvc import --rev <rev>` of the repository at ``url`` leaves it."""
+    text = dvc_path.read_text(encoding="utf-8").replace(REPO_URL, url)
+    text = text.replace("      rev_lock:", f"      rev: {rev}\n      rev_lock:")
+    if path is None:
+        text = text.replace("path: outputs/core_rows/", "path: ''")
+    assert f"rev: {rev}\n" in text and url in text
+    dvc_path.write_text(text, encoding="utf-8")
+    return dvc_path.read_bytes()
+
+
+def test_a_bump_whose_branch_lookup_fails_moves_nothing(tmp_path: Path) -> None:
+    """The pointer records a `--rev`, and the producer's git can't say whether it names a branch: the bump stops
+    with the producer's error. It never falls through to a move.
+
+    Mutation: swallow the `FetchError` in `_refuse_to_leave_a_branch` -> the bump runs dvc."""
+    dvc_path = _stage_project(tmp_path)
+    before = _pin_at_rev(dvc_path, url=str(tmp_path / "no-such-producer"), rev="fix-ages")
+    fake = _FakeDvcOps()
+
+    with pytest.raises(ProducerError):
+        bump_import(
+            InMemoryCatalogClient(), fake, project_path=tmp_path, name="core_rows",
+            producer_view_factory=lambda repo: (_view_with_primary("outputs/core_rows/"), HEAD_SHA),
+            check_findings=[_drift_finding(dvc_path)],
+        )
+
+    assert fake.calls == []
+    assert dvc_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("kind", ["unreachable", "drift_unknown", "pin_missing", "metadata_invalid"])
+def test_a_bump_check_already_blocked_offline_makes_no_branch_lookup(tmp_path: Path, monkeypatch, kind: str) -> None:
+    """Offline, check says `unreachable`; `drift_unknown` or `metadata_invalid` when the pin's metadata is cached;
+    `pin_missing` for a pointer with no pin. The bump of an import made with `--rev` stops with that finding and
+    its hint, not after a second wait on the dead host.
+
+    Mutation: ask for any of these kinds -> `ProducerError` in place of `BumpBlocked`, that cell."""
+    dvc_path = _stage_project(tmp_path)
+    _pin_at_rev(dvc_path, url=str(tmp_path / "no-such-producer"), rev="fix-ages")
+    finding = CheckFinding(severity="warning", section="consumer", message="offline", source=dvc_path, kind=kind)
+    fake = _FakeDvcOps()
+
+    with pytest.raises(BumpBlocked) as blocked:
+        bump_import(InMemoryCatalogClient(), fake, project_path=tmp_path, name="core_rows", check_findings=[finding])
+
+    assert blocked.value.finding is finding
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("kind", ["drift", "schema_too_old"])
+@pytest.mark.parametrize(
+    ("path", "tail"), [("outputs/core_rows/", " --path outputs/core_rows/"), (None, "")], ids=["path", "no-path"],
+)
+def test_a_bump_refuses_to_leave_a_branch_spelled_in_full(
+    local_producer, tmp_path: Path, path, tail: str, kind: str,
+) -> None:
+    """`rev: refs/heads/fix-ages` names the branch as `fix-ages` does. The refusal prints the two ways on, each
+    with the rev as the pointer records it, and `--path` only when the pointer records an output path. A pin whose
+    metadata schema is too old would move to HEAD as well, so it is refused too.
+
+    Mutations: drop `schema_too_old` from the kinds that ask -> that cell runs dvc; skip the `refs/heads/` strip in `is_side_branch` -> the bump runs dvc; always print `--path` ->
+    the `no-path` cell prints `--path ''`."""
+    from mintd.errors import MintdError
+    from tests._harness.git import _git
+
+    _git(["push", "origin", "HEAD:refs/heads/fix-ages"], cwd=local_producer.work)
+    project = tmp_path / "consumer"
+    project.mkdir()
+    dvc_path = _stage_project(project)
+    before = _pin_at_rev(dvc_path, url=local_producer.url, rev="refs/heads/fix-ages", path=path)
+    fake = _FakeDvcOps()
+
+    with pytest.raises(MintdError) as refused:
+        bump_import(
+            InMemoryCatalogClient(), fake, project_path=project, name="core_rows",
+            producer_view_factory=lambda repo: (_view_with_primary("outputs/core_rows/"), HEAD_SHA),
+            check_findings=[replace(_drift_finding(dvc_path), kind=kind)],
+        )
+
+    assert type(refused.value) is MintdError
+    assert "branch 'refs/heads/fix-ages'" in str(refused.value) and "nothing was changed" in str(refused.value)
+    assert [line for line in (refused.value.hint or "").splitlines() if line.startswith("mintd ")] == [
+        f"mintd import core_rows --rev refs/heads/fix-ages --force{tail}",
+        f"mintd import core_rows --force{tail}",
+    ]
+    assert fake.calls == []
+    assert dvc_path.read_bytes() == before
 
 
 def test_bump_name_not_imported_raises_import_not_found(tmp_path: Path) -> None:

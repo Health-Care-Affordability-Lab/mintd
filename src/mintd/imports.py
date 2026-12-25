@@ -16,6 +16,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict
 
+from ._dvc_state import discover_all_outs
+
 
 class NotAnImportError(Exception):
     """Raised when a `.dvc` file has no `deps[*].repo` — it's a `dvc add` track,
@@ -35,6 +37,8 @@ class DataDependency(BaseModel):
     local_path: str
     artifact_md5: str | None = None
     stage_name: str | None = None
+    #: What `dvc import --rev` was given (a branch, a tag or a commit), or `""`: a plain import records none.
+    rev: str = ""
 
     @classmethod
     def from_dvc_file(cls, path: Path) -> "DataDependency":
@@ -69,6 +73,7 @@ class DataDependency(BaseModel):
             local_path=out.get("path", ""),
             artifact_md5=out.get("md5"),
             stage_name=None,
+            rev=_rev(path, repo),
         )
 
     @classmethod
@@ -111,7 +116,7 @@ def scan_imports(
 
     imports_dir = repo_root / under
     if imports_dir.exists():
-        for dvc_path in sorted(imports_dir.rglob("*.dvc")):
+        for dvc_path in sorted(imports_dir / rel for rel in discover_all_outs(imports_dir)):
             try:
                 results.append(DataDependency.from_dvc_file(dvc_path))
             except NotAnImportError:
@@ -142,6 +147,15 @@ def _dedup(deps: list[DataDependency]) -> list[DataDependency]:
         if dep.kind != "dvc_file" and key not in on_file:
             stages.setdefault(key, dep)
     return files + list(stages.values())
+
+
+def _rev(path: Path, repo: dict[str, Any]) -> str:
+    """What `dvc import --rev` was given, or `""` when the pointer at ``path`` records none, or no text. DVC writes
+    YAML 1.2, where a branch named `on` or `no` needs no quotes; PyYAML reads that as a boolean, so read it as text."""
+    value = repo.get("rev")
+    if isinstance(value, bool):
+        value = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["deps"][0]["repo"]["rev"]
+    return value if isinstance(value, str) else ""
 
 
 def _pin(repo: dict[str, Any]) -> str:

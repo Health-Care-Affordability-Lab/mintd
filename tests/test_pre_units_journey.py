@@ -1134,6 +1134,91 @@ def test_import_succeeds_on_a_plain_rerun_once_the_producer_fixes_it(
     assert _imported_bytes(consumer, PRIMARY_OUT) == b"v1\n"
 
 
+@pytest.mark.parametrize("flag", ["--bump", "--force"])
+def test_the_printed_way_back_takes_the_committed_pointer(payload_journey, capsys, monkeypatch, flag) -> None:
+    """The pointer can't be put back, and neither can git's index, so the
+    rejected pointer dvc's autostage staged stays staged. The printed command,
+    run as printed once the disk has room, still brings the old pointer back.
+
+    Mutation: print `git checkout -- <pointer>` -> it takes the staged copy.
+    """
+    import errno
+
+    producer, consumer, register = payload_journey
+    monkeypatch.setenv("COLUMNS", "10000")  # one line per warning
+    _autostage(consumer)
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v1\n"}})
+    register()
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    _git(["commit", "-q", "-m", "import v1"], cwd=consumer)
+    pointer, lock = _import_dir(consumer) / "final.dvc", consumer / ".git" / "index.lock"
+    old = pointer.read_bytes()
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v2\n"}}, message="v2 payload")
+    _set_version_aware(producer, True)
+    _drain(capsys)
+    real = os.replace
+
+    def full(src, dst, **kwargs) -> None:
+        if Path(dst).name == pointer.name:
+            lock.touch()  # git can't write its index from here on either
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(src, dst, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "replace", full)
+        rc = cli.main(["data", "import", PRODUCT, flag])
+    lock.unlink()
+    out = _drain(capsys)
+
+    assert rc == 1, out
+    assert "cannot be delivered" in out and "could not restore git's index" in out, out
+    assert pointer.read_bytes() != old
+    [warning] = [line for line in out.splitlines() if "git checkout" in line]
+    command = warning[warning.index("git checkout"):].partition(" (or")[0]
+    subprocess.run(shlex.split(command), check=True, cwd=consumer)
+    assert pointer.read_bytes() == old
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"v1\n"
+    assert _git(["status", "--porcelain"], cwd=consumer).strip() == ""
+
+
+@pytest.mark.parametrize("flag", ["--bump", "--force"])
+def test_a_failed_import_over_one_never_pulled_names_the_files_it_leaves(
+    payload_journey, capsys, monkeypatch, flag
+) -> None:
+    """dvc lands the new files, then its autostage `git add` meets a held
+    `index.lock`. The old pointer goes back beside the new files, which had no
+    older copy to give way to: they are kept and named, and once they are gone
+    `data pull` brings the pointer's own.
+
+    Mutation: drop the warning -> nothing names them.
+    """
+    producer, consumer, register = payload_journey
+    monkeypatch.setenv("COLUMNS", "10000")  # one line per warning
+    _autostage(consumer)
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v1\n"}})
+    register()
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    _git(["commit", "-q", "-m", "import v1"], cwd=consumer)
+    dest = _import_dir(consumer) / "final"
+    shutil.rmtree(dest)  # a clone nobody pulled
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v2\n"}}, message="v2 payload")
+    _drain(capsys)
+    lock = consumer / ".git" / "index.lock"
+    lock.touch()
+    rc = cli.main(["data", "import", PRODUCT, flag])
+    lock.unlink()
+    out = _drain(capsys)
+
+    assert rc == 1, out
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"v2\n"
+    assert _git(["status", "--porcelain"], cwd=consumer).strip() == ""  # the old pointer
+    [warning] = [line for line in out.splitlines() if "from the import that failed" in line]
+    assert str(dest.relative_to(consumer)) in warning
+    shutil.rmtree(dest)
+    assert cli.main(["data", "pull"]) == 0, _drain(capsys)
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"v1\n"
+
+
 def test_forced_reimport_that_lands_nothing_keeps_the_previous_import(
     payload_journey, capsys
 ) -> None:
@@ -1166,6 +1251,49 @@ def test_forced_reimport_that_lands_nothing_keeps_the_previous_import(
     assert not list(_import_dir(consumer).glob("*.mintd-bump-backup"))
     assert _git(["status", "--porcelain"], cwd=consumer).strip() == ""
 
+
+
+@pytest.mark.parametrize("kind", ["drift", "schema_too_old"])
+def test_bump_that_lands_nothing_keeps_the_previous_import(payload_journey, capsys, kind: str) -> None:
+    """`--bump` onto a newest commit that can deliver nothing: dvc exits 0 with an empty folder and the pointer
+    already at the new pin. The bump exits 1 and the previous pointer and bytes are back, whichever finding sent
+    it to HEAD: an output that changed, or a pin whose schema this mintd no longer reads.
+
+    Mutations: delete the landed check in `bump_import` -> exit 0 and a tick, both cells; run it only for
+    `drift` -> the `schema_too_old` cell; drop the pointer restore -> the pin moves; run the check after
+    `_payload_backup` -> the v1 bytes are gone; forget what git's index held -> the rejected pointer stays
+    staged, where dvc's autostage put it, and the next commit records it.
+    """
+    from mintd.check import check_project
+
+    producer, consumer, register = payload_journey
+    _autostage(consumer)
+    current = producer.metadata()["schema_version"]
+    if kind == "schema_too_old":
+        producer._write_metadata({**producer.metadata(), "schema_version": "1.0"})
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v1\n"}})
+    register()
+    assert cli.main(["data", "import", PRODUCT]) == 0, _drain(capsys)
+    pointer = _import_dir(consumer) / "final.dvc"
+    before = pointer.read_bytes()
+    _git(["commit", "-q", "-m", "import v1"], cwd=consumer)  # autostage staged it
+
+    producer._write_metadata({**producer.metadata(), "schema_version": current})
+    producer.publish({PRIMARY_OUT: {"part.csv": b"v2\n"}}, message="v2 payload")
+    _set_version_aware(producer, True)
+    assert [f.kind for f in check_project(consumer, upgrades=True) if f.section == "consumer"] == [kind]
+    _drain(capsys)
+    rc = cli.main(["data", "import", PRODUCT, "--bump"])
+    out = " ".join(_drain(capsys).split())
+
+    assert rc == 1, out
+    assert "cannot be delivered by 'mintd import'" in out
+    assert "re-run this import with --bump" in out
+    assert "✓" not in out
+    assert pointer.read_bytes() == before
+    assert _imported_bytes(consumer, PRIMARY_OUT) == b"v1\n"
+    assert not list(_import_dir(consumer).glob("*.mintd-bump-backup"))
+    assert _git(["status", "--porcelain"], cwd=consumer).strip() == ""
 
 
 def _remove_as_printed(out: str, cwd: Path) -> None:

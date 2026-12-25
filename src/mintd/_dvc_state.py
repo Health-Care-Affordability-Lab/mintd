@@ -769,6 +769,11 @@ def _walk_pointers(
     mintd runs, it can't drift from DVC. Ignored folders are still walked, so
     push can name what it skipped. It doesn't apply ``.dvcignore``,
     ``core.no_scm``, or DVC's pruning of folders that are outputs.
+
+    A walk that starts below the DVC project's root first asks about the start
+    folder and each folder above it: DVC walks down from its root, so an
+    ignored folder on the way hides everything here, even what a ``!`` line
+    re-includes.
     """
     # Resolved, as git's library opens the repository: a path asked in another spelling (macOS's /var for
     # /private/var) would read from there as `../../var/...`, which a `.gitignore` line `var/` ignores.
@@ -787,6 +792,12 @@ def _walk_pointers(
     found: list[tuple[str, bool]] = []
     ignored_dirs: set[str] = set()
     with scm:
+        above, top = root, os.path.realpath(getattr(scm, "root_dir", root))
+        while above != top and not os.path.isdir(os.path.join(above, ".dvc")) and above != os.path.dirname(above):
+            if scm.is_ignored(above + os.sep):
+                ignored_dirs.add(root)
+                break
+            above = os.path.dirname(above)
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             # Prune .dvc/ internals in-place so os.walk doesn't descend; dvc never
             # reads .git/ either, where a branch or tag named `*.dvc` is a ref file.

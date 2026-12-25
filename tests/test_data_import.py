@@ -1528,6 +1528,17 @@ def test_import_refuses_a_namespace_that_is_not_one_folder(
 
 
 
+def _an_ignored_import_of(pointer: Path, output: str) -> None:
+    """This product's import of ``output``, in a git repository whose `.gitignore` hides the pointer: dvc reads
+    no such pointer, so the index doesn't list it."""
+    from tests._harness.git import _git
+
+    project = pointer.parents[4]
+    _git(["init", "-q", "-b", "main"], cwd=project)
+    (project / ".gitignore").write_text(f"/{pointer.relative_to(project).as_posix()}\n", encoding="utf-8")
+    _an_import_of(pointer, output)
+
+
 _PTR = "data/imports/data_demo_map/outputs/core_rows.dvc"
 _REMOVE = "rm -r -- data/imports/data_demo_map/outputs/core_rows data/imports/data_demo_map/outputs/core_rows.dvc"
 _ELSEWHERE = "or import somewhere else with --dest-root"
@@ -1555,6 +1566,14 @@ _UNLISTED: dict[str, tuple[Callable[[Path], None], str, str]] = {
         f"{_PTR} is not a `dvc import` pointer (`dvc add` or `dvc import-url` wrote it, or it isn't a pointer); "
         f"nothing was imported there",
         "move it, and what it tracks, out of the way",
+    ),
+    # Mutation: drop the `theirs == out` arm of `_refuse_unlisted_pointer` -> both cells say "imports
+    # 'outputs/core_rows' ..., not 'outputs/core_rows'" and offer a --bump that finds nothing.
+    "ignored": (
+        lambda ptr: _an_ignored_import_of(ptr, "outputs/core_rows/"),
+        f"{_PTR} already imports 'outputs/core_rows' of 'demo_map', but .gitignore hides it, so dvc skips it; "
+        f"nothing was imported",
+        f"stop ignoring {_PTR} in .gitignore, then import again with --force\n{_ELSEWHERE}",
     ),
 }
 

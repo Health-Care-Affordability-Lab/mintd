@@ -58,7 +58,6 @@ def write_import(project: Path, imp: Import, *, under: str = "data/imports") -> 
         f"  - path: {imp.producer_path}\n"
         "    repo:\n"
         f"      url: {imp.producer_url}\n"
-        "      rev: main\n"
         f"      rev_lock: {imp.pin}\n",
         encoding="utf-8",
     )

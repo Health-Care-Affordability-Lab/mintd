@@ -366,7 +366,8 @@ def _producer_unreachable(e: ProducerError) -> str | None:
     """The shared advice when a producer's repository can't be reached: for
     `data import --rev` with no `--path` (reading its metadata) and `data clone`.
     Other reasons get none. `--bump` meets an unreachable producer in its
-    `check` preflight, whose finding carries the same hint."""
+    `check` preflight, whose finding carries the same hint, or when it asks
+    whether the import's `--rev` names a branch."""
     return unreachable_repo_hint(e.repo) if e.reason == ProducerError.Reason.UNREACHABLE else None
 
 
@@ -2264,6 +2265,7 @@ def _handle_data_import(args: argparse.Namespace) -> int:
         try:
             with (
                 _hint(DvcOpError, "check connectivity then retry: mintd config validate"),
+                _hint(ProducerError, _producer_unreachable),
                 reporter.status(f"Bumping {args.name}..."),
             ):
                 result = bump_import(
@@ -2273,6 +2275,8 @@ def _handle_data_import(args: argparse.Namespace) -> int:
                     name=args.name,
                     path=args.import_path[0] if args.import_path else None,
                     extra_dvc_args=dvc_args or None,
+                    registry_git_ops=_resolve_git_ops(config),
+                    reporter=reporter,
                 )
         except BumpBlocked as exc:
             return _render_bump_blocked(exc)

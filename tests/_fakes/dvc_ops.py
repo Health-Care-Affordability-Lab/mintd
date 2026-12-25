@@ -247,6 +247,7 @@ class _FakeDvcOps:
         dvc_file = out.parent / (out.name + ".dvc")
         # Stub shape: enough for DataDependency.from_dvc_file to parse.
         rev_lock = rev if (rev and len(rev) == 40) else "fake0pin" + "0" * 32
+        rev_line = f"      rev: {rev}\n" if rev else ""  # as dvc: a plain import records no rev
         dvc_file.write_text(
             "outs:\n"
             f"  - md5: {'f' * 32}\n"
@@ -256,7 +257,7 @@ class _FakeDvcOps:
             f"  - path: {path}\n"
             "    repo:\n"
             f"      url: {repo_url}\n"
-            f"      rev: {rev or 'main'}\n"
+            f"{rev_line}"
             f"      rev_lock: {rev_lock}\n"
         )
         if path.rstrip("/") not in self.import_lands_nothing and not out.exists():

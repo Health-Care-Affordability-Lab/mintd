@@ -665,7 +665,8 @@ SRC_FILE_EFFECT_SITES: dict[str, dict[str, int]] = {
     "src/mintd/_release_check.py": {"open-for-write": 2},
     "src/mintd/_share_ops.py": {"unlink": 3},
     "src/mintd/_templates/_render.py": {"unlink": 1, "write_text": 3},
-    "src/mintd/data.py": {"rename": 2, "rmdir": 1, "unlink": 3, "write_bytes": 2},
+    # write_bytes 2 -> 1: a failed import's previous pointer goes back through `_atomic_write_text`.
+    "src/mintd/data.py": {"rename": 2, "rmdir": 1, "unlink": 3, "write_bytes": 1},
     # unlink: after a --force pull lands every output, a file no row names (one put there
     # by hand) leaves the version folders that pull wrote. rename: an output's old copy goes
     # aside before the new one moves in, and leaves through data._remove_payload once it has.
