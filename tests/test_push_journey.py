@@ -308,6 +308,63 @@ def test_a_moved_remote_is_reuploaded_despite_a_stale_dvc_site_cache(
     _imports_everything(tmp_path, real_dvc, "consumer")
 
 
+def test_a_lab_only_product_is_never_uploaded_to_the_public_folder(producer, s3_server, real_dvc, tmp_path, capsys):
+    """metadata.json says labonly and `.dvc/config` names pub/: push used to upload all three files to the public
+    folder, commit their new IDs and exit 0. It now stops before the pins are touched, so the files, the index and both
+    ends' commits stay as they were. Mutations: judge the folder after `prepare` -> the pointers' IDs are gone, red;
+    drop the call in `data_push` -> red."""
+    assert cli.main(["data", "push"]) == 0, _out(capsys)  # the pointers hold IDs at lab/a, which a new url strips
+    (producer / "metadata.json").write_text(json.dumps({
+        "governance": {"classification": "labonly"}, "storage": {"bucket": BUCKET, "prefix": "lab/a/"}}), encoding="utf-8")
+    _git(["add", "metadata.json"], cwd=producer)  # staged, not committed
+    _remote(producer, real_dvc, s3_server.endpoint, "pub/a")
+
+    def state() -> list[object]:
+        return [_git(["status", "--porcelain=v2"], cwd=producer), _git(["rev-parse", "HEAD"], cwd=producer),
+                _git(["rev-parse", "main"], cwd=tmp_path / "origin.git"), _ids(producer),
+                (producer / "data" / "raw.dvc").read_bytes(), (producer / "dvc.lock").read_bytes()]
+
+    before = state()
+    s3_server.puts.clear()
+    capsys.readouterr()
+    assert cli.main(["data", "push"]) == 1
+    err = _out(capsys)
+    assert "error: nothing was uploaded: labonly data (metadata.json: lab/a/) can't go to pub/, where remote storage " \
+           "in .dvc/config sends it (s3://journey-bucket/pub/a)" in err, err
+    assert "hint: correct the url of remote storage in .dvc/config; a product's tier is changed by the maintainer" in err
+    assert s3_server.puts == [] and state() == before
+
+
+def test_a_lab_only_products_own_pub_folder_isnt_uploaded_to_the_top_of_the_bucket(producer, s3_server, real_dvc, capsys):
+    """With the folder missing from the url, dvc uploads each file to its own path, so `pub/secret.csv` landed in the
+    public folder. Mutation: let the top of the bucket pass -> red."""
+    (producer / "metadata.json").write_text(json.dumps({
+        "governance": {"classification": "labonly"}, "storage": {"bucket": BUCKET, "prefix": "lab/a/"}}), encoding="utf-8")
+    (producer / "pub").mkdir()
+    (producer / "pub" / "secret.csv").write_text("secret\n", encoding="utf-8")
+    real_dvc(["add", "-q", "pub/secret.csv"], cwd=producer, check=True)
+    real_dvc(["remote", "modify", "storage", "url", f"s3://{BUCKET}"], cwd=producer, check=True)
+    assert cli.main(["data", "push"]) == 1
+    err = _out(capsys)
+    assert s3_server.puts == [], err
+    assert "labonly data (metadata.json: lab/a/) can't go to the top of the bucket, where remote storage in " \
+           ".dvc/config sends it (s3://journey-bucket)" in err, err
+
+
+def test_an_address_dvc_fills_in_uploads_nothing(producer, s3_server, capsys):
+    """dvc puts the remote's `region` where its url says `%(region)s`. mintd reads the url as written, so it saw a folder
+    of that name while dvc uploaded all three files to the public one. Mutation: drop the `%(` check -> red."""
+    (producer / "metadata.json").write_text(json.dumps({
+        "governance": {"classification": "labonly"}, "storage": {"bucket": BUCKET, "prefix": "lab/a/"}}), encoding="utf-8")
+    config = producer / ".dvc" / "config"
+    config.write_text(config.read_text().replace("/lab/a", "/%(region)s/a") + "    region = pub\n")
+    assert cli.main(["data", "push"]) == 1
+    err = _out(capsys)
+    assert s3_server.puts == [], err
+    assert "error: nothing was uploaded: dvc fills in the %(...)s part of s3://journey-bucket/%(region)s/a, so mintd " \
+           "can't tell where remote storage in .dvc/config sends it: write the address out in full" in err, err
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the scope census is platform-independent")
 def test_push_false_and_cache_false_outs_are_outside_what_push_checks(producer, s3_server, real_dvc, capsys):
     """mintd's scope is DVC's own: what a real `dvc push` uploads."""

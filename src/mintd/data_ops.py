@@ -67,6 +67,7 @@ from ._dvc_state import (
     require_default_remote,
     spelled_whole,
     stages_behind,
+    upload_url,
     with_outputs,
     workspace_path_for,
 )
@@ -74,7 +75,7 @@ from ._pin_proof import record_again, unlisted_on_disk
 from ._import_rescue_ops import RescueResult, rescue_import_pull
 from ._registry_git_ops import GitOpError, GitPushRejected, RegistryGitOps, is_pointer_path, specific_hint
 from ._s3 import CredentialsUnavailable
-from ._storage_state import inspect_storage
+from ._storage_state import inspect_storage, refuse_a_wider_tier
 from ._subprocess import WallTimeoutExceeded
 from .errors import MintdError
 from .model import FastPullResult
@@ -1154,6 +1155,7 @@ def data_push(
     # documents), so the groups are never mixed.
     remote = remote_key(remote) if remote else remote
     effective_remote = remote or require_default_remote(project_path)  # dvc push refuses with no default too
+    refuse_a_wider_tier(project_path, *upload_url(project_path, effective_remote))
     groups: list[list[str] | None] = [None]
     selection: frozenset[str] | None = None
     if targets:
