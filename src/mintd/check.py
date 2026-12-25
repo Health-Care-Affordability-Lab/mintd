@@ -912,7 +912,7 @@ def _check_remote(
     for where, entries in trees.items():
         for e in entries:
             if e.version_id:
-                verdict = verdicts.get((e.key, e.version_id, e.md5), "inconclusive")
+                verdict = verdicts.get((e.key, e.version_id, e.md5, e.size), "inconclusive")
             else:  # see the docstring: where nothing offline reports it
                 lost = where == "at HEAD" and e.path in pinned_here
                 verdict = "no_id" if lost or not declared(e.out) else "ok"
@@ -941,8 +941,8 @@ def _check_remote(
 
 
 def _ask_s3(trees: dict[str, list], remote: Any, aws_profile: str | None, cache: Any) -> dict[tuple, str]:
-    """Each pin's verdict from S3, one proof per distinct pin and recorded md5:
-    the trees can name the same version with different bytes, and each is
+    """Each pin's verdict from S3, one proof per distinct pin, recorded md5 and
+    size: the trees can name the same version with different bytes, and each is
     judged by its own. A pin with no verdict is unproven, never "ok". A 403 or
     no answer is that pin's own verdict (``refused``, ``unanswered``), so what
     S3 did answer is reported; only when S3 refused every pin, or answered
@@ -954,8 +954,8 @@ def _ask_s3(trees: dict[str, list], remote: Any, aws_profile: str | None, cache:
     verdicts: dict[tuple, str] = {}
     s3 = None
     for entries in trees.values():
-        todo = {(e.key, e.version_id, e.md5): e for e in entries
-                if e.version_id and (e.key, e.version_id, e.md5) not in verdicts}
+        todo = {(e.key, e.version_id, e.md5, e.size): e for e in entries
+                if e.version_id and (e.key, e.version_id, e.md5, e.size) not in verdicts}
         if todo:
             s3 = s3 or _create_s3_client(remote.cfg, aws_profile, pool=16, ask_once=True)
             got = prove_pins(s3, remote.bucket, list(todo.values()), cache, None, per_pin=True)

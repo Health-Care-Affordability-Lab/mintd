@@ -1,0 +1,1 @@
++2: a version sent to S3 in parts whose size isn't the one git records holds other bytes, so check fails and release stops

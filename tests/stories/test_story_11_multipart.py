@@ -28,6 +28,19 @@ Second case, the same bytes sent in other parts:
 - Catches: a push that takes an object with the right bytes but other parts as
   proven, leaving a pin mintd never proved.
 
+Third case, a version of another size:
+
+- Given: git records a 12 MiB file, and the version it names holds the first
+  11 MiB, sent in parts.
+- When: a teammate, with an empty cache, runs `mintd check --remote`; I, with
+  the file in mine, run `mintd release`.
+- Then: neither passes it.
+- Pass: check's one S3 finding is an error, that the version holds other bytes,
+  and it exits 1; release exits 1 for that alone and pushes no branch.
+- Catches: a release that gives every project importing it another file, with a
+  tick, let through because S3's checksum for a file sent in parts can't be
+  compared, when its size can.
+
 Where it runs: on the emulator by default, and in CI. On the lab's test bucket
 only by hand:
 `MINTD_STORY_BUCKET=<the test bucket> AWS_SHARED_CREDENTIALS_FILE=~/.aws/mintd-test-credentials AWS_CONFIG_FILE=~/.aws/mintd-test-config uv run pytest tests/stories/test_story_11_multipart.py -rA`.
@@ -44,14 +57,15 @@ ListObjectVersions, checked before anything is written: with a key that may
 list versions, mintd's push in the second case would delete the object it
 uploads again, a delete marker on the versioned bucket. Every write goes under
 `runs/<run id>/<test>/`, and nothing is ever deleted or cleaned up: the bucket's
-lifecycle rule expires `runs/`. One run writes 5 object versions under 3 keys,
-524,288,035 bytes, in 35 part uploads.
+lifecycle rule expires `runs/`. One run writes 6 object versions under 4 keys,
+535,822,371 bytes, in 37 part uploads.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -122,6 +136,15 @@ def _pin(producer) -> dict:
     return yaml.safe_load(_git(["show", f"main:{BIG}.dvc"], cwd=producer.bare))["outs"][0]["cloud"]["storage"]
 
 
+def _pin_to(producer, sent: dict) -> None:
+    """The pointer, committed and pushed, names the version `sent` made."""
+    pointer = producer.work / f"{BIG}.dvc"
+    doc = yaml.safe_load(pointer.read_text(encoding="utf-8"))
+    doc["outs"][0]["cloud"] = {"storage": {"etag": sent["ETag"].strip('"'), "version_id": sent["VersionId"]}}
+    pointer.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    producer._commit_and_push("pin the 8 MiB-part upload")
+
+
 def _holds_and_imports(target: Target, pin: dict, payload: bytes, mintd, fresh_project) -> None:
     head = target.client.head_object(Bucket=target.bucket, Key=target.key, VersionId=pin["version_id"])
     assert (head["ETag"].strip('"'), head["ContentLength"]) == (_etag(payload, DVC_PART), SIZE)
@@ -139,8 +162,8 @@ def _holds_and_imports(target: Target, pin: dict, payload: bytes, mintd, fresh_p
 
 
 @pytest.fixture
-def payload() -> bytes:
-    return os.urandom(SIZE)
+def payload(request) -> bytes:
+    return os.urandom(getattr(request, "param", SIZE))
 
 
 @pytest.fixture
@@ -213,12 +236,33 @@ def test_the_same_bytes_in_other_parts_are_uploaded_again_before_the_tick(
     if sent["ETag"].strip('"') != _etag(payload, BOTO3_PART) or not sent.get("VersionId"):
         raise HarnessError("the 8 MiB-part upload did not land as a -13 version")  # the harness broke, not mintd
     if pinned:
-        pointer = producer.work / f"{BIG}.dvc"
-        doc = yaml.safe_load(pointer.read_text(encoding="utf-8"))
-        doc["outs"][0]["cloud"] = {"storage": {"etag": sent["ETag"].strip('"'), "version_id": sent["VersionId"]}}
-        pointer.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-        producer._commit_and_push("pin the 8 MiB-part upload")
+        _pin_to(producer, sent)
     _push(mintd, producer)
     pin = _pin(producer)
     assert pin["version_id"] != sent["VersionId"], "the push took the 8 MiB-part object as proven"
     _holds_and_imports(target, pin, payload, mintd, fresh_project)
+
+
+@pytest.mark.parametrize("payload", [12 * 2**20], indirect=True, ids=["12-mib"])
+def test_check_and_release_stop_on_a_version_of_another_size(target, producer, payload, mintd, tmp_path) -> None:
+    """Mutation that turns it red: `_pin_proof.prove` comparing the size only for a version sent in one piece (check
+    warns and exits 0)."""
+    meta = producer.metadata()
+    meta["storage"] = {  # without it, check and release stop for that instead
+        "provider": "s3", "bucket": target.bucket, "prefix": target.key.removesuffix(f"/{BIG}"),
+        "endpoint": target.remote["endpointurl"], "versioning": True, "dvc": {"remote_name": "storage"},
+    }
+    producer._write_metadata(meta)
+    _pin_to(producer, _send_in_parts(target, payload[:-2**20], BOTO3_PART))
+    clone = tmp_path / "clone"
+    _git(["clone", "-q", str(producer.bare), str(clone)])
+
+    check = mintd("check", "--remote", cwd=clone)
+    release = mintd("release", cwd=producer.work, json=False)
+
+    found = [f for f in map(json.loads, check.stdout.splitlines()) if f["severity"] == "error"]
+    assert [f["kind"] for f in found] == ["remote_pin_wrong_bytes"] and check.returncode == 1, check.stdout
+    said = "".join(release.stderr.split())  # the console wraps at 80 columns, mid-word too
+    assert release.returncode == 1, release.stderr
+    assert "1finding(s)blocktherelease" in said and "holdsotherbytes" in said, release.stderr
+    assert _git(["branch", "--format=%(refname:short)"], cwd=producer.bare).split() == ["main"]

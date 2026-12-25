@@ -130,6 +130,7 @@ def test_single_part_proof(tmp_path: Path) -> None:
     md5 = _md5(b"abc")
     assert prove(_entry(md5, 3), HeadVerdict("found", "v", md5, 3), cache) == "ok"
     assert prove(_entry(md5, 3), HeadVerdict("found", "v", _md5(b"abd"), 3), cache) == "wrong_bytes"
+    assert prove(_entry(md5, 4), HeadVerdict("found", "v", md5, 3), cache) == "ok"  # the md5 settles it, not the size
     for kind in ("missing", "unpinned", "inconclusive"):
         assert prove(_entry(md5, 3), HeadVerdict(kind), cache) == kind
 
@@ -156,8 +157,27 @@ def test_multipart_without_a_cache_file_is_an_allowance_only_when_the_size_match
     cache = CacheHashes(tmp_path)
     md5 = "a" * 32
     assert prove(_entry(md5, 200), HeadVerdict("found", "v", "e" * 32 + "-3", 200), cache) == "size_only"
-    assert prove(_entry(md5, 200), HeadVerdict("found", "v", "e" * 32 + "-3", 201), cache) == "unproven"
+    assert prove(_entry(md5, 200), HeadVerdict("found", "v", "e" * 32 + "-3", 201), cache) == "wrong_bytes"
     assert prove(_entry(md5, None), HeadVerdict("found", "v", "e" * 32 + "-3", 200), cache) == "unproven"
+
+
+@pytest.mark.parametrize("cached", [False, True], ids=["not-cached", "cached"])
+def test_a_version_sent_in_parts_with_another_size_holds_other_bytes(tmp_path: Path, cached: bool) -> None:
+    """The pointer records 12 bytes and the version it names holds 11, sent in parts: another file, whether or not
+    the cache holds the right one. A size that the pointer or S3 doesn't give settles nothing, nor does the right one.
+
+    Mutations: compare the size only for a version sent in one piece, or only after the cache lookup -> red; take a
+    size not given as another size, or 0 as not given -> red."""
+    data = b"twelve bytes"
+    md5 = _cache(tmp_path, data) if cached else _md5(data)
+    cache = CacheHashes(tmp_path / ".dvc" / "cache")
+
+    def said(recorded: int | None, stored: int | None) -> str:
+        return prove(_entry(md5, recorded), HeadVerdict("found", "v", "e" * 32 + "-2", stored), cache)
+
+    assert said(12, 11) == said(0, 11) == said(12, 0) == "wrong_bytes"
+    assert said(None, 11) == said(12, None) == "unproven"
+    assert said(12, 12) == ("unproven" if cached else "size_only")
 
 
 def test_multipart_is_proven_by_recomputing_the_etag_from_the_cache_file(s3_versioned, tmp_path: Path) -> None:
@@ -179,6 +199,8 @@ def test_multipart_is_proven_by_recomputing_the_etag_from_the_cache_file(s3_vers
     cache = CacheHashes(tmp_path / ".dvc" / "cache")
     assert "-" in (verdict.etag or "")
     assert prove(_entry(md5, len(data)), verdict, cache) == "ok"
+    # The pointer's own size is wrong: refused, though the cache file proves the version's bytes.
+    assert prove(_entry(md5, len(data) - 1), verdict, cache) == "wrong_bytes"
     # Same bytes, other chunking: unproven, never wrong_bytes.
     other = HeadVerdict("found", "v", _md5(b"other") + "-5", len(data))
     assert prove(_entry(md5, len(data)), other, cache) == "unproven"
