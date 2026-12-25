@@ -941,6 +941,7 @@ def _resolve_catalog_client(config: Config) -> CatalogClient:
     return GitCatalogClient(
         registry_repo_url=config.registry_url,
         work_dir=config.resolved_cache_dir() / "registry",
+        git_ops=_resolve_git_ops(config),
     )
 
 
@@ -2052,15 +2053,15 @@ def _handle_data_clone(args: argparse.Namespace) -> int:
     reporter = args._reporter
     t0 = time.monotonic()
     config = Config.load()
-    effective_timeouts = _timeouts_for(config, args.timeout)
+    config = config.model_copy(update={"timeouts": _timeouts_for(config, args.timeout)})
 
     client = _resolve_catalog_client(config)
     dvc_ops = SubprocessDvcOps(
-        timeouts=effective_timeouts,
+        timeouts=config.timeouts,
         reporter=reporter,
         aws_profile_name=config.aws_profile_name,
     )
-    registry_git_ops = SubprocessRegistryGitOps(timeouts=effective_timeouts, reporter=reporter)
+    registry_git_ops = SubprocessRegistryGitOps(timeouts=config.timeouts, reporter=reporter)
     fast_sync_ops = _require_fast_sync_ops(config)
 
     reporter.debug(f"resolved registry_url={config_ops.shown(config.registry_url)}")

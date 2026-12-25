@@ -200,7 +200,7 @@ def journey(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote_registry_emp
     # this file green. Only the `gh` boundary inside the real client stands in.
     monkeypatch.setattr(
         "mintd.cli.GitCatalogClient",
-        lambda **kw: GitCatalogClient(**kw, git_ops=git_ops),
+        lambda **kw: GitCatalogClient(**{**kw, "git_ops": git_ops}),
     )
     monkeypatch.setattr(
         "mintd.cli._resolve_fast_sync_ops",
@@ -372,7 +372,7 @@ def scaffolded_journey(
     git_ops = _FakeRegistryGitOps()
     monkeypatch.setattr(
         "mintd.cli.GitCatalogClient",
-        lambda **kw: GitCatalogClient(**kw, git_ops=git_ops),
+        lambda **kw: GitCatalogClient(**{**kw, "git_ops": git_ops}),
     )
     monkeypatch.setattr(
         "mintd.cli._resolve_git_ops", lambda cfg, reporter=None, **_: git_ops
@@ -1408,7 +1408,7 @@ def test_readme_produce_flow_commits_before_data_push(
     git_ops = _FakeRegistryGitOps()
     monkeypatch.setattr(
         "mintd.cli.GitCatalogClient",
-        lambda **kw: GitCatalogClient(**kw, git_ops=git_ops),
+        lambda **kw: GitCatalogClient(**{**kw, "git_ops": git_ops}),
     )
     publish_pipeline_payload(  # `dvc repro` + push; commits nothing
         producer.work, producer.remote, FOREACH_FINAL_YAML,
